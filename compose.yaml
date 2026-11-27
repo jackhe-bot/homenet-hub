@@ -1,0 +1,41 @@
+services:
+  homenet-hub:
+    build: .
+    image: homenet-hub:latest
+    container_name: homenet-hub
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8787}:8787"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8787"
+      DATA_DIR: "/app/data"
+      BASE_URL: "${BASE_URL:-http://127.0.0.1:8787}"
+      DEMO_MODE: "${DEMO_MODE:-false}"
+      SESSION_TTL_HOURS: "${SESSION_TTL_HOURS:-168}"
+      # Optional: bootstrap initial admin account when database has no users
+      # ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"
+      # ADMIN_PASSWORD: "${ADMIN_PASSWORD:-change-me-strong-password}"
+      # Optional: static API token for automation
+      # ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
+      WEBHOOK_SECRET: "${WEBHOOK_SECRET:-change-me-webhook-secret}"
+      PROBE_INTERVAL_MIN: "${PROBE_INTERVAL_MIN:-15}"
+      # Optional OIDC / OAuth2 (PKCE S256)
+      # OIDC_ISSUER: "${OIDC_ISSUER:-https://sso.example.com/application/o/homenet-hub/}"
+      # OIDC_CLIENT_ID: "${OIDC_CLIENT_ID:-}"
+      # OIDC_CLIENT_SECRET: "${OIDC_CLIENT_SECRET:-}"
+      # OIDC_REDIRECT_URI: "${OIDC_REDIRECT_URI:-https://hub.example.com/auth/oidc/callback}"
+      # OIDC_PROVIDER_NAME: "${OIDC_PROVIDER_NAME:-SSO}"
+      # OIDC_ALLOWED_USERS: "${OIDC_ALLOWED_USERS:-admin,admin@example.com}"
+      # Optional Headscale integration
+      # HEADSCALE_URL: "${HEADSCALE_URL:-http://10.0.0.10:8080}"
+      # HEADSCALE_API_KEY_FILE: "/run/secrets/headscale_api_key"
+      # HEADPLANE_PUBLIC_URL: "${HEADPLANE_PUBLIC_URL:-https://headplane.example.com}"
+      # Optional OpenLucky integration
+      # OPENLUCKY_URL: "${OPENLUCKY_URL:-http://10.0.0.10:16601}"
+      # OPENLUCKY_USERNAME: "${OPENLUCKY_USERNAME:-admin}"
+      # OPENLUCKY_PASSWORD: "${OPENLUCKY_PASSWORD:-change-me-openlucky-password}"
+      # OPENLUCKY_PUBLIC_URL: "${OPENLUCKY_PUBLIC_URL:-https://proxy.example.com}"
+    volumes:
+      - ./data:/app/data
+      # - ./secrets/headscale_api_key:/run/secrets/headscale_api_key:ro

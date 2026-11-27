@@ -1,0 +1,269 @@
+/* ============================================================================
+ * HomeNet Hub — Apple HIG × Google Material 3 Expressive Design Tokens
+ * Default: Apple Porcelain (Light) · Toggleable: Apple Graphite (Dark)
+ * ============================================================================ */
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Canvas & Bento Surfaces */
+  --bg-canvas: #F4F6FA;
+  --bg-canvas-ambient:
+    radial-gradient(960px 540px at 12% -8%, rgba(0, 122, 255, 0.085), transparent 60%),
+    radial-gradient(780px 460px at 88% 4%, rgba(88, 86, 214, 0.07), transparent 58%),
+    radial-gradient(640px 420px at 52% 100%, rgba(14, 165, 233, 0.055), transparent 60%);
+  --bg-card: #FFFFFF;
+  --bg-surface: #FFFFFF;
+  --bg-tonal: #F1F4F9;
+  --bg-elevated: #E5ECF6;
+  --bg-glass: rgba(255, 255, 255, 0.74);
+  --bg-glass-strong: rgba(255, 255, 255, 0.88);
+  --bg-hover: rgba(15, 23, 42, 0.045);
+  --bg-active: rgba(0, 122, 255, 0.11);
+  --bg-input: #F6F8FC;
+  --bg-input-focus: #FFFFFF;
+  --bg-code: #0F172A;
+  --text-code: #E2E8F0;
+
+  /* Glass Backdrop */
+  --glass-blur: saturate(180%) blur(24px);
+  --glass-blur-sm: saturate(160%) blur(16px);
+
+  /* Hairlines & Specular Borders */
+  --border: rgba(15, 23, 42, 0.08);
+  --border-subtle: rgba(15, 23, 42, 0.05);
+  --border-strong: rgba(15, 23, 42, 0.15);
+  --card-specular: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+
+  /* Typography */
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --text-muted: #64748B;
+  --text-inverse: #FFFFFF;
+
+  /* Primary Accent — Apple System Blue */
+  --accent: #007AFF;
+  --accent-bright: #38BDF8;
+  --accent-hover: #0066D6;
+  --accent-dim: rgba(0, 122, 255, 0.11);
+  --accent-glow: rgba(0, 122, 255, 0.22);
+  --accent-border: rgba(0, 122, 255, 0.28);
+  --accent-text: #0062CC;
+
+  /* Pastel Module Semantic Palette */
+  --indigo: #5856D6;
+  --indigo-dim: rgba(88, 86, 214, 0.12);
+  --indigo-border: rgba(88, 86, 214, 0.26);
+  --indigo-text: #4338CA;
+
+  --ok: #34C759;
+  --ok-dim: rgba(52, 199, 89, 0.13);
+  --ok-border: rgba(52, 199, 89, 0.28);
+  --ok-text: #15803D;
+
+  --teal: #0EA5E9;
+  --teal-dim: rgba(14, 165, 233, 0.12);
+  --teal-border: rgba(14, 165, 233, 0.28);
+  --teal-text: #0369A1;
+
+  --warn: #FF9500;
+  --warn-dim: rgba(255, 149, 0, 0.14);
+  --warn-border: rgba(255, 149, 0, 0.30);
+  --warn-text: #B45309;
+
+  --danger: #FF3B30;
+  --danger-dim: rgba(255, 59, 48, 0.12);
+  --danger-border: rgba(255, 59, 48, 0.28);
+  --danger-text: #C81E1E;
+
+  /* Neutral Tile */
+  --neutral-dim: rgba(100, 116, 139, 0.11);
+  --neutral-text: #475569;
+
+  /* Dynamic Island / Capsule Toast */
+  --toast-bg: rgba(15, 23, 42, 0.88);
+  --toast-text: #F8FAFC;
+  --toast-border: rgba(255, 255, 255, 0.14);
+
+  /* Chart & Topology Live Variables */
+  --chart-grid: rgba(15, 23, 42, 0.075);
+  --chart-axis: #64748B;
+  --chart-line-up: #8B9BB4;
+  --chart-dot-fill: #FFFFFF;
+  --topo-stage-bg: linear-gradient(180deg, rgba(248, 250, 253, 0.92), rgba(241, 244, 249, 0.96));
+  --topo-grid: rgba(15, 23, 42, 0.035);
+  --topo-node-bg: #FFFFFF;
+  --topo-node-sub-bg: #F4F6FA;
+  --topo-pipe: rgba(15, 23, 42, 0.12);
+  --topo-shadow-color: rgba(15, 23, 42, 0.08);
+
+  /* Dual-layer Ambient Elevation */
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -6px rgba(15, 23, 42, 0.065), var(--card-specular);
+  --shadow-card-hover: 0 2px 6px rgba(15, 23, 42, 0.06), 0 16px 36px -8px rgba(15, 23, 42, 0.11), var(--card-specular);
+  --shadow-sidebar: 0 2px 8px rgba(15, 23, 42, 0.04), 0 16px 40px -12px rgba(15, 23, 42, 0.09), var(--card-specular);
+  --shadow-popover: 0 4px 12px rgba(15, 23, 42, 0.08), 0 20px 44px -8px rgba(15, 23, 42, 0.16);
+  --shadow-drawer: -8px 0 36px rgba(15, 23, 42, 0.14), 0 12px 48px rgba(15, 23, 42, 0.12);
+  --scrim-bg: rgba(15, 23, 42, 0.28);
+
+  /* Font Stacks */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Concentric Radii Ladder */
+  --radius-card: 24px;
+  --radius-sub: 16px;
+  --radius-ctrl: 12px;
+  --radius-xs: 8px;
+  --radius-sm: 12px;
+  --radius-md: 16px;
+  --radius-pill: 999px;
+
+  /* Layout Dimensions */
+  --sidebar-w: 248px;
+  --sidebar-collapsed-w: 74px;
+  --sidebar-gap: 12px;
+  --topbar-h: 64px;
+
+  /* Spring & Physics Motion Tokens */
+  --spring-spatial: cubic-bezier(0.32, 0.72, 0, 1);
+  --spring-snappy: cubic-bezier(0.34, 1.36, 0.64, 1);
+  --ease-effects: cubic-bezier(0.2, 0, 0, 1);
+  --ease: var(--spring-spatial);
+  --ease-fast: var(--ease-effects);
+  --t-fast: 150ms;
+  --t-med: 280ms;
+  --t-slow: 420ms;
+}
+
+/* ============================================================================
+ * Dark Mode — Apple Graphite / Liquid Obsidian
+ * ============================================================================ */
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Canvas & Bento Surfaces */
+  --bg-canvas: #0D0E12;
+  --bg-canvas-ambient:
+    radial-gradient(960px 520px at 14% -10%, rgba(10, 132, 255, 0.13), transparent 58%),
+    radial-gradient(760px 460px at 88% 4%, rgba(94, 92, 230, 0.11), transparent 56%),
+    radial-gradient(620px 420px at 50% 100%, rgba(56, 189, 248, 0.06), transparent 60%);
+  --bg-card: #181A20;
+  --bg-surface: #181A20;
+  --bg-tonal: #21242D;
+  --bg-elevated: #2A2E3A;
+  --bg-glass: rgba(24, 26, 32, 0.76);
+  --bg-glass-strong: rgba(24, 26, 32, 0.90);
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-active: rgba(10, 132, 255, 0.16);
+  --bg-input: #14161C;
+  --bg-input-focus: #1B1E27;
+  --bg-code: #0A0B0F;
+  --text-code: #DCE4F0;
+
+  /* Hairlines & Specular Borders */
+  --border: rgba(255, 255, 255, 0.085);
+  --border-subtle: rgba(255, 255, 255, 0.05);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --card-specular: inset 0 1px 0 rgba(255, 255, 255, 0.075);
+
+  /* Typography */
+  --text-primary: #F5F7FA;
+  --text-secondary: #A1A9BA;
+  --text-muted: #768096;
+  --text-inverse: #0D0E12;
+
+  /* Primary Accent — Apple System Blue (Dark) */
+  --accent: #0A84FF;
+  --accent-bright: #5AC8FA;
+  --accent-hover: #3399FF;
+  --accent-dim: rgba(10, 132, 255, 0.16);
+  --accent-glow: rgba(10, 132, 255, 0.30);
+  --accent-border: rgba(10, 132, 255, 0.36);
+  --accent-text: #64B5FF;
+
+  /* Pastel Module Semantic Palette (Dark High-Contrast) */
+  --indigo: #5E5CE6;
+  --indigo-dim: rgba(94, 92, 230, 0.18);
+  --indigo-border: rgba(94, 92, 230, 0.38);
+  --indigo-text: #A5A3FF;
+
+  --ok: #30D158;
+  --ok-dim: rgba(48, 209, 88, 0.15);
+  --ok-border: rgba(48, 209, 88, 0.34);
+  --ok-text: #6EE78F;
+
+  --teal: #38BDF8;
+  --teal-dim: rgba(56, 189, 248, 0.16);
+  --teal-border: rgba(56, 189, 248, 0.34);
+  --teal-text: #7DD3FC;
+
+  --warn: #FF9F0A;
+  --warn-dim: rgba(255, 159, 10, 0.16);
+  --warn-border: rgba(255, 159, 10, 0.36);
+  --warn-text: #FFD166;
+
+  --danger: #FF453A;
+  --danger-dim: rgba(255, 69, 58, 0.16);
+  --danger-border: rgba(255, 69, 58, 0.36);
+  --danger-text: #FF8A80;
+
+  --neutral-dim: rgba(255, 255, 255, 0.075);
+  --neutral-text: #B4BCCB;
+
+  /* Dynamic Island / Capsule Toast */
+  --toast-bg: rgba(33, 36, 45, 0.92);
+  --toast-text: #F8FAFC;
+  --toast-border: rgba(255, 255, 255, 0.14);
+
+  /* Chart & Topology Live Variables */
+  --chart-grid: rgba(255, 255, 255, 0.065);
+  --chart-axis: #768096;
+  --chart-line-up: #8C96AA;
+  --chart-dot-fill: #181A20;
+  --topo-stage-bg: linear-gradient(180deg, rgba(24, 26, 32, 0.85), rgba(16, 18, 24, 0.95));
+  --topo-grid: rgba(255, 255, 255, 0.028);
+  --topo-node-bg: #1F222B;
+  --topo-node-sub-bg: #15171E;
+  --topo-pipe: rgba(255, 255, 255, 0.14);
+  --topo-shadow-color: rgba(0, 0, 0, 0.42);
+
+  /* Dual-layer Ambient Elevation */
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-card: 0 2px 6px rgba(0, 0, 0, 0.28), 0 12px 32px -8px rgba(0, 0, 0, 0.48), var(--card-specular);
+  --shadow-card-hover: 0 4px 12px rgba(0, 0, 0, 0.38), 0 20px 44px -10px rgba(0, 0, 0, 0.62), var(--card-specular);
+  --shadow-sidebar: 0 6px 24px rgba(0, 0, 0, 0.45), 0 18px 48px -12px rgba(0, 0, 0, 0.65), var(--card-specular);
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.48), 0 24px 56px -10px rgba(0, 0, 0, 0.72);
+  --shadow-drawer: -12px 0 48px rgba(0, 0, 0, 0.68);
+  --scrim-bg: rgba(5, 6, 10, 0.62);
+}
+
+/* ============================================================================
+ * Reduced Motion Accessibility Override
+ * ============================================================================ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .reveal-item {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .aurora-blob {
+    animation: none !important;
+  }
+
+  .topo-beam,
+  .topo-beam-slow,
+  .pulse-dot.ping::after {
+    animation: none !important;
+  }
+}

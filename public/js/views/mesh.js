@@ -1,0 +1,1579 @@
+import { apiGet, apiPost, apiDelete } from '../api.js';
+import { store } from '../state.js';
+import {
+  esc,
+  fmtDate,
+  fmtRelative,
+  toast,
+  openDrawer,
+  closeDrawer,
+  openModal,
+  closeModal,
+  confirmAction,
+  copyText,
+  badgeHtml,
+  emptyStateHtml,
+  skeletonCardsHtml,
+  ringGaugeSvg,
+  bindSegmentedIndicators,
+  bindPopoverMenus,
+} from '../components.js';
+import { renderMeshTopology, animateCountUps, staggerReveal } from '../effects.js';
+import { renderQrSvg } from '../qrcode.js';
+
+const ICONS = {
+  search:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.4" y2="16.4"/></svg>',
+  more:
+    '<svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg>',
+  copy:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="13" height="13"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  check:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" width="13" height="13"><polyline points="20 6 9 17 4 12"/></svg>',
+  spinner:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" width="13" height="13" style="animation:hnhSpin 0.8s linear infinite;"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>',
+  grid:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="14" height="14"><rect x="3" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8"/></svg>',
+  list:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="14" height="14"><line x1="8" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="20" y2="12"/><line x1="8" y1="18" x2="20" y2="18"/><circle cx="4.5" cy="6" r="1" fill="currentColor"/><circle cx="4.5" cy="12" r="1" fill="currentColor"/><circle cx="4.5" cy="18" r="1" fill="currentColor"/></svg>',
+  route:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="19" height="19"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>',
+  key:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="19" height="19"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>',
+  mesh:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="19" height="19"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M10.8 7.2L6.2 16.8M13.2 7.2l4.6 9.6M7.5 19h9"/></svg>',
+  router:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="19" height="19"><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 17h.01M10 17h.01M16 17h2"/><path d="M8 13V8M16 13V6"/><path d="M5.5 7.5a3.5 3.5 0 0 1 5 0M13 5a4.2 4.2 0 0 1 6 0"/></svg>',
+  laptop:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="19" height="19"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg>',
+  desktop:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="19" height="19"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>',
+  phone:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="19" height="19"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>',
+  container:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="19" height="19"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>',
+  linux:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="19" height="19"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 9 11 12 7 15"/><line x1="13" y1="15" x2="17" y2="15"/></svg>',
+};
+
+function ensureMeshStyles() {
+  if (document.getElementById('hnh-mesh-keyframes')) return;
+  const style = document.createElement('style');
+  style.id = 'hnh-mesh-keyframes';
+  style.textContent = `
+    @keyframes hnhSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    .mesh-card-highlight {
+      border-color: var(--accent) !important;
+      box-shadow: 0 0 0 3px var(--accent-dim), var(--shadow-card-hover) !important;
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+function isExitRoute(cidr) {
+  return cidr === '0.0.0.0/0' || cidr === '::/0';
+}
+
+function getAllNodeRoutes(node) {
+  const set = new Set([
+    ...(Array.isArray(node?.availableRoutes) ? node.availableRoutes : []),
+    ...(Array.isArray(node?.approvedRoutes) ? node.approvedRoutes : []),
+    ...(Array.isArray(node?.pendingRoutes) ? node.pendingRoutes : []),
+  ]);
+  return Array.from(set);
+}
+
+function detectDeviceVisual(node) {
+  const hay = [
+    node?.givenName,
+    node?.name,
+    ...(Array.isArray(node?.tags) ? node.tags : []),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  const hasRoutes = getAllNodeRoutes(node).length > 0;
+  if (hasRoutes || /router|gateway|openwrt|istore|subnet|exit|nas|pve/.test(hay)) {
+    return { icon: ICONS.router, tone: 'blue', role: '路由网关' };
+  }
+  if (/docker|k8s|pod|container|compose/.test(hay)) {
+    return { icon: ICONS.container, tone: 'indigo', role: '容器节点' };
+  }
+  if (/iphone|ipad|android|pixel|phone|mobile|ios/.test(hay)) {
+    return { icon: ICONS.phone, tone: 'warn', role: '移动终端' };
+  }
+  if (/mac|mbp|imac|darwin|osx/.test(hay)) {
+    return { icon: ICONS.laptop, tone: 'teal', role: 'macOS' };
+  }
+  if (/win|desktop|pc|surface|workstation/.test(hay)) {
+    return { icon: ICONS.desktop, tone: 'blue', role: 'Windows' };
+  }
+  if (/ubuntu|debian|centos|alpine|arch|linux|vps|server|node/.test(hay)) {
+    return { icon: ICONS.linux, tone: 'ok', role: 'Linux' };
+  }
+  return { icon: ICONS.mesh, tone: node?.online ? 'ok' : 'neutral', role: 'Mesh 设备' };
+}
+
+function modeBadge(mode, status) {
+  if (status === 'error') return badgeHtml('连接异常', 'danger');
+  if (mode === 'demo' || status === 'demo') return badgeHtml('DEMO 演示模式', 'warn');
+  return badgeHtml('LIVE 实时直连', 'ok');
+}
+
+function buildFallbackCommands(controlUrl, key) {
+  const url = controlUrl || 'https://headscale.example.com';
+  const k = key || '<PRE_AUTH_KEY>';
+  return {
+    linux: `curl -fsSL https://tailscale.com/install.sh | sh\nsudo tailscale up --login-server=${url} --authkey=${k}`,
+    macos: `brew install --cask tailscale\ntailscale up --login-server=${url} --authkey=${k}`,
+    windows: `winget install Tailscale.Tailscale\ntailscale up --login-server=${url} --authkey=${k}`,
+    docker: `docker run -d --name tailscale \\\n  --restart=unless-stopped \\\n  --network=host --cap-add=NET_ADMIN --cap-add=SYS_MODULE \\\n  -v /var/lib/tailscale:/var/lib/tailscale \\\n  -e TS_AUTHKEY=${k} \\\n  -e TS_EXTRA_ARGS="--login-server=${url}" \\\n  tailscale/tailscale:latest`,
+    subnetRouter: `# 开启内核 IP 转发后宣告局域网网段\nsudo tailscale up --login-server=${url} --authkey=${k} --advertise-routes=10.0.0.0/24`,
+    exitNode: `# 作为出口节点加入（加入后在节点路由审批中勾选 0.0.0.0/0 与 ::/0）\nsudo tailscale up --login-server=${url} --authkey=${k} --advertise-exit-node`,
+  };
+}
+
+export async function renderView(containerEl, ctx = {}) {
+  ensureMeshStyles();
+
+  let destroyed = false;
+  let shellMounted = false;
+  let segCleanup = null;
+  let searchTimer = null;
+  let isComposing = false;
+  let highlightTimer = null;
+
+  const state = {
+    data: null,
+    search: '',
+    filter: 'all', // all | online | offline | routes | pending | exit
+    viewMode: localStorage.getItem('homenet.meshViewMode') === 'table' ? 'table' : 'card',
+    topoCollapsed: localStorage.getItem('homenet.meshTopoCollapsed') === '1',
+    highlightedNodeId: null,
+    approvingKeys: new Set(),
+    loading: true,
+    error: null,
+    didInitialAnimate: false,
+  };
+
+  containerEl.innerHTML = `${skeletonCardsHtml(4, 'kpi')}${skeletonCardsHtml(6, 'card')}`;
+
+  const onThemeChange = () => {
+    if (destroyed || !shellMounted || state.topoCollapsed) return;
+    const nodes = Array.isArray(state.data?.nodes) ? state.data.nodes : [];
+    mountTopology(nodes);
+  };
+  window.addEventListener('homenet:theme-change', onThemeChange);
+
+  function rebindSegments(root = containerEl) {
+    if (root === containerEl && typeof segCleanup === 'function') {
+      segCleanup();
+      segCleanup = null;
+    }
+    const clean = bindSegmentedIndicators(root);
+    if (root === containerEl) segCleanup = clean;
+  }
+
+  async function fetchOverview(silent = false) {
+    if (!silent) {
+      state.loading = true;
+      state.error = null;
+    }
+    try {
+      const res = await apiGet('/api/mesh/overview');
+      if (destroyed) return;
+      state.data = res || {
+        mode: 'demo',
+        status: 'demo',
+        controlUrl: '',
+        headplanePublicUrl: '',
+        users: [],
+        nodes: [],
+        preAuthKeys: [],
+        summary: { total: 0, online: 0, offline: 0, approvedRoutes: 0, pendingRoutes: 0, activeKeys: 0 },
+      };
+      state.loading = false;
+      renderAll();
+      if (silent && typeof ctx?.refreshOverview === 'function') {
+        ctx.refreshOverview().catch(() => {});
+      }
+    } catch (err) {
+      if (destroyed) return;
+      state.loading = false;
+      state.error = err?.message || '获取 Headscale 状态失败';
+      shellMounted = false;
+      renderError();
+    }
+  }
+
+  function renderError() {
+    containerEl.innerHTML = `
+      <section class="bento-card">
+        ${emptyStateHtml({
+          title: 'Tailscale / Headscale 数据加载失败',
+          desc: state.error,
+          actionHtml: '<button type="button" class="btn btn-primary" id="btn-retry-mesh">重试连接</button>',
+        })}
+      </section>
+    `;
+    containerEl.querySelector('#btn-retry-mesh')?.addEventListener('click', () => fetchOverview(false));
+  }
+
+  function getSummary() {
+    const d = state.data || {};
+    const nodes = Array.isArray(d.nodes) ? d.nodes : [];
+    const preAuthKeys = Array.isArray(d.preAuthKeys) ? d.preAuthKeys : [];
+    const base = d.summary || {};
+    const online = base.online ?? nodes.filter((n) => n.online).length;
+    const total = base.total ?? nodes.length;
+    const approvedRoutes = base.approvedRoutes ?? nodes.reduce((a, n) => a + (n.approvedRoutes?.length || 0), 0);
+    const pendingRoutes = base.pendingRoutes ?? nodes.reduce((a, n) => a + (n.pendingRoutes?.length || 0), 0);
+    const activeKeys =
+      base.activeKeys ?? preAuthKeys.filter((k) => !k.expired && (!k.used || k.reusable)).length;
+    const pendingDeviceCount = nodes.filter((n) => (n.pendingRoutes?.length || 0) > 0).length;
+    const exitCount = nodes.filter((n) => n.hasExitNode || getAllNodeRoutes(n).some(isExitRoute)).length;
+    return {
+      total,
+      online,
+      offline: base.offline ?? Math.max(0, total - online),
+      approvedRoutes,
+      pendingRoutes,
+      activeKeys,
+      pendingDeviceCount,
+      exitCount,
+      usersCount: Array.isArray(d.users) ? d.users.length : 0,
+    };
+  }
+
+  function filteredNodes() {
+    const nodes = Array.isArray(state.data?.nodes) ? state.data.nodes : [];
+    const q = state.search.trim().toLowerCase();
+    return nodes.filter((n) => {
+      const approved = Array.isArray(n.approvedRoutes) ? n.approvedRoutes : [];
+      const pending = Array.isArray(n.pendingRoutes) ? n.pendingRoutes : [];
+      const allRoutes = getAllNodeRoutes(n);
+
+      if (state.filter === 'online' && !n.online) return false;
+      if (state.filter === 'offline' && n.online) return false;
+      if (state.filter === 'routes' && allRoutes.length === 0) return false;
+      if (state.filter === 'pending' && pending.length === 0) return false;
+      if (state.filter === 'exit' && !n.hasExitNode && !allRoutes.some(isExitRoute)) return false;
+
+      if (!q) return true;
+      const hay = [
+        n.givenName,
+        n.name,
+        n.user,
+        n.ipv4,
+        n.ipv6,
+        ...(Array.isArray(n.tags) ? n.tags : []),
+        ...approved,
+        ...pending,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  function mountShell() {
+    containerEl.innerHTML = `
+      <section class="bento-card" id="mesh-header-host"></section>
+
+      <section class="bento-grid-4" id="mesh-kpi-host"></section>
+
+      <section class="bento-card" id="mesh-topo-card">
+        <div class="section-head" style="margin-bottom:${state.topoCollapsed ? '0' : '14px'};" id="mesh-topo-head">
+          <div class="section-head-left">
+            <div class="section-title">
+              <span>交互式 Mesh 拓扑画布</span>
+              <span class="badge badge-accent" id="mesh-topo-count">0 节点</span>
+            </div>
+            <div class="section-sub">点击画布节点高亮对应设备卡片，再次点击或未在当前筛选视图时打开路由与详情抽屉</div>
+          </div>
+          <div class="section-actions">
+            <div class="muted" style="font-size:11.5px;display:flex;gap:12px;flex-wrap:wrap;align-items:center;">
+              <span style="display:inline-flex;align-items:center;gap:5px;"><span class="pulse-dot ok"></span>在线</span>
+              <span style="display:inline-flex;align-items:center;gap:5px;"><span class="pulse-dot muted"></span>离线</span>
+              <span style="display:inline-flex;align-items:center;gap:5px;"><span class="pulse-dot"></span>含子网/出口路由</span>
+            </div>
+            <button type="button" class="btn btn-tonal btn-sm" id="btn-toggle-topo">
+              ${state.topoCollapsed ? '展开拓扑' : '收起拓扑'}
+            </button>
+          </div>
+        </div>
+        <div id="mesh-topology-wrap" style="${state.topoCollapsed ? 'display:none;' : ''}">
+          <div id="mesh-topology-stage"></div>
+        </div>
+      </section>
+
+      <div id="mesh-pending-banner"></div>
+
+      <section class="bento-card" style="padding:14px 18px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div class="toolbar-group" style="flex:1;min-width:240px;">
+            <div class="search-box">
+              ${ICONS.search}
+              <input id="mesh-search" type="search" autocomplete="off" placeholder="搜索设备名、用户、Tailscale IP、Tags 或子网 CIDR…" value="${esc(state.search)}" />
+            </div>
+            <div class="filter-pills">
+              ${[
+                ['all', '全部'],
+                ['online', '在线'],
+                ['offline', '离线'],
+                ['routes', '含路由'],
+                ['pending', '待审批'],
+                ['exit', '出口节点'],
+              ]
+                .map(
+                  ([val, label]) =>
+                    `<button type="button" class="pill ${state.filter === val ? 'active' : ''}" data-mesh-filter="${val}">${esc(label)} <span class="count" data-mf-cnt="${val}">0</span></button>`
+                )
+                .join('')}
+            </div>
+          </div>
+          <div class="seg-control" id="mesh-view-seg">
+            <button type="button" class="${state.viewMode === 'card' ? 'active' : ''}" data-mesh-view="card" style="display:inline-flex;align-items:center;gap:5px;">
+              ${ICONS.grid} <span>卡片</span>
+            </button>
+            <button type="button" class="${state.viewMode === 'table' ? 'active' : ''}" data-mesh-view="table" style="display:inline-flex;align-items:center;gap:5px;">
+              ${ICONS.list} <span>紧凑列表</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <div id="mesh-stage"></div>
+    `;
+
+    shellMounted = true;
+    bindShellEvents();
+    rebindSegments(containerEl);
+  }
+
+  function bindShellEvents() {
+    containerEl.querySelector('#btn-toggle-topo')?.addEventListener('click', () => {
+      state.topoCollapsed = !state.topoCollapsed;
+      localStorage.setItem('homenet.meshTopoCollapsed', state.topoCollapsed ? '1' : '0');
+      const wrap = containerEl.querySelector('#mesh-topology-wrap');
+      const head = containerEl.querySelector('#mesh-topo-head');
+      const btn = containerEl.querySelector('#btn-toggle-topo');
+      if (wrap) wrap.style.display = state.topoCollapsed ? 'none' : '';
+      if (head) head.style.marginBottom = state.topoCollapsed ? '0' : '14px';
+      if (btn) btn.textContent = state.topoCollapsed ? '展开拓扑' : '收起拓扑';
+      if (!state.topoCollapsed) {
+        const nodes = Array.isArray(state.data?.nodes) ? state.data.nodes : [];
+        mountTopology(nodes);
+      }
+    });
+
+    // Zero-IME-break debounced search
+    const searchEl = containerEl.querySelector('#mesh-search');
+    searchEl?.addEventListener('compositionstart', () => {
+      isComposing = true;
+    });
+    searchEl?.addEventListener('compositionend', (e) => {
+      isComposing = false;
+      state.search = e.target.value;
+      clearTimeout(searchTimer);
+      renderStage();
+    });
+    searchEl?.addEventListener('input', (e) => {
+      state.search = e.target.value;
+      if (isComposing) return;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        if (!destroyed) renderStage();
+      }, 140);
+    });
+
+    containerEl.querySelectorAll('[data-mesh-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setFilter(btn.getAttribute('data-mesh-filter') || 'all');
+      });
+    });
+
+    containerEl.querySelectorAll('[data-mesh-view]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.getAttribute('data-mesh-view') || 'card';
+        if (mode === state.viewMode) return;
+        state.viewMode = mode;
+        localStorage.setItem('homenet.meshViewMode', mode);
+        containerEl.querySelectorAll('[data-mesh-view]').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-mesh-view') === mode);
+        });
+        rebindSegments(containerEl);
+        renderStage();
+      });
+    });
+  }
+
+  function setFilter(nextFilter) {
+    state.filter = nextFilter || 'all';
+    containerEl.querySelectorAll('[data-mesh-filter]').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-mesh-filter') === state.filter);
+    });
+    renderPendingBanner();
+    renderStage();
+  }
+
+  function renderHeader() {
+    const host = containerEl.querySelector('#mesh-header-host');
+    if (!host) return;
+    const d = state.data || {};
+    const appState = store?.get ? store.get() : store;
+    const headplaneUrl = d.headplanePublicUrl || appState?.app?.headplanePublicUrl || '';
+
+    host.innerHTML = `
+      <div class="section-head" style="margin-bottom:0;">
+        <div class="section-head-left" style="gap:7px;">
+          <div class="section-title" style="font-size:17px;">
+            <span>Tailscale / Headscale 私有组网</span>
+            ${modeBadge(d.mode, d.status)}
+          </div>
+          <div class="section-sub" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span>Control URL</span>
+            ${
+              d.controlUrl
+                ? `<button type="button" class="chip mono" id="btn-copy-ctrl-top" style="height:26px;padding:0 10px;font-size:11.5px;" title="点击复制 Control URL">
+                    ${ICONS.copy}
+                    <span>${esc(d.controlUrl)}</span>
+                  </button>`
+                : '<span class="mono muted">未配置</span>'
+            }
+          </div>
+        </div>
+        <div class="section-actions">
+          <button type="button" class="btn btn-primary" id="btn-open-preauth">+ 生成接入密钥（添加设备）</button>
+          <button type="button" class="btn btn-tonal" id="btn-refresh-mesh">↻ 刷新状态</button>
+          ${
+            headplaneUrl
+              ? `<a class="btn btn-accent-outline" href="${esc(headplaneUrl)}" target="_blank" rel="noopener noreferrer">Headplane ↗</a>`
+              : ''
+          }
+        </div>
+      </div>
+    `;
+
+    host.querySelector('#btn-open-preauth')?.addEventListener('click', openPreAuthKeyDrawer);
+    host.querySelector('#btn-refresh-mesh')?.addEventListener('click', () => fetchOverview(false));
+    host.querySelector('#btn-copy-ctrl-top')?.addEventListener('click', () => {
+      if (d.controlUrl) copyText(d.controlUrl, 'Control URL 已复制');
+    });
+  }
+
+  function renderKpis() {
+    const host = containerEl.querySelector('#mesh-kpi-host');
+    if (!host) return;
+    const s = getSummary();
+    const onlinePct = s.total > 0 ? Math.round((s.online / s.total) * 100) : 0;
+
+    host.innerHTML = `
+      <div class="bento-card bento-kpi reveal-item">
+        <div class="bento-kpi-top">
+          <span class="kpi-label">在线设备比</span>
+          <span class="pulse-dot ${s.online > 0 ? 'ok ping' : 'muted'}"></span>
+        </div>
+        <div class="bento-kpi-mid">
+          <div>
+            <div class="kpi-value">
+              <span data-countup="${s.online}">${s.online}</span>
+              <span class="kpi-unit">/ ${s.total} PEERS</span>
+            </div>
+            <div class="muted" style="font-size:11.5px;margin-top:4px;">离线设备 <strong class="mono">${s.offline}</strong></div>
+          </div>
+          ${ringGaugeSvg(onlinePct, { size: 60, stroke: 6, tone: onlinePct > 0 ? 'ok' : 'neutral', label: `${onlinePct}%` })}
+        </div>
+      </div>
+
+      <div class="bento-card bento-kpi reveal-item">
+        <div class="bento-kpi-top">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div class="icon-tile sm ${s.pendingRoutes > 0 ? 'tone-warn' : 'tone-ok'}">${ICONS.route}</div>
+            <span class="kpi-label">已审批 / 待审批路由</span>
+          </div>
+          ${s.pendingRoutes > 0 ? badgeHtml(`${s.pendingRoutes} 待审`, 'warn') : badgeHtml('已清空', 'ok')}
+        </div>
+        <div class="kpi-value">
+          <span class="text-ok" data-countup="${s.approvedRoutes}">${s.approvedRoutes}</span>
+          <span class="kpi-unit">已批 · ${s.pendingRoutes} 待审</span>
+        </div>
+        <div class="bento-kpi-foot">
+          <span>卡片内 1 步直批放行</span>
+          <span class="mono ${s.pendingRoutes > 0 ? 'text-warn' : 'text-ok'}">${s.pendingRoutes > 0 ? '需关注' : '正常'}</span>
+        </div>
+      </div>
+
+      <div class="bento-card bento-kpi reveal-item">
+        <div class="bento-kpi-top">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div class="icon-tile sm tone-blue">${ICONS.key}</div>
+            <span class="kpi-label">活跃密钥</span>
+          </div>
+          ${badgeHtml(`${s.usersCount} 用户`, 'neutral')}
+        </div>
+        <div class="kpi-value">
+          <span data-countup="${s.activeKeys}">${s.activeKeys}</span>
+          <span class="kpi-unit">ACTIVE KEYS</span>
+        </div>
+        <div class="bento-kpi-foot">
+          <span>Pre-Auth Key</span>
+          <span>支持 6 平台命令</span>
+        </div>
+      </div>
+
+      <div class="bento-card bento-kpi reveal-item">
+        <div class="bento-kpi-top">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div class="icon-tile sm tone-indigo">${ICONS.mesh}</div>
+            <span class="kpi-label">节点总数</span>
+          </div>
+          ${s.exitCount > 0 ? badgeHtml(`${s.exitCount} 出口`, 'indigo') : badgeHtml('Tailnet', 'neutral')}
+        </div>
+        <div class="kpi-value">
+          <span data-countup="${s.total}">${s.total}</span>
+          <span class="kpi-unit">DEVICES</span>
+        </div>
+        <div class="bento-kpi-foot">
+          <span>WireGuard 私有网格</span>
+          <span class="mono">${s.online} LIVE</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPendingBanner() {
+    const bannerEl = containerEl.querySelector('#mesh-pending-banner');
+    if (!bannerEl) return;
+    const s = getSummary();
+    if (s.pendingRoutes <= 0) {
+      bannerEl.innerHTML = '';
+      bannerEl.style.display = 'none';
+      return;
+    }
+    bannerEl.style.display = '';
+    const isFilteringPending = state.filter === 'pending';
+    bannerEl.innerHTML = `
+      <div class="inline-approve-bar" style="padding:14px 18px;border-radius:20px;">
+        <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+          <div class="icon-tile sm tone-warn" style="font-size:15px;">⏳</div>
+          <div style="min-width:0;">
+            <div style="font-weight:700;font-size:13.5px;color:var(--text-primary);">
+              有 <span class="mono text-warn">${s.pendingRoutes}</span> 条待审批子网/出口路由（涉及 ${s.pendingDeviceCount} 台设备）
+            </div>
+            <div class="muted" style="font-size:12px;margin-top:2px;">
+              可直接在对应设备卡片内点击「✓ 批准路由」一步放行并实时刷新拓扑。
+            </div>
+          </div>
+        </div>
+        <button type="button" class="btn ${isFilteringPending ? 'btn-tonal' : 'btn-primary'} btn-sm" id="btn-banner-filter-pending">
+          ${isFilteringPending ? '显示全部设备' : `一键筛出待审批设备 (${s.pendingDeviceCount})`}
+        </button>
+      </div>
+    `;
+    bannerEl.querySelector('#btn-banner-filter-pending')?.addEventListener('click', () => {
+      setFilter(isFilteringPending ? 'all' : 'pending');
+      containerEl.querySelector('#mesh-stage')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  }
+
+  function syncFilterCounts() {
+    const nodes = Array.isArray(state.data?.nodes) ? state.data.nodes : [];
+    const s = getSummary();
+    const topoCnt = containerEl.querySelector('#mesh-topo-count');
+    if (topoCnt) topoCnt.textContent = `${s.online}/${s.total} 在线`;
+
+    const counts = {
+      all: nodes.length,
+      online: s.online,
+      offline: s.offline,
+      routes: nodes.filter((n) => getAllNodeRoutes(n).length > 0).length,
+      pending: s.pendingDeviceCount,
+      exit: s.exitCount,
+    };
+    Object.entries(counts).forEach(([k, v]) => {
+      const el = containerEl.querySelector(`[data-mf-cnt="${k}"]`);
+      if (el) el.textContent = String(v);
+    });
+  }
+
+  function mountTopology(nodes) {
+    if (state.topoCollapsed) return;
+    const stage = containerEl.querySelector('#mesh-topology-stage');
+    if (!stage) return;
+    if (!nodes.length) {
+      stage.innerHTML = emptyStateHtml({
+        title: '暂无组网设备节点',
+        desc: '点击「+ 生成接入密钥（添加设备）」接入首台设备后，此处将呈现动态 Mesh 拓扑。',
+      });
+      return;
+    }
+
+    const onSelect = (node) => {
+      const id = String(typeof node === 'string' ? node : node?.id ?? '');
+      const found = nodes.find((n) => String(n.id) === id);
+      if (!found) return;
+
+      const cardEl = containerEl.querySelector(`[data-mesh-card="${CSS.escape(id)}"]`);
+      if (cardEl && state.highlightedNodeId !== id) {
+        highlightDeviceCard(id, cardEl);
+      } else {
+        openNodeRouteDrawer(found);
+      }
+    };
+
+    try {
+      renderMeshTopology(stage, nodes, { onSelectNode: onSelect });
+    } catch (err) {
+      stage.innerHTML = emptyStateHtml({
+        title: '拓扑画布渲染异常',
+        desc: err?.message || '',
+      });
+    }
+  }
+
+  function highlightDeviceCard(id, cardEl) {
+    clearTimeout(highlightTimer);
+    containerEl.querySelectorAll('.mesh-card-highlight').forEach((el) => el.classList.remove('mesh-card-highlight'));
+    state.highlightedNodeId = id;
+    cardEl.classList.add('mesh-card-highlight');
+    cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    highlightTimer = setTimeout(() => {
+      cardEl.classList.remove('mesh-card-highlight');
+      if (state.highlightedNodeId === id) state.highlightedNodeId = null;
+    }, 2400);
+  }
+
+  async function handleInlineApprove(nodeId, cidrsToApprove, keyTag) {
+    const nodes = Array.isArray(state.data?.nodes) ? state.data.nodes : [];
+    const node = nodes.find((n) => String(n.id) === String(nodeId));
+    if (!node) return;
+    if (state.approvingKeys.has(keyTag)) return;
+
+    const currentApproved = Array.isArray(node.approvedRoutes) ? node.approvedRoutes : [];
+    const merged = Array.from(new Set([...currentApproved, ...cidrsToApprove]));
+
+    state.approvingKeys.add(keyTag);
+    renderStage();
+    try {
+      await apiPost(`/api/mesh/nodes/${encodeURIComponent(node.id)}/approve-routes`, { routes: merged });
+      toast(
+        cidrsToApprove.length > 1
+          ? `已一键批准「${node.givenName || node.name}」的 ${cidrsToApprove.length} 条待审批路由`
+          : `已批准路由 ${cidrsToApprove[0]}`,
+        'ok'
+      );
+      await fetchOverview(true);
+    } catch (err) {
+      toast(err?.message || '批准路由失败', 'danger');
+    } finally {
+      state.approvingKeys.delete(keyTag);
+      if (!destroyed) renderStage();
+    }
+  }
+
+  function renderDeviceCard(n) {
+    const approved = Array.isArray(n.approvedRoutes) ? n.approvedRoutes : [];
+    const pending = Array.isArray(n.pendingRoutes) ? n.pendingRoutes : [];
+    const tags = Array.isArray(n.tags) ? n.tags : [];
+    const hasExit = Boolean(n.hasExitNode || getAllNodeRoutes(n).some(isExitRoute));
+    const exitApproved = Boolean(n.exitNodeApproved || approved.some(isExitRoute));
+    const nonExitApproved = approved.filter((r) => !isExitRoute(r));
+    const visual = detectDeviceVisual(n);
+    const displayName = n.givenName || n.name;
+    const isApprovingAll = state.approvingKeys.has(`${n.id}::__all__`);
+    const isHighlighted = String(state.highlightedNodeId || '') === String(n.id);
+
+    const pendingBarsHtml = pending
+      .map((cidr) => {
+        const keyTag = `${n.id}::${cidr}`;
+        const busy = isApprovingAll || state.approvingKeys.has(keyTag);
+        const label = isExitRoute(cidr) ? `Exit Node (${cidr})` : cidr;
+        return `
+          <div class="inline-approve-bar" style="padding:9px 12px;border-radius:13px;">
+            <span class="mono" style="font-size:12px;font-weight:600;color:var(--warn-text);word-break:break-all;" title="待审批路由 ${esc(cidr)}">⏳ ${esc(label)}</span>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              data-inline-approve-node="${esc(n.id)}"
+              data-inline-approve-cidr="${esc(cidr)}"
+              ${busy ? 'disabled' : ''}
+            >
+              ${busy ? `${ICONS.spinner} 批准中` : '✓ 批准路由'}
+            </button>
+          </div>
+        `;
+      })
+      .join('');
+
+    return `
+      <article
+        class="bento-card reveal-item ${isHighlighted ? 'mesh-card-highlight' : ''}"
+        data-mesh-card="${esc(n.id)}"
+        style="display:flex;flex-direction:column;gap:14px;${!n.online ? 'opacity:0.8;' : ''}${pending.length ? 'border-color:var(--warn-border);' : ''}"
+      >
+        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
+          <div style="display:flex;align-items:center;gap:11px;min-width:0;flex:1;">
+            <div class="icon-tile tone-${visual.tone}" title="${esc(visual.role)}">${visual.icon}</div>
+            <div style="min-width:0;flex:1;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
+                <strong class="truncate" style="font-size:15px;color:var(--text-primary);" title="${esc(displayName)}">${esc(displayName)}</strong>
+                ${n.givenName && n.name && n.givenName !== n.name ? `<span class="muted mono" style="font-size:11px;">(${esc(n.name)})</span>` : ''}
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:3px;">
+                ${badgeHtml(n.user || 'default', 'accent')}
+                <span class="muted" style="font-size:11.5px;">${n.lastSeen ? esc(fmtRelative(n.lastSeen)) : '未知活跃'}</span>
+              </div>
+            </div>
+          </div>
+
+          <span class="badge ${n.online ? 'badge-ok' : 'badge-neutral'}" style="flex-shrink:0;">
+            <span class="pulse-dot ${n.online ? 'ok ping' : 'muted'}"></span>
+            <span>${n.online ? '在线' : '离线'}</span>
+          </span>
+        </div>
+
+        <div
+          class="tonal-panel"
+          ${n.ipv4 ? `data-copy-slot="${esc(n.ipv4)}" role="button" tabindex="0" title="点击整块复制 Tailscale IPv4"` : ''}
+          style="display:flex;flex-direction:column;gap:8px;${n.ipv4 ? 'cursor:pointer;' : ''}"
+        >
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <div style="min-width:0;">
+              <div class="muted" style="font-size:10.5px;letter-spacing:0.04em;font-weight:600;">TAILSCALE IPV4</div>
+              <div class="mono" style="font-size:17px;font-weight:700;letter-spacing:-0.02em;color:var(--text-primary);margin-top:2px;">
+                ${esc(n.ipv4 || '—')}
+              </div>
+            </div>
+            ${
+              n.ipv4
+                ? `<span data-copy-feedback class="badge badge-neutral" style="display:inline-flex;align-items:center;gap:4px;">
+                    ${ICONS.copy} <span>复制</span>
+                  </span>`
+                : ''
+            }
+          </div>
+
+          ${
+            n.ipv6 || tags.length
+              ? `<div class="chip-row" style="padding-top:6px;border-top:1px solid var(--border-subtle);">
+                  ${
+                    n.ipv6
+                      ? `<button type="button" class="chip mono" data-copy-ip="${esc(n.ipv6)}" title="点击复制 IPv6" style="height:24px;padding:0 9px;font-size:11px;">
+                          ${esc(n.ipv6.length > 26 ? `${n.ipv6.slice(0, 24)}…` : n.ipv6)}
+                        </button>`
+                      : ''
+                  }
+                  ${tags.map((t) => `<span class="badge badge-neutral" style="font-size:10.5px;">${esc(t)}</span>`).join('')}
+                </div>`
+              : ''
+          }
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          ${
+            nonExitApproved.length || exitApproved
+              ? `<div class="chip-row">
+                  ${nonExitApproved.map((r) => `<span class="badge badge-ok mono">✓ ${esc(r)}</span>`).join('')}
+                  ${hasExit && exitApproved ? badgeHtml('Exit Node ✓', 'ok') : ''}
+                </div>`
+              : ''
+          }
+
+          ${
+            pending.length
+              ? `<div style="display:flex;flex-direction:column;gap:7px;">
+                  ${
+                    pending.length > 1
+                      ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                          <span class="text-warn" style="font-size:11.5px;font-weight:700;">待审批路由 (${pending.length})</span>
+                          <button type="button" class="btn btn-tonal btn-sm" data-inline-approve-all="${esc(n.id)}" ${isApprovingAll ? 'disabled' : ''}>
+                            ${isApprovingAll ? `${ICONS.spinner} 批准中` : '✓ 全部批准'}
+                          </button>
+                        </div>`
+                      : ''
+                  }
+                  ${pendingBarsHtml}
+                </div>`
+              : !nonExitApproved.length && !exitApproved
+                ? '<div class="muted" style="font-size:12px;">直连终端节点 · 暂无子网路由宣告</div>'
+                : ''
+          }
+        </div>
+
+        <div style="margin-top:auto;padding-top:12px;border-top:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <button type="button" class="btn btn-tonal btn-sm" data-route-node="${esc(n.id)}">
+            路由与详情${pending.length ? ` (${pending.length})` : ''}
+          </button>
+
+          <div class="popover-wrap">
+            <button type="button" class="btn btn-ghost btn-sm btn-icon" data-popover-trigger title="更多操作" aria-label="更多操作">
+              ${ICONS.more}
+            </button>
+            <div class="popover-menu" role="menu">
+              <button type="button" class="popover-item" data-rename-node="${esc(n.id)}">重命名设备</button>
+              ${n.ipv4 ? `<button type="button" class="popover-item" data-copy-ip="${esc(n.ipv4)}">复制 IPv4</button>` : ''}
+              ${n.ipv6 ? `<button type="button" class="popover-item" data-copy-ip="${esc(n.ipv6)}">复制 IPv6</button>` : ''}
+              <div class="popover-sep"></div>
+              <button type="button" class="popover-item danger" data-delete-node="${esc(n.id)}">移除设备</button>
+            </div>
+          </div>
+        </div>
+      </article>
+    `;
+  }
+
+  function renderDeviceTable(list) {
+    const rowsHtml = list
+      .map((n) => {
+        const approved = Array.isArray(n.approvedRoutes) ? n.approvedRoutes : [];
+        const pending = Array.isArray(n.pendingRoutes) ? n.pendingRoutes : [];
+        const hasExit = Boolean(n.hasExitNode || getAllNodeRoutes(n).some(isExitRoute));
+        const exitApproved = Boolean(n.exitNodeApproved || approved.some(isExitRoute));
+        const nonExitApproved = approved.filter((r) => !isExitRoute(r));
+        const isApprovingAll = state.approvingKeys.has(`${n.id}::__all__`);
+
+        return `
+          <tr class="reveal-item" data-mesh-card="${esc(n.id)}">
+            <td>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="pulse-dot ${n.online ? 'ok ping' : 'muted'}"></span>
+                <strong>${esc(n.givenName || n.name)}</strong>
+                ${n.givenName && n.name && n.givenName !== n.name ? `<span class="muted mono" style="font-size:11px;">(${esc(n.name)})</span>` : ''}
+              </div>
+            </td>
+            <td>${badgeHtml(n.user || 'default', 'accent')}</td>
+            <td>
+              <button type="button" class="chip mono" data-copy-ip="${esc(n.ipv4 || '')}" style="height:26px;padding:0 10px;font-size:11.5px;">${esc(n.ipv4 || '—')}</button>
+            </td>
+            <td>
+              <div>${n.online ? badgeHtml('在线', 'ok') : badgeHtml('离线', 'neutral')}</div>
+              <div class="muted" style="font-size:11px;margin-top:2px;">${n.lastSeen ? esc(fmtRelative(n.lastSeen)) : '—'}</div>
+            </td>
+            <td>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+                ${nonExitApproved.map((r) => `<span class="badge badge-ok mono">✓ ${esc(r)}</span>`).join('')}
+                ${hasExit && exitApproved ? badgeHtml('Exit Node ✓', 'ok') : ''}
+                ${pending
+                  .map(
+                    (cidr) =>
+                      `<button type="button" class="btn btn-primary btn-sm" data-inline-approve-node="${esc(n.id)}" data-inline-approve-cidr="${esc(cidr)}" ${isApprovingAll ? 'disabled' : ''}>✓ 批准 ${esc(cidr)}</button>`
+                  )
+                  .join('')}
+                ${!nonExitApproved.length && !pending.length && !hasExit ? '<span class="muted" style="font-size:12px;">直连节点</span>' : ''}
+              </div>
+            </td>
+            <td>
+              <div class="table-actions">
+                <button type="button" class="btn btn-tonal btn-sm" data-route-node="${esc(n.id)}">路由与详情</button>
+                <div class="popover-wrap">
+                  <button type="button" class="btn btn-ghost btn-sm btn-icon" data-popover-trigger aria-label="更多操作">
+                    ${ICONS.more}
+                  </button>
+                  <div class="popover-menu" role="menu">
+                    <button type="button" class="popover-item" data-rename-node="${esc(n.id)}">重命名设备</button>
+                    ${n.ipv6 ? `<button type="button" class="popover-item" data-copy-ip="${esc(n.ipv6)}">复制 IPv6</button>` : ''}
+                    <div class="popover-sep"></div>
+                    <button type="button" class="popover-item danger" data-delete-node="${esc(n.id)}">移除设备</button>
+                  </div>
+                </div>
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    return `
+      <section class="bento-card" style="padding:0;overflow:visible;">
+        <div class="table-wrap" style="overflow-x:auto;overflow-y:visible;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>设备名称</th>
+                <th>所属用户</th>
+                <th>Tailscale IP</th>
+                <th>状态</th>
+                <th>子网与出口路由</th>
+                <th style="text-align:right;">操作</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      </section>
+    `;
+  }
+
+  function renderStage() {
+    const stageEl = containerEl.querySelector('#mesh-stage');
+    if (!stageEl) return;
+    const list = filteredNodes();
+
+    if (!list.length) {
+      stageEl.innerHTML = `
+        <section class="bento-card">
+          ${emptyStateHtml({
+            title: '没有匹配的组网设备',
+            desc: '点击「+ 生成接入密钥（添加设备）」即可签发 Pre-Auth Key 并获取 6 平台即复制接入命令。',
+            actionHtml:
+              state.filter !== 'all' || state.search
+                ? '<button type="button" class="btn btn-tonal btn-sm" id="btn-reset-mesh-filter">重置筛选条件</button>'
+                : '<button type="button" class="btn btn-primary btn-sm" id="btn-empty-preauth">+ 生成接入密钥</button>',
+          })}
+        </section>
+      `;
+      stageEl.querySelector('#btn-reset-mesh-filter')?.addEventListener('click', () => {
+        state.search = '';
+        const input = containerEl.querySelector('#mesh-search');
+        if (input) input.value = '';
+        setFilter('all');
+      });
+      stageEl.querySelector('#btn-empty-preauth')?.addEventListener('click', openPreAuthKeyDrawer);
+      return;
+    }
+
+    stageEl.innerHTML =
+      state.viewMode === 'table'
+        ? renderDeviceTable(list)
+        : `<div class="bento-grid-3">${list.map(renderDeviceCard).join('')}</div>`;
+
+    bindStageEvents(stageEl);
+    bindPopoverMenus(stageEl);
+
+    if (state.didInitialAnimate) {
+      stageEl.querySelectorAll('.reveal-item').forEach((el) => el.classList.add('revealed'));
+    }
+  }
+
+  function bindStageEvents(stageEl) {
+    const nodes = Array.isArray(state.data?.nodes) ? state.data.nodes : [];
+
+    // Whole IPv4 slot one-click copy with transient ✓ feedback
+    stageEl.querySelectorAll('[data-copy-slot]').forEach((slot) => {
+      const triggerCopy = async () => {
+        const val = slot.getAttribute('data-copy-slot');
+        if (!val) return;
+        const ok = await copyText(val, `已复制 ${val}`);
+        if (!ok) return;
+        const fb = slot.querySelector('[data-copy-feedback]');
+        if (fb) {
+          if (fb._resetTimer) clearTimeout(fb._resetTimer);
+          const origHtml = fb.dataset.origHtml || fb.innerHTML;
+          fb.dataset.origHtml = origHtml;
+          fb.className = 'badge badge-ok';
+          fb.innerHTML = `${ICONS.check} <span>已复制</span>`;
+          fb._resetTimer = setTimeout(() => {
+            fb.className = 'badge badge-neutral';
+            fb.innerHTML = origHtml;
+          }, 1500);
+        }
+      };
+      slot.addEventListener('click', (e) => {
+        if (e.target.closest('[data-copy-ip]')) return;
+        triggerCopy();
+      });
+      slot.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          triggerCopy();
+        }
+      });
+    });
+
+    stageEl.querySelectorAll('[data-copy-ip]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const text = el.getAttribute('data-copy-ip');
+        if (text) copyText(text, `已复制 ${text}`);
+      });
+    });
+
+    // In-card 1-step direct route approval
+    stageEl.querySelectorAll('[data-inline-approve-node]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const nodeId = btn.getAttribute('data-inline-approve-node');
+        const cidr = btn.getAttribute('data-inline-approve-cidr');
+        if (nodeId && cidr) {
+          handleInlineApprove(nodeId, [cidr], `${nodeId}::${cidr}`);
+        }
+      });
+    });
+
+    stageEl.querySelectorAll('[data-inline-approve-all]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const nodeId = btn.getAttribute('data-inline-approve-all');
+        const node = nodes.find((n) => String(n.id) === String(nodeId));
+        if (node && Array.isArray(node.pendingRoutes) && node.pendingRoutes.length) {
+          handleInlineApprove(nodeId, node.pendingRoutes, `${nodeId}::__all__`);
+        }
+      });
+    });
+
+    stageEl.querySelectorAll('[data-route-node]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-route-node');
+        const node = nodes.find((n) => String(n.id) === String(id));
+        if (node) openNodeRouteDrawer(node);
+      });
+    });
+
+    stageEl.querySelectorAll('[data-rename-node]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-rename-node');
+        const node = nodes.find((n) => String(n.id) === String(id));
+        if (node) openRenameModal(node);
+      });
+    });
+
+    stageEl.querySelectorAll('[data-delete-node]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-delete-node');
+        const node = nodes.find((n) => String(n.id) === String(id));
+        if (!node) return;
+        const ok = await confirmAction({
+          title: `从 Headscale 移除设备「${node.givenName || node.name}」？`,
+          message: `移除后该设备（${node.ipv4 || node.name}）将立即失去 Mesh 私有网络访问权限，需重新认证才能加入。`,
+          confirmLabel: '确认移除',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          await apiDelete(`/api/mesh/nodes/${encodeURIComponent(node.id)}`);
+          toast(`已移除设备「${node.givenName || node.name}」`, 'ok');
+          await fetchOverview(true);
+        } catch (err) {
+          toast(err?.message || '移除设备失败', 'danger');
+        }
+      });
+    });
+  }
+
+  function renderAll() {
+    if (destroyed) return;
+    if (!shellMounted) mountShell();
+    renderHeader();
+    renderKpis();
+    syncFilterCounts();
+    renderPendingBanner();
+    renderStage();
+
+    const nodes = Array.isArray(state.data?.nodes) ? state.data.nodes : [];
+    mountTopology(nodes);
+    rebindSegments(containerEl);
+
+    try {
+      if (!state.didInitialAnimate) {
+        animateCountUps(containerEl);
+        staggerReveal(containerEl);
+        state.didInitialAnimate = true;
+      } else {
+        containerEl.querySelectorAll('.reveal-item').forEach((el) => el.classList.add('revealed'));
+      }
+    } catch {}
+  }
+
+  function openRenameModal(node) {
+    const contentHtml = `
+      <form id="mesh-rename-form" style="display:flex;flex-direction:column;gap:14px;">
+        <div class="tonal-panel">
+          <div class="stat-mini-label">原始主机名与虚拟地址</div>
+          <div class="mono" style="font-size:12.5px;margin-top:2px;">${esc(node.name)} · ${esc(node.ipv4 || '—')}</div>
+        </div>
+        <div class="field">
+          <label>新设备名称 (givenName) *</label>
+          <input name="name" required class="mono" value="${esc(node.givenName || node.name)}" placeholder="例如：home-gateway" />
+          <span class="hint">建议使用小写字母、数字和连字符（符合 MagicDNS 主机名规范）</span>
+        </div>
+        <div class="modal-foot" style="margin:6px -20px -18px;">
+          <button type="button" class="btn btn-tonal" id="btn-cancel-rename">取消</button>
+          <button type="submit" class="btn btn-primary" id="btn-submit-rename">保存新名称</button>
+        </div>
+      </form>
+    `;
+
+    openModal({
+      title: `修改设备名称 · ${node.givenName || node.name}`,
+      width: 440,
+      contentHtml,
+      onMount(modalEl) {
+        modalEl.querySelector('#btn-cancel-rename')?.addEventListener('click', () => closeModal(false));
+        const form = modalEl.querySelector('#mesh-rename-form');
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const newName = String(new FormData(form).get('name') || '').trim();
+          if (!newName) {
+            toast('请输入新设备名称', 'warn');
+            return;
+          }
+          const btn = modalEl.querySelector('#btn-submit-rename');
+          if (btn) {
+            btn.disabled = true;
+            btn.textContent = '提交中…';
+          }
+          try {
+            await apiPost(`/api/mesh/nodes/${encodeURIComponent(node.id)}/rename`, { name: newName });
+            toast(`设备已更名为「${newName}」`, 'ok');
+            closeModal(false);
+            await fetchOverview(true);
+          } catch (err) {
+            toast(err?.message || '修改设备名称失败', 'danger');
+            if (btn) {
+              btn.disabled = false;
+              btn.textContent = '保存新名称';
+            }
+          }
+        });
+      },
+    });
+  }
+
+  function openNodeRouteDrawer(node) {
+    const allRoutes = getAllNodeRoutes(node);
+    const approvedSet = new Set(Array.isArray(node.approvedRoutes) ? node.approvedRoutes : []);
+    const pendingSet = new Set(Array.isArray(node.pendingRoutes) ? node.pendingRoutes : []);
+
+    const routesListHtml = allRoutes.length
+      ? allRoutes
+          .map((cidr) => {
+            const checked = approvedSet.has(cidr);
+            const isExit = isExitRoute(cidr);
+            const isPending = pendingSet.has(cidr) && !checked;
+            return `
+              <label class="field-inline" style="cursor:pointer;border-color:${isPending ? 'var(--warn-border)' : 'var(--border)'};">
+                <span style="display:flex;align-items:center;gap:10px;">
+                  <input type="checkbox" name="routes" value="${esc(cidr)}" ${checked ? 'checked' : ''} style="width:auto;" />
+                  <span>
+                    <strong class="mono">${esc(cidr)}</strong>
+                    ${
+                      isExit
+                        ? `<span class="badge badge-accent" style="margin-left:6px;">出口节点 (Exit Node)</span>`
+                        : `<span class="muted" style="margin-left:6px;font-size:11.5px;">局域网子网路由</span>`
+                    }
+                  </span>
+                </span>
+                <span>${checked ? badgeHtml('已审批', 'ok') : badgeHtml('待审批', 'warn')}</span>
+              </label>
+            `;
+          })
+          .join('')
+      : emptyStateHtml({
+          title: '该设备尚未宣告任何子网或出口路由',
+          desc: '如需将其作为子网路由器或出口节点，请在设备上运行 --advertise-routes 或 --advertise-exit-node 后刷新。',
+        });
+
+    const contentHtml = `
+      <div style="display:flex;flex-direction:column;gap:16px;">
+        <div class="form-grid" style="gap:10px;">
+          <div class="tonal-panel">
+            <div class="stat-mini-label">显示名 / 主机名</div>
+            <div style="font-weight:600;">${esc(node.givenName || node.name)}</div>
+            <div class="muted mono" style="font-size:11px;">${esc(node.name)}</div>
+          </div>
+          <div class="tonal-panel">
+            <div class="stat-mini-label">所属用户与状态</div>
+            <div style="display:flex;align-items:center;gap:6px;margin-top:3px;">
+              ${badgeHtml(node.user || 'default', 'accent')}
+              ${node.online ? badgeHtml('在线', 'ok') : badgeHtml('离线', 'neutral')}
+            </div>
+          </div>
+          <div class="tonal-panel">
+            <div class="stat-mini-label">Tailscale IPv4</div>
+            <div class="mono" style="font-size:13.5px;font-weight:600;margin-top:2px;">${esc(node.ipv4 || '—')}</div>
+          </div>
+          <div class="tonal-panel">
+            <div class="stat-mini-label">最后活跃时间</div>
+            <div style="font-size:12px;margin-top:3px;">${node.lastSeen ? esc(fmtDate(node.lastSeen)) : '—'}</div>
+          </div>
+          <div class="tonal-panel field-full">
+            <div class="stat-mini-label">Tailscale IPv6 / 注册方式 / 密钥到期</div>
+            <div class="mono muted" style="font-size:11.5px;word-break:break-all;margin-top:3px;">
+              ${esc(node.ipv6 || '—')} · ${esc(node.registerMethod || 'authkey')} · 到期 ${node.expiry ? esc(fmtDate(node.expiry)) : '无限制'}
+            </div>
+          </div>
+        </div>
+
+        <form id="mesh-routes-form" style="display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <strong style="font-size:13.5px;">子网路由与出口节点审批（支持放行或取消撤销）</strong>
+            ${
+              allRoutes.length
+                ? `<div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-route-all">全选</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-route-subnet-only">仅保留子网</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-route-none">全部取消</button>
+                  </div>`
+                : ''
+            }
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            ${routesListHtml}
+          </div>
+
+          <div class="drawer-foot" style="margin:8px -20px -18px;">
+            <button type="button" class="btn btn-tonal" id="btn-drawer-rename-node" style="margin-right:auto;">重命名</button>
+            <button type="button" class="btn btn-tonal" id="btn-close-route-drawer">关闭</button>
+            ${allRoutes.length ? '<button type="submit" class="btn btn-primary" id="btn-save-routes">保存路由审批</button>' : ''}
+          </div>
+        </form>
+      </div>
+    `;
+
+    openDrawer({
+      title: `设备详情与路由审批 · ${node.givenName || node.name}`,
+      subtitle: `${node.ipv4 || ''} · 用户 ${node.user || ''}`,
+      width: 580,
+      contentHtml,
+      onMount(drawerEl) {
+        drawerEl.querySelector('#btn-close-route-drawer')?.addEventListener('click', () => closeDrawer(false));
+        drawerEl.querySelector('#btn-drawer-rename-node')?.addEventListener('click', () => {
+          closeDrawer(true);
+          openRenameModal(node);
+        });
+
+        const form = drawerEl.querySelector('#mesh-routes-form');
+        drawerEl.querySelector('#btn-route-all')?.addEventListener('click', () => {
+          form.querySelectorAll('input[name="routes"]').forEach((c) => (c.checked = true));
+        });
+        drawerEl.querySelector('#btn-route-subnet-only')?.addEventListener('click', () => {
+          form.querySelectorAll('input[name="routes"]').forEach((c) => {
+            c.checked = !isExitRoute(c.value);
+          });
+        });
+        drawerEl.querySelector('#btn-route-none')?.addEventListener('click', () => {
+          form.querySelectorAll('input[name="routes"]').forEach((c) => (c.checked = false));
+        });
+
+        form?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const routes = Array.from(form.querySelectorAll('input[name="routes"]:checked')).map((c) => c.value);
+          const btn = drawerEl.querySelector('#btn-save-routes');
+          if (btn) {
+            btn.disabled = true;
+            btn.textContent = '保存中…';
+          }
+          try {
+            await apiPost(`/api/mesh/nodes/${encodeURIComponent(node.id)}/approve-routes`, { routes });
+            toast(`已更新「${node.givenName || node.name}」的审批路由（共 ${routes.length} 条）`, 'ok');
+            closeDrawer(false);
+            await fetchOverview(true);
+          } catch (err) {
+            toast(err?.message || '保存路由审批失败', 'danger');
+            if (btn) {
+              btn.disabled = false;
+              btn.textContent = '保存路由审批';
+            }
+          }
+        });
+      },
+    });
+  }
+
+  function openPreAuthKeyDrawer() {
+    const d = state.data || {};
+    const users = Array.isArray(d.users) ? d.users : [];
+    const existingKeys = Array.isArray(d.preAuthKeys) ? d.preAuthKeys : [];
+    const defaultUser = users[0]?.name || 'default';
+
+    const keysRowsHtml = existingKeys.length
+      ? existingKeys
+          .map((k) => {
+            const isExpired = Boolean(k.expired) || (k.expiration && Date.parse(k.expiration) < Date.now());
+            const isUsedOneShot = Boolean(k.used) && !k.reusable;
+            const active = !isExpired && !isUsedOneShot;
+            const statusHtml = isExpired
+              ? badgeHtml('已过期', 'neutral')
+              : isUsedOneShot
+                ? badgeHtml('已使用', 'neutral')
+                : badgeHtml('有效', 'ok');
+            return `
+              <tr>
+                <td class="mono" style="font-size:11.5px;">#${esc(String(k.id || '').slice(0, 12))}</td>
+                <td>${esc(k.user || '—')}</td>
+                <td>
+                  <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                    ${k.reusable ? badgeHtml('可复用', 'accent') : badgeHtml('一次性', 'neutral')}
+                    ${k.ephemeral ? badgeHtml('临时', 'warn') : ''}
+                    ${(Array.isArray(k.aclTags) ? k.aclTags : []).map((t) => `<span class="badge badge-neutral">${esc(t)}</span>`).join('')}
+                  </div>
+                </td>
+                <td>${statusHtml}</td>
+                <td class="muted mono" style="font-size:11px;">${k.expiration ? esc(fmtDate(k.expiration)) : '—'}</td>
+                <td>
+                  ${
+                    active
+                      ? `<button type="button" class="btn btn-danger btn-sm" data-expire-key-id="${esc(k.id)}" data-expire-key-user="${esc(k.user || defaultUser)}">吊销</button>`
+                      : '<span class="muted">—</span>'
+                  }
+                </td>
+              </tr>
+            `;
+          })
+          .join('')
+      : '<tr><td colspan="6" class="muted" style="text-align:center;padding:18px;">暂无历史 Pre-Auth Key 记录</td></tr>';
+
+    const contentHtml = `
+      <div style="display:flex;flex-direction:column;gap:18px;">
+        <form id="create-preauth-form" class="tonal-panel" style="display:flex;flex-direction:column;gap:14px;">
+          <div style="font-weight:700;font-size:13.5px;">签发新的 Pre-Auth Key</div>
+          <div class="form-grid">
+            <div class="field">
+              <label>所属 Headscale 用户 *</label>
+              ${
+                users.length
+                  ? `<select name="user">
+                      ${users.map((u) => `<option value="${esc(u.name)}">${esc(u.displayName ? `${u.displayName} (${u.name})` : u.name)}</option>`).join('')}
+                    </select>`
+                  : `<input name="user" required value="${esc(defaultUser)}" placeholder="default" />`
+              }
+            </div>
+
+            <div class="field">
+              <label>ACL Tags（可选，逗号分隔）</label>
+              <input name="aclTags" class="mono" placeholder="tag:server, tag:subnet" />
+            </div>
+
+            <div class="field field-full">
+              <label>密钥有效期</label>
+              <div class="seg-control" style="align-self:flex-start;">
+                <button type="button" data-exp-hours="1">1 小时</button>
+                <button type="button" class="active" data-exp-hours="24">24 小时</button>
+                <button type="button" data-exp-hours="168">7 天</button>
+                <button type="button" data-exp-hours="720">30 天</button>
+              </div>
+              <input type="hidden" name="expirationHours" value="24" />
+            </div>
+
+            <div class="field-inline">
+              <div>
+                <div>可复用 (Reusable)</div>
+                <div class="muted" style="font-size:11px;">允许接入多台设备</div>
+              </div>
+              <label class="switch">
+                <input name="reusable" type="checkbox" />
+                <span class="switch-thumb"></span>
+              </label>
+            </div>
+
+            <div class="field-inline">
+              <div>
+                <div>临时节点 (Ephemeral)</div>
+                <div class="muted" style="font-size:11px;">离线后自动清理</div>
+              </div>
+              <label class="switch">
+                <input name="ephemeral" type="checkbox" />
+                <span class="switch-thumb"></span>
+              </label>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="submit" class="btn btn-primary" id="btn-gen-preauth">🔑 立即生成接入密钥与 6 平台命令</button>
+          </div>
+        </form>
+
+        <div id="preauth-result-panel" style="display:none;"></div>
+
+        <div>
+          <div style="font-weight:700;font-size:13px;margin-bottom:8px;">历史 Pre-Auth Key 清单（脱敏）</div>
+          <div class="table-wrap" style="border:1px solid var(--border);border-radius:16px;overflow:hidden;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="padding-left:14px;">Key ID</th>
+                  <th>用户</th>
+                  <th>属性 / Tags</th>
+                  <th>状态</th>
+                  <th>到期时间</th>
+                  <th style="padding-right:14px;">操作</th>
+                </tr>
+              </thead>
+              <tbody>${keysRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+
+    openDrawer({
+      title: '添加设备 · 生成 Headscale Pre-Auth Key',
+      subtitle: '生成一次性接入密钥与 6 平台即复制安装命令，支持吊销历史密钥',
+      width: 680,
+      contentHtml,
+      onMount(drawerEl) {
+        const form = drawerEl.querySelector('#create-preauth-form');
+        const expInput = form.querySelector('[name="expirationHours"]');
+        const resultPanel = drawerEl.querySelector('#preauth-result-panel');
+
+        bindSegmentedIndicators(drawerEl);
+
+        drawerEl.querySelectorAll('[data-exp-hours]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            expInput.value = btn.getAttribute('data-exp-hours');
+            drawerEl.querySelectorAll('[data-exp-hours]').forEach((b) => b.classList.toggle('active', b === btn));
+            bindSegmentedIndicators(drawerEl);
+          });
+        });
+
+        drawerEl.querySelectorAll('[data-expire-key-id]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const keyId = btn.getAttribute('data-expire-key-id');
+            const user = btn.getAttribute('data-expire-key-user');
+            const ok = await confirmAction({
+              title: '提前吊销该 Pre-Auth Key？',
+              message: '吊销后新设备将无法再使用此密钥加入网络（已加入的设备不受影响）。',
+              confirmLabel: '确认吊销',
+              danger: true,
+            });
+            if (!ok) return;
+            try {
+              await apiPost('/api/mesh/preauthkeys/expire', { user, keyId });
+              toast('已吊销该 Pre-Auth Key', 'ok');
+              await fetchOverview(true);
+              closeDrawer(true);
+              openPreAuthKeyDrawer();
+            } catch (err) {
+              toast(err?.message || '吊销密钥失败', 'danger');
+            }
+          });
+        });
+
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const fd = new FormData(form);
+          const user = String(fd.get('user') || '').trim();
+          const expirationHours = Number(fd.get('expirationHours') || 24);
+          const reusable = form.querySelector('[name="reusable"]').checked;
+          const ephemeral = form.querySelector('[name="ephemeral"]').checked;
+          const aclTags = String(fd.get('aclTags') || '')
+            .split(/[,，\s]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+          const btn = drawerEl.querySelector('#btn-gen-preauth');
+          if (btn) {
+            btn.disabled = true;
+            btn.textContent = '正在签发密钥…';
+          }
+          try {
+            const res = await apiPost('/api/mesh/preauthkeys', {
+              user,
+              reusable,
+              ephemeral,
+              expirationHours,
+              aclTags,
+            });
+            const createdKey = res?.preAuthKey?.key || '';
+            const ctrlUrl = res?.controlUrl || d.controlUrl || 'https://headscale.example.com';
+            const commands = { ...buildFallbackCommands(ctrlUrl, createdKey), ...(res?.commands || {}) };
+
+            renderGeneratedKeyPanel(resultPanel, createdKey, ctrlUrl, commands, res?.preAuthKey);
+            toast('Pre-Auth Key 已生成，请及时复制保存', 'ok');
+            await fetchOverview(true);
+          } catch (err) {
+            toast(err?.message || '生成 Pre-Auth Key 失败', 'danger');
+          } finally {
+            if (btn) {
+              btn.disabled = false;
+              btn.textContent = '🔑 立即生成接入密钥与 6 平台命令';
+            }
+          }
+        });
+      },
+    });
+  }
+
+  function renderGeneratedKeyPanel(panelEl, key, controlUrl, commands, meta = {}) {
+    const tabs = [
+      ['linux', 'Linux'],
+      ['macos', 'macOS'],
+      ['windows', 'Windows PowerShell'],
+      ['docker', 'Docker'],
+      ['subnetRouter', '子网路由器'],
+      ['exitNode', '出口节点'],
+    ];
+    let activeCmdTab = 'linux';
+
+    function draw() {
+      const cmdText = commands[activeCmdTab] || '';
+      let qrSvg = '';
+      try {
+        qrSvg = renderQrSvg(cmdText || controlUrl, 148);
+      } catch {
+        qrSvg = '<div class="muted" style="font-size:11px;padding:10px;">二维码不可用</div>';
+      }
+
+      panelEl.style.display = '';
+      panelEl.innerHTML = `
+        <div class="bento-card" style="padding:16px 18px;border-color:var(--ok-border);background:var(--ok-dim);display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong class="text-ok" style="font-size:13.5px;">✓ 接入密钥已签发（仅本次展示原文）</strong>
+            ${meta?.expiration ? `<span class="muted mono" style="font-size:11px;">有效期至 ${esc(fmtDate(meta.expiration))}</span>` : ''}
+          </div>
+
+          <div style="display:flex;gap:8px;align-items:center;padding:10px 12px;border-radius:14px;background:var(--bg-card);border:1px solid var(--border-strong);">
+            <code class="mono" style="flex:1;word-break:break-all;font-size:12.5px;font-weight:700;color:var(--accent-text);">${esc(key || '(未返回明文密钥)')}</code>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-copy-raw-key">复制密钥</button>
+          </div>
+          <div class="text-warn" style="font-size:11.5px;">
+            ⚠ 安全提示：关闭此抽屉后系统不再提供此密钥原文查询，请立即复制并在目标设备上执行接入。
+          </div>
+
+          <div style="overflow-x:auto;padding-bottom:2px;">
+            <div class="seg-control">
+              ${tabs
+                .map(
+                  ([id, label]) =>
+                    `<button type="button" class="${activeCmdTab === id ? 'active' : ''}" data-cmd-tab="${id}">${esc(label)}</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:start;">
+            <div style="flex:1 1 280px;min-width:0;">
+              <pre class="code-block" style="white-space:pre-wrap;word-break:break-all;">${esc(cmdText)}</pre>
+              <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-copy-cmd">复制当前平台命令</button>
+                <button type="button" class="btn btn-tonal btn-sm" id="btn-copy-ctrl-url">复制 Control URL</button>
+              </div>
+            </div>
+            <div style="text-align:center;">
+              <div class="qr-frame">${qrSvg}</div>
+              <div class="muted" style="font-size:10.5px;margin-top:5px;">ISO 18004 二维码 · 扫码接入</div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      bindSegmentedIndicators(panelEl);
+
+      panelEl.querySelector('#btn-copy-raw-key')?.addEventListener('click', () => copyText(key, 'Pre-Auth Key 已复制'));
+      panelEl.querySelector('#btn-copy-cmd')?.addEventListener('click', () => copyText(cmdText, '接入命令已复制'));
+      panelEl.querySelector('#btn-copy-ctrl-url')?.addEventListener('click', () => copyText(controlUrl, 'Control URL 已复制'));
+      panelEl.querySelectorAll('[data-cmd-tab]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          activeCmdTab = btn.getAttribute('data-cmd-tab') || 'linux';
+          draw();
+        });
+      });
+    }
+
+    draw();
+  }
+
+  await fetchOverview(false);
+
+  return () => {
+    destroyed = true;
+    clearTimeout(searchTimer);
+    clearTimeout(highlightTimer);
+    if (typeof segCleanup === 'function') segCleanup();
+    window.removeEventListener('homenet:theme-change', onThemeChange);
+  };
+}

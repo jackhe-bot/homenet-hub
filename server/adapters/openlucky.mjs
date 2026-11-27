@@ -1,0 +1,971 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+const MAX_BACKUPS_RETAINED = 30;
+
+function normalizeTimestamp(value) {
+  if (value === undefined || value === null || value === '') return '';
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    const ms = value < 1e12 ? value * 1000 : value;
+    return new Date(ms).toISOString();
+  }
+  const str = String(value).trim();
+  if (/^\d{9,13}$/.test(str)) {
+    const num = Number(str);
+    const ms = num < 1e12 ? num * 1000 : num;
+    return new Date(ms).toISOString();
+  }
+  return str;
+}
+
+function computeDaysLeft(expiresAt) {
+  const iso = normalizeTimestamp(expiresAt);
+  if (!iso) return null;
+  const ms = Date.parse(iso) - Date.now();
+  if (!Number.isFinite(ms)) return null;
+  return Math.ceil(ms / (24 * 3600 * 1000));
+}
+
+function redactHeaders(headers = {}, lanAuthHeader = '') {
+  const out = {};
+  const lanKeyLower = String(lanAuthHeader || '').toLowerCase();
+  for (const [k, v] of Object.entries(headers || {})) {
+    const strVal = String(v ?? '');
+    const lower = k.toLowerCase();
+    if (
+      strVal !== '' &&
+      (lower === lanKeyLower || /(auth|token|secret|cookie|password|api-key)/i.test(lower))
+    ) {
+      out[k] = '***';
+    } else {
+      out[k] = strVal;
+    }
+  }
+  return out;
+}
+
+function safeReasonSlug(reason) {
+  return (
+    String(reason || 'manual')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'manual'
+  );
+}
+
+function buildPairedDomains(webRules = [], groups = [], certificates = []) {
+  const groupMap = new Map(groups.map((g) => [String(g.id), g.name]));
+  const certMap = new Map(certificates.map((c) => [String(c.id), c]));
+  const byDomain = new Map();
+
+  for (const rule of webRules) {
+    const domain = String(rule.domain || rule.listen_domain || '').trim().toLowerCase();
+    if (!domain) continue;
+    if (!byDomain.has(domain)) {
+      byDomain.set(domain, {
+        domain,
+        groupId: rule.groupId || rule.group_id || '',
+        groupName: groupMap.get(String(rule.groupId || rule.group_id || '')) || 'Default',
+        defaultRule: null,
+        homeRule: null,
+        allEnabled: true,
+        certificateId: rule.certificateId || rule.certificate_id || '',
+        certName: '',
+        certDaysLeft: null,
+      });
+    }
+    const entry = byDomain.get(domain);
+    const listener = String(rule.listener || 'default').toLowerCase();
+    if (listener === 'home') entry.homeRule = rule;
+    else entry.defaultRule = rule;
+
+    if (rule.certificateId || rule.certificate_id) {
+      entry.certificateId = rule.certificateId || rule.certificate_id;
+    }
+    if (rule.groupId || rule.group_id) {
+      entry.groupId = rule.groupId || rule.group_id;
+      entry.groupName = groupMap.get(String(entry.groupId)) || entry.groupName;
+    }
+  }
+
+  const paired = [];
+  for (const entry of byDomain.values()) {
+    const rulesPresent = [entry.defaultRule, entry.homeRule].filter(Boolean);
+    entry.allEnabled = rulesPresent.length > 0 && rulesPresent.every((r) => r.enabled !== false);
+    const cert = certMap.get(String(entry.certificateId));
+    if (cert) {
+      entry.certName = cert.name || '';
+      entry.certDaysLeft = cert.daysLeft;
+    }
+    paired.push(entry);
+  }
+
+  return paired.sort((a, b) => a.domain.localeCompare(b.domain));
+}
+
+export class OpenLuckyAdapter {
+  constructor(config) {
+    this.config = config;
+    this.url = config.openlucky.url;
+    this.username = config.openlucky.username;
+    this.password = config.openlucky.password;
+    this.publicUrl = config.openlucky.publicUrl || '';
+    this.lanAuthHeader = config.openlucky.lanAuthHeader || 'X-Lan-Auth-Bypass';
+    this.isDemo = !this.url || config.demoMode;
+    this.backupDir = path.join(config.dataDir, 'backups', 'openlucky');
+    this._sessionCookie = '';
+
+    fs.mkdirSync(this.backupDir, { recursive: true });
+    this._initDemoState();
+  }
+
+  _initDemoState() {
+    const now = Date.now();
+    const daysFromNow = (d) => new Date(now + d * 86400 * 1000).toISOString();
+
+    this._demoGroups = [
+      { id: 'grp_core', name: '基础网络 Core', position: 1 },
+      { id: 'grp_ai', name: 'AI 与智能', position: 2 },
+      { id: 'grp_media', name: '影音媒体', position: 3 },
+      { id: 'grp_files', name: '文件与网盘', position: 4 },
+      { id: 'grp_ops', name: '运维与监控', position: 5 },
+      { id: 'grp_other', name: '其他服务', position: 6 },
+    ];
+
+    this._demoCertificates = [
+      {
+        id: 'cert_wildcard',
+        name: '*.example.com (Wildcard)',
+        domains: ['*.example.com', 'example.com'],
+        issuer: "Let's Encrypt",
+        state: 'valid',
+        autoRenew: true,
+        imported: false,
+        expiresAt: daysFromNow(64),
+        lastAttempt: new Date(now - 86400000).toISOString(),
+      },
+      {
+        id: 'cert_ops',
+        name: 'ops-lab.example.com',
+        domains: ['grafana.example.com', 'lab.example.com', '*.ops.example.com'],
+        issuer: "Let's Encrypt",
+        state: 'valid',
+        autoRenew: true,
+        imported: false,
+        expiresAt: daysFromNow(24),
+        lastAttempt: new Date(now - 3600000 * 36).toISOString(),
+      },
+      {
+        id: 'cert_edge',
+        name: 'edge.example.com',
+        domains: ['edge.example.com'],
+        issuer: 'ZeroSSL',
+        state: 'valid',
+        autoRenew: true,
+        imported: false,
+        expiresAt: daysFromNow(12),
+        lastAttempt: new Date(now - 3600000 * 12).toISOString(),
+      },
+    ];
+
+    this._demoWebRules = [
+      // 1. 双端互通 + 清洗头
+      {
+        id: 'web_hub_default',
+        name: 'HomeNet Hub (External)',
+        domain: 'hub.example.com',
+        listener: 'default',
+        target: 'http://10.0.0.10:8787',
+        certificateId: 'cert_wildcard',
+        groupId: 'grp_core',
+        enabled: true,
+        httpsRedirect: true,
+        preserveHost: true,
+        requestHeaders: { [this.lanAuthHeader]: '' },
+        options: { http2: true, http3: false, upstreamProtocol: 'auto', connectTimeoutSec: 15, responseTimeoutSec: 60 },
+      },
+      {
+        id: 'web_hub_home',
+        name: 'HomeNet Hub (LAN)',
+        domain: 'hub.example.com',
+        listener: 'home',
+        target: 'http://10.0.0.10:8787',
+        certificateId: 'cert_wildcard',
+        groupId: 'grp_core',
+        enabled: true,
+        httpsRedirect: true,
+        preserveHost: true,
+        requestHeaders: {},
+        options: { http2: true, http3: false, upstreamProtocol: 'auto', connectTimeoutSec: 15, responseTimeoutSec: 60 },
+      },
+      // 2. 双端互通 + 内外分流 + 清洗头
+      {
+        id: 'web_nas_default',
+        name: 'NAS Console (External)',
+        domain: 'nas.example.com',
+        listener: 'default',
+        target: 'http://10.0.0.20:5000',
+        certificateId: 'cert_wildcard',
+        groupId: 'grp_files',
+        enabled: true,
+        httpsRedirect: true,
+        preserveHost: true,
+        requestHeaders: { [this.lanAuthHeader]: '' },
+        options: { http2: true, http3: false, upstreamProtocol: 'auto', connectTimeoutSec: 15, responseTimeoutSec: 90 },
+      },
+      {
+        id: 'web_nas_home',
+        name: 'NAS Console (LAN)',
+        domain: 'nas.example.com',
+        listener: 'home',
+        target: 'http://10.0.0.20:5001',
+        certificateId: 'cert_wildcard',
+        groupId: 'grp_files',
+        enabled: true,
+        httpsRedirect: true,
+        preserveHost: true,
+        requestHeaders: {},
+        options: { http2: true, http3: false, upstreamProtocol: 'auto', connectTimeoutSec: 10, responseTimeoutSec: 90 },
+      },
+      // 3. 双端互通 + WAF · SSO + 清洗头
+      {
+        id: 'web_ai_default',
+        name: 'AI Workspace (External)',
+        domain: 'ai.example.com',
+        listener: 'default',
+        target: 'http://10.0.0.31:3000',
+        certificateId: 'cert_wildcard',
+        groupId: 'grp_ai',
+        enabled: true,
+        httpsRedirect: true,
+        preserveHost: true,
+        requestHeaders: { [this.lanAuthHeader]: '' },
+        options: {
+          waf: true,
+          sso: true,
+          http2: true,
+          http3: true,
+          upstreamProtocol: 'auto',
+          connectTimeoutSec: 15,
+          responseTimeoutSec: 120,
+        },
+      },
+      {
+        id: 'web_ai_home',
+        name: 'AI Workspace (LAN)',
+        domain: 'ai.example.com',
+        listener: 'home',
+        target: 'http://10.0.0.31:3000',
+        certificateId: 'cert_wildcard',
+        groupId: 'grp_ai',
+        enabled: true,
+        httpsRedirect: true,
+        preserveHost: true,
+        requestHeaders: {},
+        options: { http2: true, http3: true, upstreamProtocol: 'auto', connectTimeoutSec: 15, responseTimeoutSec: 120 },
+      },
+      // 4. 双端互通 + 内外分流 + WAF
+      {
+        id: 'web_media_default',
+        name: 'Media Theater (External)',
+        domain: 'media.example.com',
+        listener: 'default',
+        target: 'http://10.0.0.22:8096',
+        certificateId: 'cert_wildcard',
+        groupId: 'grp_media',
+        enabled: true,
+        httpsRedirect: true,
+        preserveHost: true,
+        requestHeaders: { [this.lanAuthHeader]: '' },
+        options: { waf: true, http2: true, http3: false, upstreamProtocol: 'http1.1', connectTimeoutSec: 15, responseTimeoutSec: 180 },
+      },
+      {
+        id: 'web_media_home',
+        name: 'Media Theater (LAN)',
+        domain: 'media.example.com',
+        listener: 'home',
+        target: 'http://10.0.0.22:8097',
+        certificateId: 'cert_wildcard',
+        groupId: 'grp_media',
+        enabled: true,
+        httpsRedirect: true,
+        preserveHost: true,
+        requestHeaders: {},
+        options: { http2: true, http3: false, upstreamProtocol: 'http1.1', connectTimeoutSec: 10, responseTimeoutSec: 180 },
+      },
+      // 5. 仅公网 + WAF + 即将到期证书
+      {
+        id: 'web_edge_default',
+        name: 'Edge API Gateway (External)',
+        domain: 'edge.example.com',
+        listener: 'default',
+        target: 'http://10.0.0.12:8443',
+        certificateId: 'cert_edge',
+        groupId: 'grp_core',
+        enabled: true,
+        httpsRedirect: true,
+        preserveHost: true,
+        requestHeaders: { [this.lanAuthHeader]: '' },
+        options: { waf: true, http2: true, http3: true, upstreamProtocol: 'http2', connectTimeoutSec: 10, responseTimeoutSec: 60 },
+      },
+      // 6. 仅内网
+      {
+        id: 'web_grafana_home',
+        name: 'Metrics Dashboard (LAN)',
+        domain: 'grafana.example.com',
+        listener: 'home',
+        target: 'http://10.0.0.40:3000',
+        certificateId: 'cert_ops',
+        groupId: 'grp_ops',
+        enabled: true,
+        httpsRedirect: true,
+        preserveHost: true,
+        requestHeaders: {},
+        options: { http2: true, http3: false, upstreamProtocol: 'auto', connectTimeoutSec: 10, responseTimeoutSec: 60 },
+      },
+      // 7. 双端互通 + SSO · WAF + 清洗头
+      {
+        id: 'web_vault_default',
+        name: 'Vault Cloud Drive (External)',
+        domain: 'vault.example.com',
+        listener: 'default',
+        target: 'http://10.0.0.25:8080',
+        certificateId: 'cert_wildcard',
+        groupId: 'grp_files',
+        enabled: true,
+        httpsRedirect: true,
+        preserveHost: true,
+        requestHeaders: { [this.lanAuthHeader]: '' },
+        options: { sso: true, waf: true, http2: true, http3: false, upstreamProtocol: 'auto', connectTimeoutSec: 15, responseTimeoutSec: 90 },
+      },
+      {
+        id: 'web_vault_home',
+        name: 'Vault Cloud Drive (LAN)',
+        domain: 'vault.example.com',
+        listener: 'home',
+        target: 'http://10.0.0.25:8080',
+        certificateId: 'cert_wildcard',
+        groupId: 'grp_files',
+        enabled: true,
+        httpsRedirect: true,
+        preserveHost: true,
+        requestHeaders: {},
+        options: { http2: true, http3: false, upstreamProtocol: 'auto', connectTimeoutSec: 15, responseTimeoutSec: 90 },
+      },
+      // 8. 已停用服务
+      {
+        id: 'web_lab_default',
+        name: 'Sandbox Lab (External)',
+        domain: 'lab.example.com',
+        listener: 'default',
+        target: 'http://10.0.0.99:9000',
+        certificateId: 'cert_ops',
+        groupId: 'grp_other',
+        enabled: false,
+        httpsRedirect: true,
+        preserveHost: true,
+        requestHeaders: { [this.lanAuthHeader]: '' },
+        options: { http2: true, http3: false, upstreamProtocol: 'auto', connectTimeoutSec: 15, responseTimeoutSec: 60 },
+      },
+      {
+        id: 'web_lab_home',
+        name: 'Sandbox Lab (LAN)',
+        domain: 'lab.example.com',
+        listener: 'home',
+        target: 'http://10.0.0.99:9000',
+        certificateId: 'cert_ops',
+        groupId: 'grp_other',
+        enabled: false,
+        httpsRedirect: true,
+        preserveHost: true,
+        requestHeaders: {},
+        options: { http2: true, http3: false, upstreamProtocol: 'auto', connectTimeoutSec: 15, responseTimeoutSec: 60 },
+      },
+    ];
+
+    this._demoDdns = [
+      {
+        id: 'ddns_main',
+        name: 'Main IPv4 DDNS',
+        provider: 'cloudflare',
+        domain: 'home.example.com',
+        recordType: 'A',
+        ip: '198.51.100.25',
+        enabled: true,
+        status: 'synced',
+        updatedAt: new Date(now - 600000).toISOString(),
+      },
+      {
+        id: 'ddns_v6',
+        name: 'Gateway IPv6 DDNS',
+        provider: 'cloudflare',
+        domain: 'v6.example.com',
+        recordType: 'AAAA',
+        ip: '2001:db8::25',
+        enabled: true,
+        status: 'synced',
+        updatedAt: new Date(now - 1200000).toISOString(),
+      },
+    ];
+
+    this._demoSeq = 100;
+  }
+
+  async _login() {
+    if (!this.url) throw new Error('OPENLUCKY_URL is not configured');
+    const res = await fetch(`${this.url}/api/v1/auth/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-OpenLucky': '1',
+      },
+      body: JSON.stringify({
+        username: this.username || 'admin',
+        password: this.password || '',
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (!res.ok) {
+      throw new Error(`OpenLucky login failed (HTTP ${res.status})`);
+    }
+    const setCookie = res.headers.get('set-cookie') || '';
+    const match = setCookie.match(/openlucky_session=[^;]+/i);
+    if (!match) {
+      throw new Error('OpenLucky login did not return openlucky_session cookie');
+    }
+    this._sessionCookie = match[0];
+  }
+
+  async _api(pathname, options = {}, retried = false) {
+    if (!this._sessionCookie) await this._login();
+
+    const res = await fetch(`${this.url}${pathname}`, {
+      ...options,
+      headers: {
+        Cookie: this._sessionCookie,
+        'X-OpenLucky': '1',
+        Accept: 'application/json',
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(options.headers || {}),
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+
+    if (res.status === 401 && !retried) {
+      this._sessionCookie = '';
+      await this._login();
+      return this._api(pathname, options, true);
+    }
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`OpenLucky API ${pathname} failed (HTTP ${res.status}): ${text.slice(0, 160)}`);
+    }
+
+    if (res.status === 204) return {};
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      return res.json();
+    }
+    return { raw: await res.text() };
+  }
+
+  _pruneOldBackups() {
+    const files = fs
+      .readdirSync(this.backupDir)
+      .filter((f) => f.startsWith('backup-') && f.endsWith('.json'))
+      .sort()
+      .reverse();
+
+    for (const stale of files.slice(MAX_BACKUPS_RETAINED)) {
+      try {
+        fs.unlinkSync(path.join(this.backupDir, stale));
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  /**
+   * 铁律：所有写操作执行前必须先成功导出备份并落盘，失败立即中止写操作
+   */
+  async exportBackup(reason = 'manual') {
+    fs.mkdirSync(this.backupDir, { recursive: true });
+    let snapshot;
+
+    if (this.isDemo) {
+      snapshot = {
+        exportedAt: new Date().toISOString(),
+        mode: 'demo',
+        reason,
+        groups: this._demoGroups,
+        web: this._demoWebRules,
+        certificates: this._demoCertificates,
+        ddns: this._demoDdns,
+      };
+    } else {
+      snapshot = await this._api('/api/v1/backup/export', {
+        method: 'POST',
+        body: JSON.stringify({
+          password: this.password || 'homenet-hub-backup',
+        }),
+      });
+    }
+
+    const ts = new Date().toISOString().replace(/[:.]/g, '-');
+    const slug = safeReasonSlug(reason);
+    const filename = `backup-${ts}-${slug}.json`;
+    const fullPath = path.join(this.backupDir, filename);
+    const content = JSON.stringify(snapshot, null, 2);
+    fs.writeFileSync(fullPath, content, { encoding: 'utf8', mode: 0o600 });
+    this._pruneOldBackups();
+
+    return {
+      filename,
+      fullPath,
+      sizeBytes: Buffer.byteLength(content, 'utf8'),
+      createdAt: new Date().toISOString(),
+      reason: slug,
+    };
+  }
+
+  listBackups() {
+    if (!fs.existsSync(this.backupDir)) return [];
+    const files = fs
+      .readdirSync(this.backupDir)
+      .filter((f) => f.startsWith('backup-') && f.endsWith('.json'))
+      .sort()
+      .reverse();
+
+    return files.map((filename) => {
+      const fullPath = path.join(this.backupDir, filename);
+      const stat = fs.statSync(fullPath);
+      const match = filename.match(
+        /^backup-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-(.+)\.json$/i
+      );
+      const reason = match ? match[1] : 'manual';
+      return {
+        filename,
+        createdAt: stat.mtime.toISOString(),
+        reason,
+        sizeBytes: stat.size,
+      };
+    });
+  }
+
+  _normalizeCert(raw) {
+    const statusObj = raw && typeof raw.status === 'object' && raw.status !== null ? raw.status : {};
+    const expiresAt = normalizeTimestamp(
+      raw.expiresAt || raw.expires_at || raw.not_after || statusObj.expires_at || statusObj.not_after || ''
+    );
+    const lastAttempt = normalizeTimestamp(
+      raw.lastAttempt || raw.last_attempt || statusObj.last_attempt || ''
+    );
+    const daysLeft = computeDaysLeft(expiresAt);
+    const stateStr =
+      raw.state ||
+      statusObj.state ||
+      (typeof raw.status === 'string' ? raw.status : 'valid');
+    const rawDomains = Array.isArray(raw.domains) && raw.domains.length
+      ? raw.domains
+      : Array.isArray(statusObj.domains)
+        ? statusObj.domains
+        : [];
+    return {
+      id: String(raw.id || ''),
+      name: String(raw.name || ''),
+      domains: rawDomains.map(String),
+      issuer: String(raw.issuer || statusObj.issuer || ''),
+      state: String(stateStr || 'valid'),
+      autoRenew: raw.autoRenew !== false && raw.auto_renew !== false,
+      imported: Boolean(raw.imported),
+      expiresAt,
+      daysLeft,
+      lastAttempt,
+    };
+  }
+
+  _normalizeDdns(raw) {
+    const statusObj = raw && typeof raw.status === 'object' && raw.status !== null ? raw.status : {};
+    return {
+      id: String(raw.id || ''),
+      name: String(raw.name || ''),
+      provider: String(raw.provider || raw.source || ''),
+      domain: String(raw.domain || ''),
+      recordType: String(raw.recordType || raw.record_type || 'A'),
+      ip: String(raw.ip || statusObj.ip || raw.source_value || ''),
+      enabled: raw.enabled !== false,
+      status: String(
+        typeof raw.status === 'string'
+          ? raw.status
+          : statusObj.error
+            ? 'error'
+            : statusObj.message || 'synced'
+      ),
+      updatedAt: normalizeTimestamp(
+        raw.updatedAt || raw.updated_at || statusObj.last_attempt || ''
+      ),
+    };
+  }
+
+  _normalizeWebRule(raw) {
+    const rawOptions = raw.options && typeof raw.options === 'object' ? { ...raw.options } : {};
+    const rawHeaders =
+      raw.requestHeaders ||
+      raw.request_headers ||
+      rawOptions.request_headers ||
+      rawOptions.requestHeaders ||
+      {};
+    const hasSanitizeHeader =
+      Object.prototype.hasOwnProperty.call(rawHeaders, this.lanAuthHeader) &&
+      String(rawHeaders[this.lanAuthHeader] ?? '') === '';
+    const safeHeaders = redactHeaders(rawHeaders, this.lanAuthHeader);
+    if (rawOptions.request_headers) {
+      rawOptions.request_headers = safeHeaders;
+    }
+    if (rawOptions.requestHeaders) {
+      rawOptions.requestHeaders = safeHeaders;
+    }
+    return {
+      id: String(raw.id || ''),
+      name: String(raw.name || ''),
+      domain: String(raw.domain || raw.listen_domain || ''),
+      listener: String(raw.listener || 'default'),
+      target: String(raw.target || raw.backend || ''),
+      certificateId: String(raw.certificateId || raw.certificate_id || ''),
+      groupId: String(raw.groupId || raw.group_id || ''),
+      enabled: raw.enabled !== false,
+      httpsRedirect: raw.httpsRedirect !== false && raw.https_redirect !== false,
+      preserveHost: raw.preserveHost !== false && raw.preserve_host !== false,
+      sanitizeLanAuthHeader:
+        raw.sanitizeLanAuthHeader !== undefined
+          ? Boolean(raw.sanitizeLanAuthHeader)
+          : hasSanitizeHeader,
+      requestHeaders: safeHeaders,
+      options: rawOptions,
+    };
+  }
+
+  _buildOverviewPayload({ mode, status, groups, webRules, certificates, ddns, message = '' }) {
+    const normGroups = groups.map((g) => ({
+      id: String(g.id || ''),
+      name: String(g.name || ''),
+      position: Number(g.position || 0),
+    }));
+    const normCerts = certificates.map((c) => this._normalizeCert(c));
+    const normWeb = webRules.map((w) => this._normalizeWebRule(w));
+    const normDdns = Array.isArray(ddns) ? ddns.map((d) => this._normalizeDdns(d)) : [];
+    const pairedDomains = buildPairedDomains(normWeb, normGroups, normCerts);
+    const backups = this.listBackups();
+
+    const rulesEnabled = normWeb.filter((r) => r.enabled).length;
+    const certsExpiringSoon = normCerts.filter(
+      (c) => c.daysLeft !== null && c.daysLeft <= 14
+    ).length;
+
+    return {
+      mode,
+      status,
+      message,
+      publicUrl: this.publicUrl,
+      groups: normGroups,
+      webRules: normWeb,
+      pairedDomains,
+      certificates: normCerts,
+      ddns: normDdns,
+      backups,
+      summary: {
+        rulesTotal: normWeb.length,
+        rulesEnabled,
+        domainsTotal: pairedDomains.length,
+        certsTotal: normCerts.length,
+        certsExpiringSoon,
+        ddnsTotal: normDdns.length,
+      },
+    };
+  }
+
+  async getOverview() {
+    if (this.isDemo) {
+      return this._buildOverviewPayload({
+        mode: 'demo',
+        status: 'demo',
+        groups: this._demoGroups,
+        webRules: this._demoWebRules,
+        certificates: this._demoCertificates,
+        ddns: this._demoDdns,
+      });
+    }
+
+    try {
+      const [webRes, certRes, ddnsRes, grpRes] = await Promise.all([
+        this._api('/api/v1/resources/web'),
+        this._api('/api/v1/resources/certificates'),
+        this._api('/api/v1/resources/ddns').catch(() => ({ items: [] })),
+        this._api('/api/v1/groups').catch(() => ({ items: [] })),
+      ]);
+
+      const extractList = (obj) => {
+        if (Array.isArray(obj)) return obj;
+        if (Array.isArray(obj?.items)) return obj.items;
+        if (Array.isArray(obj?.data)) return obj.data;
+        if (Array.isArray(obj?.groups)) return obj.groups;
+        return [];
+      };
+
+      return this._buildOverviewPayload({
+        mode: 'live',
+        status: 'connected',
+        groups: extractList(grpRes),
+        webRules: extractList(webRes),
+        certificates: extractList(certRes),
+        ddns: extractList(ddnsRes),
+      });
+    } catch (err) {
+      return this._buildOverviewPayload({
+        mode: 'live',
+        status: 'error',
+        message: err.message,
+        groups: [],
+        webRules: [],
+        certificates: [],
+        ddns: [],
+      });
+    }
+  }
+
+  async createWebRule(payload = {}) {
+    const domain = String(payload.domain || '').trim().toLowerCase();
+    if (!domain) {
+      const err = new Error('Domain is required');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const listenerMode = String(payload.listener || 'default').toLowerCase();
+    const listeners =
+      listenerMode === 'both' ? ['default', 'home'] : [listenerMode === 'home' ? 'home' : 'default'];
+
+    // Mandatory pre-write backup snapshot
+    const backup = await this.exportBackup(`create-web-${domain}`);
+
+    const created = [];
+    for (const listener of listeners) {
+      const target =
+        listener === 'home'
+          ? String(payload.homeTarget || payload.target || '').trim()
+          : String(payload.defaultTarget || payload.target || '').trim();
+
+      if (!target) {
+        const err = new Error(`Target URL is required for ${listener} listener`);
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const requestHeaders = { ...(payload.requestHeaders || payload.request_headers || {}) };
+      const shouldSanitize = payload.sanitizeLanAuthHeader !== false;
+      if (shouldSanitize && listener === 'default') {
+        requestHeaders[this.lanAuthHeader] = '';
+      }
+
+      const rulePayload = {
+        name:
+          listeners.length > 1
+            ? `${payload.name || domain} (${listener === 'home' ? 'LAN' : 'External'})`
+            : String(payload.name || domain).trim(),
+        domain,
+        listener,
+        target,
+        certificateId: String(payload.certificateId || payload.certificate_id || ''),
+        groupId: String(payload.groupId || payload.group_id || ''),
+        enabled: payload.enabled !== false,
+        httpsRedirect: payload.httpsRedirect !== false,
+        preserveHost: payload.preserveHost !== false,
+        requestHeaders,
+        options: payload.options || {},
+      };
+
+      if (this.isDemo) {
+        this._demoSeq += 1;
+        const item = { id: `web_${this._demoSeq}`, ...rulePayload };
+        this._demoWebRules.push(item);
+        created.push(this._normalizeWebRule(item));
+      } else {
+        const mergedOptions = {
+          access_mode: 'both',
+          connect_timeout: 10,
+          http1: true,
+          http2: true,
+          http3: false,
+          response_headers: {},
+          response_timeout: 60,
+          rewrite_location: false,
+          tls_min: '1.2',
+          upstream_version: 'auto',
+          ...(rulePayload.options || {}),
+          request_headers: {
+            ...(rulePayload.options?.request_headers || {}),
+            ...(rulePayload.requestHeaders || {}),
+          },
+        };
+        const res = await this._api('/api/v1/resources/web', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: rulePayload.name,
+            domain: rulePayload.domain,
+            listener: rulePayload.listener,
+            target: rulePayload.target,
+            certificate_id: rulePayload.certificateId || undefined,
+            group_id: rulePayload.groupId || undefined,
+            enabled: rulePayload.enabled,
+            https_redirect: rulePayload.httpsRedirect,
+            preserve_host: rulePayload.preserveHost,
+            options: mergedOptions,
+          }),
+        });
+        created.push(this._normalizeWebRule(res.item || res.data || res));
+      }
+    }
+
+    return { ok: true, backupFile: backup.filename, created };
+  }
+
+  async updateWebRule(id, payload = {}) {
+    if (!id) {
+      const err = new Error('Rule ID is required');
+      err.statusCode = 400;
+      throw err;
+    }
+    const backup = await this.exportBackup(`update-web-${id}`);
+
+    if (this.isDemo) {
+      const target = this._demoWebRules.find((r) => r.id === String(id));
+      if (!target) {
+        const err = new Error('Web rule not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      if (payload.name !== undefined) target.name = String(payload.name);
+      if (payload.domain !== undefined) target.domain = String(payload.domain).toLowerCase();
+      if (payload.listener !== undefined) target.listener = String(payload.listener);
+      if (payload.target !== undefined) target.target = String(payload.target);
+      if (payload.certificateId !== undefined) target.certificateId = String(payload.certificateId);
+      if (payload.groupId !== undefined) target.groupId = String(payload.groupId);
+      if (payload.enabled !== undefined) target.enabled = Boolean(payload.enabled);
+      if (payload.httpsRedirect !== undefined) target.httpsRedirect = Boolean(payload.httpsRedirect);
+      if (payload.preserveHost !== undefined) target.preserveHost = Boolean(payload.preserveHost);
+      if (payload.requestHeaders !== undefined) target.requestHeaders = { ...payload.requestHeaders };
+      if (payload.sanitizeLanAuthHeader !== undefined) {
+        const nextHeaders = { ...(target.requestHeaders || {}) };
+        if (payload.sanitizeLanAuthHeader) {
+          nextHeaders[this.lanAuthHeader] = '';
+        } else {
+          delete nextHeaders[this.lanAuthHeader];
+        }
+        target.requestHeaders = nextHeaders;
+      }
+      if (payload.options !== undefined) target.options = payload.options;
+      return { ok: true, backupFile: backup.filename, rule: this._normalizeWebRule(target) };
+    }
+
+    let requestHeadersPatch = payload.requestHeaders !== undefined ? { ...payload.requestHeaders } : undefined;
+    if (payload.sanitizeLanAuthHeader !== undefined) {
+      requestHeadersPatch = { ...(requestHeadersPatch || {}) };
+      if (payload.sanitizeLanAuthHeader) {
+        requestHeadersPatch[this.lanAuthHeader] = '';
+      } else {
+        delete requestHeadersPatch[this.lanAuthHeader];
+      }
+    }
+
+    const mergedOptions =
+      payload.options !== undefined || requestHeadersPatch !== undefined
+        ? {
+            ...(payload.options || {}),
+            ...(requestHeadersPatch !== undefined
+              ? { request_headers: requestHeadersPatch }
+              : {}),
+          }
+        : undefined;
+
+    const res = await this._api(`/api/v1/resources/web/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        ...(payload.name !== undefined ? { name: payload.name } : {}),
+        ...(payload.domain !== undefined ? { domain: payload.domain } : {}),
+        ...(payload.listener !== undefined ? { listener: payload.listener } : {}),
+        ...(payload.target !== undefined ? { target: payload.target } : {}),
+        ...(payload.certificateId !== undefined ? { certificate_id: payload.certificateId } : {}),
+        ...(payload.groupId !== undefined ? { group_id: payload.groupId } : {}),
+        ...(payload.enabled !== undefined ? { enabled: Boolean(payload.enabled) } : {}),
+        ...(payload.httpsRedirect !== undefined ? { https_redirect: Boolean(payload.httpsRedirect) } : {}),
+        ...(payload.preserveHost !== undefined ? { preserve_host: Boolean(payload.preserveHost) } : {}),
+        ...(mergedOptions !== undefined ? { options: mergedOptions } : {}),
+      }),
+    });
+    return {
+      ok: true,
+      backupFile: backup.filename,
+      rule: this._normalizeWebRule(res.item || res.data || res),
+    };
+  }
+
+  async deleteWebRule(id) {
+    if (!id) {
+      const err = new Error('Rule ID is required');
+      err.statusCode = 400;
+      throw err;
+    }
+    const backup = await this.exportBackup(`delete-web-${id}`);
+
+    if (this.isDemo) {
+      const idx = this._demoWebRules.findIndex((r) => r.id === String(id));
+      if (idx === -1) {
+        const err = new Error('Web rule not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      this._demoWebRules.splice(idx, 1);
+      return { ok: true, backupFile: backup.filename };
+    }
+
+    await this._api(`/api/v1/resources/web/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    return { ok: true, backupFile: backup.filename };
+  }
+
+  async renewCertificate(id) {
+    if (!id) {
+      const err = new Error('Certificate ID is required');
+      err.statusCode = 400;
+      throw err;
+    }
+    const backup = await this.exportBackup(`renew-cert-${id}`);
+
+    if (this.isDemo) {
+      const cert = this._demoCertificates.find((c) => c.id === String(id));
+      if (!cert) {
+        const err = new Error('Certificate not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      cert.expiresAt = new Date(Date.now() + 90 * 86400 * 1000).toISOString();
+      cert.lastAttempt = new Date().toISOString();
+      cert.state = 'valid';
+      return {
+        ok: true,
+        backupFile: backup.filename,
+        result: { renewed: true, certificate: this._normalizeCert(cert) },
+      };
+    }
+
+    const res = await this._api(
+      `/api/v1/resources/certificates/${encodeURIComponent(id)}/run`,
+      { method: 'POST' }
+    );
+    return { ok: true, backupFile: backup.filename, result: res };
+  }
+}

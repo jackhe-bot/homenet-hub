@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('homenet-theme');
+        if (t !== 'dark' && t !== 'light') t = 'light';
+        document.documentElement.dataset.theme = t;
+      } catch (e) {
+        document.documentElement.dataset.theme = 'light';
+      }
+    })();
+  </script>
+  <title>专属订阅状态 · HomeNet Hub</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles/tokens.css">
+  <link rel="stylesheet" href="/styles/app.css">
+</head>
+<body class="share-body">
+  <div class="share-ambient" aria-hidden="true"></div>
+
+  <header class="share-topbar">
+    <div class="share-topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28" fill="none">
+            <path d="M14 2.5L24.5 8.5V19.5L14 25.5L3.5 19.5V8.5L14 2.5Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>
+            <circle cx="14" cy="14" r="2.8" fill="currentColor"/>
+          </svg>
+        </span>
+        <div class="brand-title-col">
+          <span class="brand-name">HOMENET HUB</span>
+          <span class="brand-sub">SUBSCRIPTION</span>
+        </div>
+      </div>
+      <div class="share-topbar-meta">
+        <span class="badge badge-neutral mono" id="shareHeaderBadge">ISOLATED VIEW</span>
+        <button class="theme-toggle-btn" id="btnShareThemeToggle" type="button" title="切换深色/浅色主题" aria-label="切换主题">
+          <span class="theme-toggle-icon" id="shareThemeIcon"></span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="share-shell" id="shareRoot">
+    <div class="bento-card" style="padding:28px;">
+      <div class="skeleton-row" style="height:28px;width:48%;"></div>
+      <div class="skeleton-row" style="height:16px;width:32%;margin-top:12px;"></div>
+      <div class="skeleton-row" style="height:96px;width:100%;margin-top:24px;border-radius:16px;"></div>
+      <div class="skeleton-row" style="height:44px;width:100%;margin-top:18px;border-radius:12px;"></div>
+    </div>
+  </main>
+
+  <footer class="share-footer">
+    <span class="mono">HOMENET HUB · ZERO-TRUST SUBSCRIPTION LANDING</span>
+    <span>仅展示当前链接授权数据，不含管理台访问入口</span>
+  </footer>
+
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <script type="module" src="/js/share.js"></script>
+</body>
+</html>

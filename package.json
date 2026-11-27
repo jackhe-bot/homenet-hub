@@ -1,0 +1,24 @@
+{
+  "name": "homenet-hub",
+  "version": "1.0.0",
+  "description": "Zero-dependency Node.js 24 self-hosted HomeLab network control plane for VPS/Clash Verge subscriptions, Headscale/Tailscale mesh, and OpenLucky reverse proxy.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node tests/e2e.test.mjs"
+  },
+  "keywords": [
+    "homelab",
+    "clash-verge",
+    "mihomo",
+    "headscale",
+    "tailscale",
+    "reverse-proxy",
+    "self-hosted",
+    "sqlite"
+  ]
+}

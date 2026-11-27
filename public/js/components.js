@@ -1,0 +1,642 @@
+/**
+ * HomeNet Hub — Shared UI Utilities, Formatting, Drawers, Modals, Toasts & Bento Atomics
+ */
+
+export function esc(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function fmtBytes(b) {
+  const num = Number(b);
+  if (!Number.isFinite(num) || num <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  let idx = 0;
+  let val = num;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  const digits = idx === 0 ? 0 : val >= 100 ? 1 : 2;
+  return `${val.toFixed(digits)} ${units[idx]}`;
+}
+
+export function fmtDate(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${y}-${m}-${day} ${hh}:${mm}`;
+}
+
+export function fmtRelative(iso) {
+  if (!iso) return '从未';
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return '—';
+  const diffSec = Math.floor((Date.now() - t) / 1000);
+  if (diffSec < 0) {
+    const abs = Math.abs(diffSec);
+    if (abs < 3600) return `${Math.ceil(abs / 60)} 分钟后`;
+    if (abs < 86400) return `${Math.ceil(abs / 3600)} 小时后`;
+    return `${Math.ceil(abs / 86400)} 天后`;
+  }
+  if (diffSec < 15) return '刚刚';
+  if (diffSec < 60) return `${diffSec} 秒前`;
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  return `${Math.floor(diffSec / 86400)} 天前`;
+}
+
+export function fmtLatency(ms) {
+  if (ms === null || ms === undefined || ms === '' || Number(ms) < 0) return '—';
+  const n = Math.round(Number(ms));
+  if (!Number.isFinite(n)) return '—';
+  return `${n} ms`;
+}
+
+/* ============================================================================
+ * Top-Center Apple Dynamic Capsule Toast (Max 2 visible at once)
+ * ============================================================================ */
+function getToastStack() {
+  let el = document.getElementById('toastStack');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'toastStack';
+    el.className = 'toast-stack';
+    el.setAttribute('aria-live', 'polite');
+    document.body.appendChild(el);
+  }
+  return el;
+}
+
+function dismissToastEl(item) {
+  if (!item || item.dataset.closing === '1') return;
+  item.dataset.closing = '1';
+  item.classList.add('closing');
+  setTimeout(() => item.remove(), 220);
+}
+
+export function toast(msg, type = 'info', opts = 3200) {
+  const stack = getToastStack();
+  const duration = typeof opts === 'number'
+    ? opts
+    : Number(opts?.duration) > 0
+      ? Number(opts.duration)
+      : 3200;
+
+  const tone = ['ok', 'warn', 'danger', 'error', 'info'].includes(type) ? type : 'info';
+  const dotClass =
+    tone === 'ok'
+      ? 'ok'
+      : tone === 'warn'
+        ? 'warn'
+        : tone === 'danger' || tone === 'error'
+          ? 'danger'
+          : '';
+
+  // Keep at most 2 capsules on screen so content is never obscured
+  const activeToasts = Array.from(stack.querySelectorAll('.toast:not(.closing)'));
+  while (activeToasts.length >= 2) {
+    dismissToastEl(activeToasts.shift());
+  }
+
+  const item = document.createElement('div');
+  item.className = `toast ${tone}`;
+  item.innerHTML = `
+    <span class="pulse-dot ${dotClass}" aria-hidden="true"></span>
+    <span class="toast-msg">${esc(msg)}</span>
+  `;
+  stack.appendChild(item);
+
+  const timer = setTimeout(() => dismissToastEl(item), duration);
+  item.addEventListener('click', () => {
+    clearTimeout(timer);
+    dismissToastEl(item);
+  });
+}
+
+/* ============================================================================
+ * Apple Sheet Floating Drawer (Enter + Smooth .closing Exit)
+ * ============================================================================ */
+let drawerEscHandler = null;
+let drawerCloseTimer = null;
+
+export function closeDrawer(immediate = false) {
+  const host = document.getElementById('drawerHost');
+  if (drawerEscHandler) {
+    window.removeEventListener('keydown', drawerEscHandler);
+    drawerEscHandler = null;
+  }
+  if (drawerCloseTimer) {
+    clearTimeout(drawerCloseTimer);
+    drawerCloseTimer = null;
+  }
+  if (!host) return;
+  const backdrop = host.querySelector('.drawer-backdrop');
+  if (!backdrop || immediate) {
+    host.innerHTML = '';
+    return;
+  }
+  backdrop.classList.add('closing');
+  drawerCloseTimer = setTimeout(() => {
+    if (host.contains(backdrop)) host.innerHTML = '';
+    drawerCloseTimer = null;
+  }, 240);
+}
+
+export function openDrawer({ title = '', subtitle = '', width = 540, contentHtml = '', onMount } = {}) {
+  closeDrawer(true);
+  let host = document.getElementById('drawerHost');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'drawerHost';
+    document.body.appendChild(host);
+  }
+
+  host.innerHTML = `
+    <div class="drawer-backdrop" id="activeDrawerBackdrop">
+      <aside class="drawer" style="max-width:${Number(width) || 540}px" role="dialog" aria-modal="true">
+        <div class="drawer-head">
+          <div style="min-width:0;">
+            <div class="drawer-title">${esc(title)}</div>
+            ${subtitle ? `<div class="drawer-sub">${esc(subtitle)}</div>` : ''}
+          </div>
+          <button class="btn btn-ghost btn-icon btn-sm" type="button" id="activeDrawerClose" aria-label="关闭">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <div class="drawer-body" id="activeDrawerBody">${contentHtml}</div>
+      </aside>
+    </div>
+  `;
+
+  const backdrop = document.getElementById('activeDrawerBackdrop');
+  const closeBtn = document.getElementById('activeDrawerClose');
+  const bodyEl = document.getElementById('activeDrawerBody');
+
+  closeBtn?.addEventListener('click', () => closeDrawer(false));
+  backdrop?.addEventListener('click', (e) => {
+    if (e.target === backdrop) closeDrawer(false);
+  });
+
+  drawerEscHandler = (e) => {
+    if (e.key === 'Escape') closeDrawer(false);
+  };
+  window.addEventListener('keydown', drawerEscHandler);
+
+  if (typeof onMount === 'function' && bodyEl) {
+    onMount(bodyEl, { close: () => closeDrawer(false) });
+  }
+  return bodyEl;
+}
+
+/* ============================================================================
+ * Centered Modal Dialog (Enter + Smooth .closing Exit)
+ * ============================================================================ */
+let modalEscHandler = null;
+let modalCloseTimer = null;
+
+export function closeModal(immediate = false) {
+  const host = document.getElementById('modalHost');
+  if (modalEscHandler) {
+    window.removeEventListener('keydown', modalEscHandler);
+    modalEscHandler = null;
+  }
+  if (modalCloseTimer) {
+    clearTimeout(modalCloseTimer);
+    modalCloseTimer = null;
+  }
+  if (!host) return;
+  const backdrop = host.querySelector('.modal-backdrop');
+  if (!backdrop || immediate) {
+    host.innerHTML = '';
+    return;
+  }
+  backdrop.classList.add('closing');
+  modalCloseTimer = setTimeout(() => {
+    if (host.contains(backdrop)) host.innerHTML = '';
+    modalCloseTimer = null;
+  }, 200);
+}
+
+export function openModal({ title = '', subtitle = '', width = 480, contentHtml = '', onMount } = {}) {
+  closeModal(true);
+  let host = document.getElementById('modalHost');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'modalHost';
+    document.body.appendChild(host);
+  }
+
+  host.innerHTML = `
+    <div class="modal-backdrop" id="activeModalBackdrop">
+      <div class="modal" style="max-width:${Number(width) || 480}px" role="dialog" aria-modal="true">
+        <div class="modal-head">
+          <div style="min-width:0;">
+            <div class="modal-title">${esc(title)}</div>
+            ${subtitle ? `<div class="modal-sub">${esc(subtitle)}</div>` : ''}
+          </div>
+          <button class="btn btn-ghost btn-icon btn-sm" type="button" id="activeModalClose" aria-label="关闭">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <div class="modal-body" id="activeModalBody">${contentHtml}</div>
+      </div>
+    </div>
+  `;
+
+  const backdrop = document.getElementById('activeModalBackdrop');
+  const closeBtn = document.getElementById('activeModalClose');
+  const bodyEl = document.getElementById('activeModalBody');
+
+  closeBtn?.addEventListener('click', () => closeModal(false));
+  backdrop?.addEventListener('click', (e) => {
+    if (e.target === backdrop) closeModal(false);
+  });
+
+  modalEscHandler = (e) => {
+    if (e.key === 'Escape') closeModal(false);
+  };
+  window.addEventListener('keydown', modalEscHandler);
+
+  if (typeof onMount === 'function' && bodyEl) {
+    onMount(bodyEl, { close: () => closeModal(false) });
+  }
+  return bodyEl;
+}
+
+export function confirmAction({
+  title = '确认操作',
+  message = '确定要继续执行此操作吗？',
+  confirmLabel = '确认执行',
+  danger = false,
+} = {}) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      closeModal(false);
+      resolve(val);
+    };
+
+    openModal({
+      title,
+      width: 420,
+      contentHtml: `
+        <p style="font-size:13.5px;color:var(--text-secondary);line-height:1.65;">${esc(message)}</p>
+        <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:22px;">
+          <button class="btn btn-tonal" type="button" id="confirmCancelBtn">取消</button>
+          <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" type="button" id="confirmOkBtn">${esc(confirmLabel)}</button>
+        </div>
+      `,
+      onMount(bodyEl) {
+        bodyEl.querySelector('#confirmCancelBtn')?.addEventListener('click', () => finish(false));
+        bodyEl.querySelector('#confirmOkBtn')?.addEventListener('click', () => finish(true));
+        const backdrop = document.getElementById('activeModalBackdrop');
+        const closeBtn = document.getElementById('activeModalClose');
+        closeBtn?.addEventListener('click', () => finish(false));
+        backdrop?.addEventListener('click', (e) => {
+          if (e.target === backdrop) finish(false);
+        });
+      },
+    });
+  });
+}
+
+export async function copyText(text, label = '已复制到剪贴板') {
+  const value = String(text ?? '');
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(value);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = value;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    toast(label, 'ok');
+    return true;
+  } catch {
+    toast('复制失败，请手动选中复制', 'warn');
+    return false;
+  }
+}
+
+export function badgeHtml(text, tone = 'neutral') {
+  const safeTone = ['ok', 'warn', 'danger', 'accent', 'info', 'indigo', 'teal', 'neutral'].includes(tone)
+    ? tone
+    : 'neutral';
+  return `<span class="badge badge-${safeTone}">${esc(text)}</span>`;
+}
+
+export function emptyStateHtml({ title = '暂无数据', desc = '', actionHtml = '' } = {}) {
+  return `
+    <div class="empty-state">
+      <div class="empty-state-title">${esc(title)}</div>
+      ${desc ? `<div class="empty-state-desc">${esc(desc)}</div>` : ''}
+      ${actionHtml ? `<div style="margin-top:10px;">${actionHtml}</div>` : ''}
+    </div>
+  `;
+}
+
+export function skeletonHtml(rows = 4) {
+  const n = Math.max(1, Number(rows) || 4);
+  return `
+    <div class="bento-card" style="padding:22px;display:flex;flex-direction:column;gap:12px;">
+      ${Array.from({ length: n }, (_, i) => `<div class="skeleton-row" style="width:${94 - (i % 3) * 14}%;"></div>`).join('')}
+    </div>
+  `;
+}
+
+/* ============================================================================
+ * New Atomic Bento Components (Shared across all views)
+ * ============================================================================ */
+
+const TONE_COLOR_VAR = {
+  accent: 'var(--accent)',
+  blue: 'var(--accent)',
+  ok: 'var(--ok)',
+  warn: 'var(--warn)',
+  danger: 'var(--danger)',
+  indigo: 'var(--indigo)',
+  teal: 'var(--teal)',
+  neutral: 'var(--text-muted)',
+};
+
+export function ringGaugeSvg(pct, { size = 64, stroke = 6, tone = 'accent', label = '', sublabel = '' } = {}) {
+  const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+  const sz = Math.max(36, Number(size) || 64);
+  const sw = Math.max(3, Number(stroke) || 6);
+  const r = (sz - sw) / 2;
+  const cx = sz / 2;
+  const cy = sz / 2;
+  const circ = 2 * Math.PI * r;
+  const offset = circ * (1 - clamped / 100);
+  const color = TONE_COLOR_VAR[tone] || TONE_COLOR_VAR.accent;
+  const displayLabel = label !== '' && label !== null && label !== undefined ? String(label) : `${Math.round(clamped)}%`;
+
+  return `
+    <div class="ring-gauge" style="width:${sz}px;height:${sz}px;" aria-label="${esc(displayLabel)}">
+      <svg width="${sz}" height="${sz}" viewBox="0 0 ${sz} ${sz}" fill="none">
+        <circle cx="${cx}" cy="${cy}" r="${r.toFixed(2)}" stroke="var(--border)" stroke-width="${sw}" opacity="0.85"/>
+        <circle
+          class="ring-gauge-arc"
+          cx="${cx}"
+          cy="${cy}"
+          r="${r.toFixed(2)}"
+          stroke="${color}"
+          stroke-width="${sw}"
+          stroke-linecap="round"
+          stroke-dasharray="${circ.toFixed(2)}"
+          stroke-dashoffset="${offset.toFixed(2)}"
+          transform="rotate(-90 ${cx} ${cy})"
+        />
+      </svg>
+      <div class="ring-gauge-center">
+        <span class="ring-gauge-val mono">${esc(displayLabel)}</span>
+        ${sublabel ? `<span class="ring-gauge-sub">${esc(sublabel)}</span>` : ''}
+      </div>
+    </div>
+  `;
+}
+
+export function sparklineSvg(values, { width = 76, height = 30, tone = 'accent' } = {}) {
+  const arr = Array.isArray(values) && values.length
+    ? values.map((v) => (Number.isFinite(Number(v)) ? Number(v) : 0))
+    : [0, 0];
+  const ptsInput = arr.length === 1 ? [arr[0], arr[0]] : arr;
+  const w = Math.max(40, Number(width) || 76);
+  const h = Math.max(18, Number(height) || 30);
+  const padX = 4;
+  const padY = 4;
+  const innerW = w - padX * 2;
+  const innerH = h - padY * 2;
+
+  const minV = Math.min(...ptsInput);
+  const maxV = Math.max(...ptsInput);
+  const span = maxV - minV || 1;
+
+  const pts = ptsInput.map((v, i) => ({
+    x: padX + (i / (ptsInput.length - 1)) * innerW,
+    y: padY + innerH - ((v - minV) / span) * innerH,
+  }));
+
+  let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+
+  const last = pts[pts.length - 1];
+  const color = TONE_COLOR_VAR[tone] || TONE_COLOR_VAR.accent;
+  const uid = `spk_${Math.random().toString(36).slice(2, 8)}`;
+  const areaD = `${d} L ${last.x.toFixed(1)} ${(h - 1).toFixed(1)} L ${pts[0].x.toFixed(1)} ${(h - 1).toFixed(1)} Z`;
+
+  return `
+    <svg class="sparkline-svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="${uid}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${color}" stop-opacity="0.22"/>
+          <stop offset="100%" stop-color="${color}" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <path d="${areaD}" fill="url(#${uid})"/>
+      <path d="${d}" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="${last.x.toFixed(1)}" cy="${last.y.toFixed(1)}" r="2.6" fill="${color}"/>
+    </svg>
+  `;
+}
+
+export function skeletonCardsHtml(count = 6, variant = 'card') {
+  const n = Math.max(1, Number(count) || 6);
+  const gridCls = variant === 'kpi'
+    ? 'bento-grid-4'
+    : variant === 'list'
+      ? 'bento-grid'
+      : 'bento-grid-3';
+
+  return `
+    <div class="${gridCls}">
+      ${Array.from({ length: n }, () => `
+        <div class="skeleton-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+            <div class="skeleton-row" style="width:36px;height:36px;border-radius:12px;"></div>
+            <div class="skeleton-row" style="width:68px;height:20px;border-radius:999px;"></div>
+          </div>
+          <div class="skeleton-row" style="width:62%;height:22px;margin-top:16px;"></div>
+          <div class="skeleton-row" style="width:88%;height:12px;margin-top:10px;"></div>
+          ${variant !== 'kpi' ? `<div class="skeleton-row" style="width:100%;height:34px;margin-top:16px;border-radius:12px;"></div>` : ''}
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+/* ============================================================================
+ * Spring Segmented Control Indicator Binder
+ * ============================================================================ */
+export function bindSegmentedIndicators(rootEl = document) {
+  if (!rootEl) return () => {};
+  const controls = Array.from(rootEl.querySelectorAll('.seg-control'));
+  if (!controls.length) return () => {};
+
+  const updateOne = (ctrl, animate = true) => {
+    let indicator = ctrl.querySelector(':scope > .seg-indicator');
+    if (!indicator) {
+      indicator = document.createElement('span');
+      indicator.className = 'seg-indicator';
+      indicator.setAttribute('aria-hidden', 'true');
+      ctrl.insertBefore(indicator, ctrl.firstChild);
+    }
+    const activeBtn = ctrl.querySelector('button.active') || ctrl.querySelector('button');
+    if (!activeBtn) {
+      indicator.style.opacity = '0';
+      return;
+    }
+    const x = activeBtn.offsetLeft;
+    const w = activeBtn.offsetWidth;
+    if (!animate) {
+      const prev = indicator.style.transition;
+      indicator.style.transition = 'none';
+      indicator.style.width = `${w}px`;
+      indicator.style.transform = `translate3d(${x}px, 0, 0)`;
+      indicator.style.opacity = w > 0 ? '1' : '0';
+      // Force layout reflow before restoring transition
+      void indicator.offsetWidth;
+      indicator.style.transition = prev;
+    } else {
+      indicator.style.width = `${w}px`;
+      indicator.style.transform = `translate3d(${x}px, 0, 0)`;
+      indicator.style.opacity = w > 0 ? '1' : '0';
+    }
+  };
+
+  controls.forEach((ctrl) => {
+    if (ctrl.dataset.segBound === '1') {
+      updateOne(ctrl, true);
+      return;
+    }
+    ctrl.dataset.segBound = '1';
+    updateOne(ctrl, false);
+    ctrl.addEventListener('click', (e) => {
+      const btn = e.target?.closest?.('button');
+      if (!btn || !ctrl.contains(btn)) return;
+      requestAnimationFrame(() => updateOne(ctrl, true));
+    });
+  });
+
+  const onResize = () => {
+    controls.forEach((ctrl) => {
+      if (document.body.contains(ctrl)) updateOne(ctrl, false);
+    });
+  };
+  window.addEventListener('resize', onResize, { passive: true });
+  requestAnimationFrame(() => controls.forEach((ctrl) => updateOne(ctrl, false)));
+
+  return () => {
+    window.removeEventListener('resize', onResize);
+  };
+}
+
+/* ============================================================================
+ * Popover Menu Binder (Viewport-Safe, Click-Outside & ESC Close)
+ * ============================================================================ */
+let activePopoverMenu = null;
+let globalPopoverBound = false;
+
+function closeAllPopovers(exceptMenu = null) {
+  document.querySelectorAll('.popover-menu.open').forEach((menu) => {
+    if (menu !== exceptMenu) {
+      menu.classList.remove('open', 'align-left', 'open-up');
+      const wrap = menu.closest('.popover-wrap');
+      wrap?.querySelector('[data-popover-trigger]')?.setAttribute('aria-expanded', 'false');
+    }
+  });
+  if (!exceptMenu) activePopoverMenu = null;
+}
+
+function ensureGlobalPopoverListeners() {
+  if (globalPopoverBound) return;
+  globalPopoverBound = true;
+
+  document.addEventListener('click', (e) => {
+    if (!activePopoverMenu) return;
+    if (e.target?.closest?.('.popover-wrap')) return;
+    closeAllPopovers();
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && activePopoverMenu) {
+      closeAllPopovers();
+    }
+  });
+}
+
+export function bindPopoverMenus(rootEl = document) {
+  if (!rootEl) return;
+  ensureGlobalPopoverListeners();
+
+  rootEl.querySelectorAll('.popover-wrap').forEach((wrap) => {
+    if (wrap.dataset.popoverBound === '1') return;
+    wrap.dataset.popoverBound = '1';
+
+    const trigger = wrap.querySelector('[data-popover-trigger]');
+    const menu = wrap.querySelector('.popover-menu');
+    if (!trigger || !menu) return;
+
+    trigger.setAttribute('aria-haspopup', 'menu');
+    trigger.setAttribute('aria-expanded', 'false');
+
+    trigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = !menu.classList.contains('open');
+      closeAllPopovers(willOpen ? menu : null);
+
+      if (willOpen) {
+        menu.classList.remove('align-left', 'open-up');
+        menu.classList.add('open');
+        trigger.setAttribute('aria-expanded', 'true');
+        activePopoverMenu = menu;
+
+        // Clamp against viewport edges
+        const rect = menu.getBoundingClientRect();
+        if (rect.left < 10) {
+          menu.classList.add('align-left');
+        }
+        if (rect.bottom > window.innerHeight - 12 && trigger.getBoundingClientRect().top > rect.height + 16) {
+          menu.classList.add('open-up');
+        }
+      } else {
+        menu.classList.remove('open', 'align-left', 'open-up');
+        trigger.setAttribute('aria-expanded', 'false');
+        activePopoverMenu = null;
+      }
+    });
+
+    menu.addEventListener('click', (e) => {
+      if (e.target?.closest?.('.popover-item')) {
+        closeAllPopovers();
+      }
+    });
+  });
+}
