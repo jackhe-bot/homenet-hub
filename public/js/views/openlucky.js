@@ -201,28 +201,179 @@ function stripListenerSuffix(name) {
     .trim();
 }
 
+const REDUNDANT_LISTENER_PREFIXES = new Set([
+  'CN',
+  'LAN',
+  'HOME',
+  'WAN',
+  'EXT',
+  'INT',
+  'PUB',
+  'DEF',
+  'EXTERNAL',
+  'INTERNAL',
+  'PUBLIC',
+  'DEFAULT',
+  '公网',
+  '外网',
+  '内网',
+]);
+
+function stripRedundantDomainFromTitle(title, domain) {
+  const cleanTitle = String(title || '').trim();
+  const cleanDomain = String(domain || '').trim().toLowerCase();
+  if (!cleanTitle || !cleanDomain) return cleanTitle;
+  if (cleanTitle.toLowerCase() === cleanDomain) return '';
+  const escaped = cleanDomain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const trimmed = cleanTitle
+    .replace(new RegExp(`[\\s\\(\\[（【-]*${escaped}[\\)\\]）】]*`, 'ig'), ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return trimmed || cleanTitle;
+}
+
 function parseDisplayName(rawName, fallbackDomain = '') {
   const stripped = stripListenerSuffix(rawName);
+  let prefix = '';
+  let title = stripped;
   if (stripped) {
-    const bracketMatch = stripped.match(/^\[([A-Za-z0-9\u4e00-\u9fa5]{1,6})\]\s+(.+)$/);
-    if (bracketMatch) {
-      return { prefix: bracketMatch[1], title: bracketMatch[2].trim() };
+    const bracketMatch = stripped.match(/^\[([A-Za-z0-9\u4e00-\u9fa5]{1,8})\]\s+(.+)$/);
+    const slashMatch = !bracketMatch && stripped.match(/^([A-Za-z0-9\u4e00-\u9fa5]{2,8})\s*\/\s*(.+)$/);
+    const sepMatch = !bracketMatch && !slashMatch && stripped.match(/^([A-Za-z]{2,8})\s+[|·-]\s+(.+)$/);
+    const match = bracketMatch || slashMatch || sepMatch;
+    if (match) {
+      const candidatePrefix = match[1].trim();
+      title = match[2].trim();
+      if (!REDUNDANT_LISTENER_PREFIXES.has(candidatePrefix.toUpperCase())) {
+        prefix = candidatePrefix;
+      }
     }
-    const slashMatch = stripped.match(/^([A-Z0-9]{2,4})\s*\/\s*(.+)$/);
-    if (slashMatch) {
-      return { prefix: slashMatch[1], title: slashMatch[2].trim() };
-    }
-    const sepMatch = stripped.match(/^([A-Z]{2,4})\s+[|·-]\s+(.+)$/);
-    if (sepMatch) {
-      return { prefix: sepMatch[1], title: sepMatch[2].trim() };
-    }
-    return { prefix: '', title: stripped };
+    title = stripRedundantDomainFromTitle(title, fallbackDomain);
   }
-  const host = String(fallbackDomain || '').split('.')[0];
-  return {
-    prefix: '',
-    title: host ? host.charAt(0).toUpperCase() + host.slice(1) : '未命名服务',
-  };
+  if (!title) {
+    const host = String(fallbackDomain || '').split('.')[0];
+    title = host ? host.charAt(0).toUpperCase() + host.slice(1) : '未命名服务';
+  }
+  return { prefix, title };
+}
+
+const SERVICE_GLYPHS = {
+  shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.6-3 8.5-7 10-4-1.5-7-5.4-7-10V6l7-3z"/><path d="M9.5 12l1.8 1.8L15 10"/></svg>',
+  key: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8.5" cy="14.5" r="4"/><path d="M11.5 11.5L19 4"/><path d="M16 7l2.5 2.5"/><path d="M18 5l2 2"/></svg>',
+  lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg>',
+  code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 8 4 12 8 16"/><polyline points="16 8 20 12 16 16"/><line x1="14" y1="6" x2="10" y2="18"/></svg>',
+  git: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7"/><path d="M18 10.5c0 4-3 5.5-9.5 5.5"/></svg>',
+  play: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="8 6 19 12 8 18 8 6" fill="currentColor" fill-opacity="0.18"/></svg>',
+  drive: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="7.5" ry="2.8"/><path d="M4.5 6v6c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8V6"/><path d="M4.5 12v6c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8v-6"/></svg>',
+  note: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h9l4 4v12a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20V5.5A1.5 1.5 0 0 1 6.5 4z"/><line x1="8.5" y1="11" x2="15.5" y2="11"/><line x1="8.5" y1="15" x2="13.5" y2="15"/></svg>',
+  server: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="6.5" rx="2"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="2"/><circle cx="7.5" cy="7.25" r="0.9" fill="currentColor"/><circle cx="7.5" cy="16.75" r="0.9" fill="currentColor"/></svg>',
+  spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3z"/></svg>',
+};
+
+function getServiceAvatarSpec(title, domain) {
+  const hay = `${String(title || '')} ${String(domain || '')}`.toLowerCase();
+  if (/adguard|dns|pihole|waf|guard/.test(hay)) {
+    return { tone: 2, icon: SERVICE_GLYPHS.shield, label: '' };
+  }
+  if (/auth|sso|login|oauth|统一登录|authentik|oidc/.test(hay)) {
+    return { tone: 1, icon: SERVICE_GLYPHS.key, label: '' };
+  }
+  if (/bitwarden|vault|pass|keepass|secret/.test(hay)) {
+    return { tone: 0, icon: SERVICE_GLYPHS.lock, label: '' };
+  }
+  if (/gitlab|gitea|git\./.test(hay)) {
+    return { tone: 3, icon: SERVICE_GLYPHS.git, label: '' };
+  }
+  if (/code-server|vscode|code\.|ide/.test(hay)) {
+    return { tone: 1, icon: SERVICE_GLYPHS.code, label: '' };
+  }
+  if (/emby|jellyfin|plex|movie|video|media|music|navidrome|audiobook/.test(hay)) {
+    return { tone: 6, icon: SERVICE_GLYPHS.play, label: '' };
+  }
+  if (/飞牛|fnos|fn\.|nas|alist|openlist|minio|cloud|drive|nextcloud|pan|storage|file|sync/.test(hay)) {
+    return { tone: 5, icon: SERVICE_GLYPHS.drive, label: '' };
+  }
+  if (/blinko|memos|note|wiki|doc|book|blog|rss|read/.test(hay)) {
+    return { tone: 4, icon: SERVICE_GLYPHS.note, label: '' };
+  }
+  if (/ai|gpt|chat|llm|claude|openwebui|dify|hermes/.test(hay)) {
+    return { tone: 4, icon: SERVICE_GLYPHS.spark, label: '' };
+  }
+  if (/pve|proxmox|vps|dashboard|lucky|homenet|monitor|grafana|status|docker|portainer/.test(hay)) {
+    return { tone: 7, icon: SERVICE_GLYPHS.server, label: '' };
+  }
+
+  let hash = 0;
+  const seed = String(domain || title || 'app');
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  const tone = hash % 8;
+  const clean = String(title || '').replace(/^[^A-Za-z0-9\u4e00-\u9fa5]+/, '').trim();
+  let label = 'SV';
+  if (clean) {
+    if (/^[\u4e00-\u9fa5]/.test(clean)) {
+      label = clean.slice(0, 1);
+    } else {
+      const parts = clean.split(/[\s._-]+/).filter(Boolean);
+      label = parts.length >= 2
+        ? `${parts[0][0]}${parts[1][0]}`.toUpperCase()
+        : clean.slice(0, 2).toUpperCase();
+    }
+  }
+  return { tone, icon: '', label };
+}
+
+function renderFormattedDomainHtml(domain) {
+  const d = String(domain || '').trim();
+  if (!d) return '';
+  const parts = d.split('.');
+  if (parts.length >= 3) {
+    const sub = parts.slice(0, parts.length - 2).join('.');
+    const root = `.${parts.slice(-2).join('.')}`;
+    return `<span class="ol-dom-sub">${esc(sub)}</span><span class="ol-dom-root">${esc(root)}</span>`;
+  }
+  return `<span class="ol-dom-sub">${esc(d)}</span>`;
+}
+
+function renderServiceIdentityHtml({
+  title,
+  rawName = '',
+  prefix = '',
+  domain = '',
+  dotTone = 'ok',
+  dotAttr = 'data-row-dot',
+  soloTagHtml = '',
+  extTitle = '',
+}) {
+  const av = getServiceAvatarSpec(title, domain);
+  const href = safeHttpsDomainUrl(domain);
+  const copyVal = href || `https://${domain}`;
+  return `
+    <div class="ol-cell-service">
+      <div class="ol-svc-avatar ol-svc-tone-${av.tone}" aria-hidden="true">
+        ${av.icon ? `<span class="ol-svc-glyph">${av.icon}</span>` : `<span class="ol-svc-mono">${esc(av.label)}</span>`}
+        <span class="pulse-dot ${esc(dotTone)}" ${dotAttr}></span>
+      </div>
+      <div class="ol-service-lines">
+        <div class="ol-service-name-row">
+          ${prefix ? `<span class="ol-prefix-tag">${esc(prefix)}</span>` : ''}
+          <span class="ol-service-name truncate" title="${esc(rawName || title)}">${esc(title)}</span>
+          ${soloTagHtml}
+        </div>
+        <div class="ol-domain-row">
+          <button type="button" class="ol-domain-copy truncate" data-copy-url="${esc(copyVal)}"
+            title="点击复制 https://${esc(domain)}">${renderFormattedDomainHtml(domain)}</button>
+          ${
+            href
+              ? `<a class="ol-domain-ext" href="${esc(href)}" target="_blank" rel="noopener noreferrer"
+                  title="${esc(extTitle || `在新标签页打开 https://${domain}`)}">${ICONS.extLink}</a>`
+              : ''
+          }
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 function cleanServiceTitle(pair) {
@@ -2038,26 +2189,17 @@ export async function renderView(containerEl, ctx = {}) {
         </label>
 
         <!-- Service Name & Domain -->
-        <div class="ol-cell-service">
-          <span class="pulse-dot ${rule.enabled ? 'ok' : 'muted'}" data-row-dot></span>
-          <div class="ol-service-lines">
-            <div class="ol-service-name-row">
-              ${prefix ? `<span class="ol-prefix-tag">${esc(prefix)}</span>` : ''}
-              <span class="ol-service-name truncate" title="${esc(rule.name || title)}">${esc(title)}</span>
-              ${!hasSibling ? `<span class="ol-solo-tag">${isHome ? '仅内网' : '仅公网'}</span>` : ''}
-            </div>
-            <div class="ol-domain-row">
-              <button type="button" class="ol-domain-copy truncate" data-copy-url="${esc(safeHttpsDomainUrl(domain) || `https://${domain}`)}"
-                title="点击复制 https://${esc(domain)}">${esc(domain)}</button>
-              ${
-                safeHttpsDomainUrl(domain)
-                  ? `<a class="ol-domain-ext" href="${esc(safeHttpsDomainUrl(domain))}" target="_blank" rel="noopener noreferrer"
-                      title="在新标签页打开 https://${esc(domain)}">${ICONS.extLink}</a>`
-                  : ''
-              }
-            </div>
-          </div>
-        </div>
+        ${renderServiceIdentityHtml({
+          title,
+          rawName: rule.name || title,
+          prefix,
+          domain,
+          dotTone: rule.enabled ? 'ok' : 'muted',
+          dotAttr: 'data-row-dot',
+          soloTagHtml: !hasSibling
+            ? `<span class="ol-solo-tag ${isHome ? 'lan' : 'wan'}">${isHome ? '仅内网' : '仅公网'}</span>`
+            : '',
+        })}
 
         <!-- Upstream Target (WAF real upstream perspective) -->
         <div class="ol-cell-target">
@@ -2268,25 +2410,21 @@ export async function renderView(containerEl, ctx = {}) {
         </label>
 
         <!-- Service & Domain -->
-        <div class="ol-cell-service">
-          <span class="pulse-dot ${dotTone}" data-card-dot></span>
-          <div class="ol-service-lines">
-            <div class="ol-service-name-row">
-              ${prefix ? `<span class="ol-prefix-tag">${esc(prefix)}</span>` : ''}
-              <span class="ol-service-name truncate" title="${esc(title)}">${esc(title)}</span>
-            </div>
-            <div class="ol-domain-row">
-              <button type="button" class="ol-domain-copy truncate" data-copy-url="${esc(safeHttpsDomainUrl(pair.domain) || `https://${pair.domain}`)}"
-                title="点击复制 https://${esc(pair.domain)}">${esc(pair.domain)}</button>
-              ${
-                safeHttpsDomainUrl(pair.domain)
-                  ? `<a class="ol-domain-ext" href="${esc(safeHttpsDomainUrl(pair.domain))}" target="_blank" rel="noopener noreferrer"
-                      title="在新标签页访问">${ICONS.extLink}</a>`
-                  : ''
-              }
-            </div>
-          </div>
-        </div>
+        ${renderServiceIdentityHtml({
+          title,
+          rawName: def?.name || home?.name || title,
+          prefix,
+          domain: pair.domain,
+          dotTone,
+          dotAttr: 'data-card-dot',
+          soloTagHtml:
+            def && !home
+              ? '<span class="ol-solo-tag wan">仅公网</span>'
+              : !def && home
+                ? '<span class="ol-solo-tag lan">仅内网</span>'
+                : '',
+          extTitle: `在新标签页访问 https://${pair.domain}`,
+        })}
 
         <!-- Public Entry (default) -->
         <div class="ol-cell-entry" ${def ? `data-entry-rule-id="${esc(def.id)}"` : ''}>
@@ -2927,25 +3065,14 @@ export async function renderView(containerEl, ctx = {}) {
 
                       return `
                         <div class="ol-row ol-waf-route-grid ${r && !r.enabled ? 'is-disabled' : ''}">
-                          <div class="ol-cell-service">
-                            <span class="pulse-dot ${r?.viaWaf && r?.enabled ? 'ok' : r ? 'warn' : 'muted'}"></span>
-                            <div class="ol-service-lines">
-                              <div class="ol-service-name-row">
-                                ${prefix ? `<span class="ol-prefix-tag">${esc(prefix)}</span>` : ''}
-                                <span class="ol-service-name truncate" title="${esc(r?.name || item.domain)}">${esc(title)}</span>
-                              </div>
-                              <div class="ol-domain-row">
-                                <button type="button" class="ol-domain-copy truncate" data-copy-url="${esc(safeHttpsDomainUrl(item.domain) || `https://${item.domain}`)}"
-                                  title="点击复制 https://${esc(item.domain)}">${esc(item.domain)}</button>
-                                ${
-                                  safeHttpsDomainUrl(item.domain)
-                                    ? `<a class="ol-domain-ext" href="${esc(safeHttpsDomainUrl(item.domain))}" target="_blank" rel="noopener noreferrer"
-                                        title="在新标签页打开 https://${esc(item.domain)}">${ICONS.extLink}</a>`
-                                    : ''
-                                }
-                              </div>
-                            </div>
-                          </div>
+                          ${renderServiceIdentityHtml({
+                            title,
+                            rawName: r?.name || item.domain,
+                            prefix,
+                            domain: item.domain,
+                            dotTone: r?.viaWaf && r?.enabled ? 'ok' : r ? 'warn' : 'muted',
+                            dotAttr: '',
+                          })}
 
                           <div class="ol-cell-target">
                             ${renderCompactTargetBtn(item.realUpstream)}
