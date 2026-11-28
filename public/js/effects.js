@@ -432,7 +432,8 @@ export function renderArchitectureTopology(containerEl, topology = {}, opts = {}
       if (tsIp) vpsByTsIp.set(tsIp, v);
     });
 
-    // 3) Smart Mesh Top-4 Selection & Bridge-Aligned Placement
+    // 3) Smart Mesh Placement: Row 0 adapts to ALL bridged VPS peers (up to 4, aligned straight under each VPS!),
+    //    Row 1 showcases top 2 non-bridged home/subnet Mesh peers with full width.
     const scoredMesh = meshNodes.map((n, idx) => {
       const ip = String(n.ip || '').trim();
       const bridgedVps = ip ? vpsByTsIp.get(ip) || null : null;
@@ -447,45 +448,53 @@ export function renderArchitectureTopology(containerEl, topology = {}, opts = {}
         idx * 0.01;
       return { node: n, bridgedVps, score };
     });
-    const top4Mesh = scoredMesh.sort((a, b) => b.score - a.score).slice(0, 4);
 
-    // Put bridged mesh nodes into Row 1 (slots 0 & 1) aligned by VPS cx to guarantee zero line crossings!
-    const bridgedItems = top4Mesh
+    const allBridged = scoredMesh
       .filter((m) => m.bridgedVps)
-      .sort((a, b) => a.bridgedVps.cx - b.bridgedVps.cx);
-    const nonBridgedItems = top4Mesh.filter((m) => !m.bridgedVps);
+      .sort((a, b) => a.bridgedVps.cx - b.bridgedVps.cx)
+      .slice(0, 4);
+    const nonBridgedSorted = scoredMesh
+      .filter((m) => !m.bridgedVps)
+      .sort((a, b) => b.score - a.score);
 
-    const meshSlots = [null, null, null, null];
-    if (bridgedItems.length === 1) {
-      const b = bridgedItems[0];
-      const slotIdx = b.bridgedVps.cx < 840 ? 0 : 1;
-      meshSlots[slotIdx] = b;
-    } else if (bridgedItems.length >= 2) {
-      meshSlots[0] = bridgedItems[0];
-      meshSlots[1] = bridgedItems[1];
-      for (let i = 2; i < bridgedItems.length; i++) nonBridgedItems.unshift(bridgedItems[i]);
-    }
-    let nbCursor = 0;
-    for (let s = 0; s < 4; s++) {
-      if (!meshSlots[s] && nbCursor < nonBridgedItems.length) {
-        meshSlots[s] = nonBridgedItems[nbCursor++];
+    const row0Items = [];
+    const row1Items = [];
+    if (allBridged.length >= 2) {
+      row0Items.push(...allBridged);
+      row1Items.push(...nonBridgedSorted.slice(0, 2));
+    } else if (allBridged.length === 1) {
+      const b = allBridged[0];
+      const nbTop = nonBridgedSorted.slice(0, 3);
+      if (b.bridgedVps.cx < 840) {
+        row0Items.push(b);
+        if (nbTop[0]) row0Items.push(nbTop[0]);
+      } else {
+        if (nbTop[0]) row0Items.push(nbTop[0]);
+        row0Items.push(b);
       }
+      row1Items.push(...nbTop.slice(1, 3));
+    } else {
+      row0Items.push(...nonBridgedSorted.slice(0, 2));
+      row1Items.push(...nonBridgedSorted.slice(2, 4));
     }
 
-    const meshLayout = meshSlots
-      .map((item, slotIdx) => {
-        if (!item) return null;
-        const col = slotIdx % 2;
-        const row = Math.floor(slotIdx / 2);
-        const x = 604 + col * 244;
-        const y = 342 + row * 46;
-        const w = 236;
-        const h = 38;
+    const layoutMeshRow = (items, rowIdx) => {
+      const count = items.length;
+      if (!count) return [];
+      const cols = Math.max(2, count);
+      const gap = cols >= 4 ? 7 : 8;
+      const w = Math.floor((480 - gap * (cols - 1)) / cols);
+      const y = 342 + rowIdx * 46;
+      const h = 38;
+      return items.map((item, colIdx) => {
+        const x = 604 + colIdx * (w + gap);
         return {
           ...item,
-          slotIdx,
-          row,
-          id: `mesh_${slotIdx}`,
+          slotIdx: rowIdx * 4 + colIdx,
+          row: rowIdx,
+          colIdx,
+          cols,
+          id: `mesh_${rowIdx}_${colIdx}`,
           x,
           y,
           w,
@@ -493,17 +502,19 @@ export function renderArchitectureTopology(containerEl, topology = {}, opts = {}
           cx: x + w / 2,
           cy: y + h / 2,
         };
-      })
-      .filter(Boolean);
+      });
+    };
 
-    // Build Cross-Plane Bridge definitions
+    const meshLayout = [...layoutMeshRow(row0Items, 0), ...layoutMeshRow(row1Items, 1)];
+
+    // Build Cross-Plane Bridge definitions (every visible bridged VPS connects cleanly down to its Mesh peer!)
     const bridges = [];
     meshLayout.forEach((m, i) => {
       if (!m.bridgedVps) return;
       const v = m.bridgedVps;
       const x1 = v.cx;
       const y1 = v.y + v.h;
-      const x2 = m.slotIdx === 0 ? m.x + m.w - 32 : m.cx;
+      const x2 = m.cx;
       const y2 = m.y;
       let d;
       if (m.row === 0) {
@@ -710,10 +721,11 @@ export function renderArchitectureTopology(containerEl, topology = {}, opts = {}
         </g>
       `;
 
-    // Render Mesh Node Cards (2x2)
+    // Render Mesh Node Cards (adaptive 2-4 col Row 0 for bridged VPS peers + 2-col Row 1 for home peers)
     const meshCardsSvg = meshLayout.length
       ? meshLayout
           .map(({ node: n, id, x, y, w, h, bridgedVps }) => {
+            const compact = w < 190;
             const approved = Array.isArray(n.routes) ? n.routes : [];
             const pending = Array.isArray(n.pendingRoutes) ? n.pendingRoutes : [];
             const hasLan = approved.length > 0;
@@ -721,34 +733,35 @@ export function renderArchitectureTopology(containerEl, topology = {}, opts = {}
             let badgeText = n.online ? 'ONLINE' : 'OFFLINE';
             let badgeColor = n.online ? p.ok : p.textMuted;
             let badgeBgOpacity = p.isDark ? '0.16' : '0.11';
-            let badgeW = 54;
+            let badgeW = compact ? 42 : 54;
 
             if (hasLan) {
               const firstLan = approved.find((r) => !isExitRoute(r)) || 'Exit';
-              badgeText = firstLan === 'Exit' ? 'EXIT' : `LAN ${trimLabel(firstLan, 11)}`;
+              badgeText = firstLan === 'Exit' ? 'EXIT' : compact ? 'LAN' : `LAN ${trimLabel(firstLan, 11)}`;
               badgeColor = p.ok;
-              badgeW = Math.min(104, Math.max(66, badgeText.length * 6.2 + 14));
+              badgeW = compact ? 36 : Math.min(104, Math.max(66, badgeText.length * 6.2 + 14));
             } else if (hasPend) {
-              badgeText = `待审 · ${pending.length}`;
+              badgeText = compact ? `待审${pending.length}` : `待审 · ${pending.length}`;
               badgeColor = p.warn;
-              badgeW = 58;
+              badgeW = compact ? 42 : 58;
             } else if (bridgedVps) {
-              badgeText = 'VPS 桥接';
+              badgeText = compact ? '桥接' : 'VPS 桥接';
               badgeColor = p.teal;
-              badgeW = 60;
+              badgeW = compact ? 36 : 60;
             }
 
             const borderCol = hasLan ? p.ok : bridgedVps ? p.teal : p.border;
             const borderOp = hasLan || bridgedVps ? '0.45' : '1';
+            const nameMax = w < 130 ? 8 : compact ? 11 : 15;
 
             return `
               <g class="topo-el topo-node" data-node-id="${id}" data-cluster="cluster_mesh" data-planes="mesh" data-view="mesh">
                 <rect class="topo-node-box" x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="${p.topoNodeBg}" stroke="${borderCol}" stroke-opacity="${borderOp}" stroke-width="1.15"/>
-                <circle cx="${x + 14}" cy="${y + 19}" r="3.4" fill="${n.online ? p.ok : p.textMuted}"/>
-                <text x="${x + 25}" y="${y + 16.5}" fill="${p.textPrimary}" font-size="11" font-weight="600" font-family="var(--font-sans)">${esc(trimLabel(n.name || 'peer', 15))}</text>
-                <text x="${x + 25}" y="${y + 30.5}" fill="${p.textMuted}" font-size="9.2" font-family="var(--font-mono)">${esc(n.ip || '100.64.x.x')}</text>
-                <rect x="${x + w - badgeW - 8}" y="${y + 9.5}" width="${badgeW}" height="19" rx="9.5" fill="${badgeColor}" fill-opacity="${badgeBgOpacity}"/>
-                <text x="${x + w - badgeW / 2 - 8}" y="${y + 22}" text-anchor="middle" fill="${badgeColor}" font-size="9" font-weight="700" font-family="var(--font-mono)">${esc(badgeText)}</text>
+                <circle cx="${x + 12}" cy="${y + 19}" r="3.2" fill="${n.online ? p.ok : p.textMuted}"/>
+                <text x="${x + 21}" y="${y + 16.5}" fill="${p.textPrimary}" font-size="${compact ? '10.5' : '11'}" font-weight="600" font-family="var(--font-sans)">${esc(trimLabel(n.name || 'peer', nameMax))}</text>
+                <text x="${x + 21}" y="${y + 30.5}" fill="${p.textMuted}" font-size="9" font-family="var(--font-mono)">${esc(n.ip || '100.64.x.x')}</text>
+                <rect x="${x + w - badgeW - 7}" y="${y + 9.5}" width="${badgeW}" height="19" rx="9.5" fill="${badgeColor}" fill-opacity="${badgeBgOpacity}"/>
+                <text x="${x + w - badgeW / 2 - 7}" y="${y + 22}" text-anchor="middle" fill="${badgeColor}" font-size="8.8" font-weight="700" font-family="var(--font-mono)">${esc(badgeText)}</text>
               </g>
             `;
           })
@@ -959,7 +972,7 @@ export function renderArchitectureTopology(containerEl, topology = {}, opts = {}
             <g class="topo-el" data-node-id="cluster_mesh" data-planes="mesh">
               <rect x="592" y="312" width="504" height="126" rx="16" fill="${p.topoNodeSubBg}" fill-opacity="${p.isDark ? '0.72' : '0.78'}" stroke="${p.ok}" stroke-opacity="0.24" stroke-width="1.2"/>
               <text x="606" y="331" fill="${p.textSecondary}" font-size="10.5" font-weight="700" font-family="var(--font-sans)">WireGuard Mesh 核心节点与子网</text>
-              <text x="1084" y="331" text-anchor="end" fill="${p.ok}" font-size="9.5" font-weight="600" font-family="var(--font-mono)">${onlineMesh}/${meshNodes.length} PEERS${meshNodes.length > 4 ? ` · +${meshNodes.length - 4}` : ''}</text>
+              <text x="1084" y="331" text-anchor="end" fill="${p.ok}" font-size="9.5" font-weight="600" font-family="var(--font-mono)">${onlineMesh}/${meshNodes.length} PEERS${meshNodes.length > meshLayout.length ? ` · +${meshNodes.length - meshLayout.length}` : ''}</text>
               ${meshCardsSvg}
             </g>
 
