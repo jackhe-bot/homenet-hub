@@ -177,7 +177,23 @@ export async function handleOpenLuckyRoutes(ctx) {
 
       // 3. Update OpenLucky rule to point to WAF entry (auto pre-write backup inside updateWebRule)
       const nextTarget = resolved.wafUpstream;
-      const result = await openlucky.updateWebRule(id, { target: nextTarget });
+      let result;
+      try {
+        result = await openlucky.updateWebRule(id, { target: nextTarget });
+      } catch (err) {
+        // Roll back newly added WAF route if OpenLucky rule update fails
+        if (!resolved.registered) {
+          await waf
+            .syncRoute({
+              listener: rule.listener,
+              domain: rule.domain,
+              upstream: realUpstream,
+              enabled: false,
+            })
+            .catch(() => {});
+        }
+        throw err;
+      }
       const latestWaf = await waf.getStatus();
       const enrichedRule = enrichRuleWithWaf(result.rule, waf, latestWaf.routes || []);
 

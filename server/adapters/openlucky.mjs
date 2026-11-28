@@ -471,7 +471,9 @@ export class OpenLuckyAdapter {
 
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      throw new Error(`OpenLucky API ${pathname} failed (HTTP ${res.status}): ${text.slice(0, 160)}`);
+      const err = new Error(`OpenLucky API ${pathname} failed (HTTP ${res.status}): ${text.slice(0, 200)}`);
+      err.statusCode = res.status >= 400 && res.status < 500 ? res.status : 502;
+      throw err;
     }
 
     if (res.status === 204) return {};
@@ -910,40 +912,115 @@ export class OpenLuckyAdapter {
       return { ok: true, backupFile: backup.filename, rule: this._normalizeWebRule(target) };
     }
 
-    let requestHeadersPatch = payload.requestHeaders !== undefined ? { ...payload.requestHeaders } : undefined;
+    // OpenLucky PUT /api/v1/resources/web/:id requires the complete WebRule payload.
+    // Fetch raw unredacted rule first so partial updates (e.g. target/WAF toggle, enabled toggle)
+    // preserve name/domain/listener/certificate_id/group_id/options and any secret request_headers.
+    let existing = null;
+    try {
+      const singleRes = await this._api(`/api/v1/resources/web/${encodeURIComponent(id)}`);
+      const cand = singleRes?.item || singleRes?.data || singleRes;
+      if (cand && typeof cand === 'object' && cand.domain) existing = cand;
+    } catch {
+      // Fallback to listing all rules
+    }
+    if (!existing) {
+      const listRes = await this._api('/api/v1/resources/web');
+      const items = Array.isArray(listRes)
+        ? listRes
+        : Array.isArray(listRes?.items)
+          ? listRes.items
+          : Array.isArray(listRes?.data)
+            ? listRes.data
+            : [];
+      existing = items.find((r) => String(r.id) === String(id)) || null;
+    }
+    if (!existing) {
+      const err = new Error('Web rule not found');
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const existingOptions =
+      existing.options && typeof existing.options === 'object' ? { ...existing.options } : {};
+    const existingReqHeaders =
+      existingOptions.request_headers && typeof existingOptions.request_headers === 'object'
+        ? { ...existingOptions.request_headers }
+        : existing.request_headers && typeof existing.request_headers === 'object'
+          ? { ...existing.request_headers }
+          : {};
+
+    let mergedReqHeaders = { ...existingReqHeaders };
+    if (payload.requestHeaders !== undefined && payload.requestHeaders && typeof payload.requestHeaders === 'object') {
+      const nextHeaders = {};
+      for (const [hk, hv] of Object.entries(payload.requestHeaders)) {
+        // Never overwrite real secret header values with UI redaction placeholder '***'
+        if (hv === '***' && Object.prototype.hasOwnProperty.call(existingReqHeaders, hk)) {
+          nextHeaders[hk] = existingReqHeaders[hk];
+        } else {
+          nextHeaders[hk] = hv;
+        }
+      }
+      mergedReqHeaders = nextHeaders;
+    }
     if (payload.sanitizeLanAuthHeader !== undefined) {
-      requestHeadersPatch = { ...(requestHeadersPatch || {}) };
       if (payload.sanitizeLanAuthHeader) {
-        requestHeadersPatch[this.lanAuthHeader] = '';
+        mergedReqHeaders[this.lanAuthHeader] = '';
       } else {
-        delete requestHeadersPatch[this.lanAuthHeader];
+        delete mergedReqHeaders[this.lanAuthHeader];
       }
     }
 
-    const mergedOptions =
-      payload.options !== undefined || requestHeadersPatch !== undefined
-        ? {
-            ...(payload.options || {}),
-            ...(requestHeadersPatch !== undefined
-              ? { request_headers: requestHeadersPatch }
-              : {}),
-          }
-        : undefined;
+    const incomingOptions =
+      payload.options && typeof payload.options === 'object' ? { ...payload.options } : {};
+    if (incomingOptions.request_headers && typeof incomingOptions.request_headers === 'object') {
+      const cleanedOptHeaders = {};
+      for (const [hk, hv] of Object.entries(incomingOptions.request_headers)) {
+        cleanedOptHeaders[hk] =
+          hv === '***' && Object.prototype.hasOwnProperty.call(existingReqHeaders, hk)
+            ? existingReqHeaders[hk]
+            : hv;
+      }
+      incomingOptions.request_headers = cleanedOptHeaders;
+      if (payload.requestHeaders === undefined && payload.sanitizeLanAuthHeader === undefined) {
+        mergedReqHeaders = cleanedOptHeaders;
+      }
+    }
+
+    const mergedOptions = {
+      ...existingOptions,
+      ...incomingOptions,
+      request_headers: mergedReqHeaders,
+    };
+
+    const fullPutBody = {
+      name: payload.name !== undefined ? String(payload.name) : String(existing.name || existing.domain || ''),
+      domain: payload.domain !== undefined ? String(payload.domain).toLowerCase() : String(existing.domain || ''),
+      listener: payload.listener !== undefined ? String(payload.listener) : String(existing.listener || 'default'),
+      target: payload.target !== undefined ? String(payload.target) : String(existing.target || ''),
+      certificate_id:
+        payload.certificateId !== undefined
+          ? String(payload.certificateId || '')
+          : String(existing.certificate_id ?? existing.certificateId ?? ''),
+      group_id:
+        payload.groupId !== undefined
+          ? String(payload.groupId || '')
+          : String(existing.group_id ?? existing.groupId ?? ''),
+      enabled:
+        payload.enabled !== undefined ? Boolean(payload.enabled) : existing.enabled !== false,
+      https_redirect:
+        payload.httpsRedirect !== undefined
+          ? Boolean(payload.httpsRedirect)
+          : existing.https_redirect !== false && existing.httpsRedirect !== false,
+      preserve_host:
+        payload.preserveHost !== undefined
+          ? Boolean(payload.preserveHost)
+          : existing.preserve_host !== false && existing.preserveHost !== false,
+      options: mergedOptions,
+    };
 
     const res = await this._api(`/api/v1/resources/web/${encodeURIComponent(id)}`, {
       method: 'PUT',
-      body: JSON.stringify({
-        ...(payload.name !== undefined ? { name: payload.name } : {}),
-        ...(payload.domain !== undefined ? { domain: payload.domain } : {}),
-        ...(payload.listener !== undefined ? { listener: payload.listener } : {}),
-        ...(payload.target !== undefined ? { target: payload.target } : {}),
-        ...(payload.certificateId !== undefined ? { certificate_id: payload.certificateId } : {}),
-        ...(payload.groupId !== undefined ? { group_id: payload.groupId } : {}),
-        ...(payload.enabled !== undefined ? { enabled: Boolean(payload.enabled) } : {}),
-        ...(payload.httpsRedirect !== undefined ? { https_redirect: Boolean(payload.httpsRedirect) } : {}),
-        ...(payload.preserveHost !== undefined ? { preserve_host: Boolean(payload.preserveHost) } : {}),
-        ...(mergedOptions !== undefined ? { options: mergedOptions } : {}),
-      }),
+      body: JSON.stringify(fullPutBody),
     });
     return {
       ok: true,

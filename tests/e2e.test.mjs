@@ -1500,7 +1500,17 @@ test('WAF Live mode: healthz + routesFile + zero-downtime WAF_SYNC_URL order + r
         res.end();
         return;
       }
-      if (body.target !== undefined) rule.target = body.target;
+      // Enforce real OpenLucky v0.1.0 full-PUT schema (rejects partial payloads missing name/domain/listener)
+      if (!body.name || !body.domain || !body.listener || !body.target) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: '名称应为 1–100 个字符' }));
+        return;
+      }
+      rule.name = body.name;
+      rule.domain = body.domain;
+      rule.listener = body.listener;
+      rule.target = body.target;
+      if (body.options !== undefined) rule.options = body.options;
       eventOrder.push(`openlucky:put:${id}:${rule.target}`);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ item: rule }));

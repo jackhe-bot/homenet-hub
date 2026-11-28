@@ -242,6 +242,9 @@ export function createApp(configOverrides = {}) {
       return sendError(res, 404, 'Not found');
     } catch (err) {
       const status = Number(err?.statusCode || 500);
+      if (status >= 500 && !err?.statusCode) {
+        console.error(`[HomeNet Hub] Unhandled 500 on ${req.method} ${req.url}:`, err?.message || err);
+      }
       const message =
         status >= 500 && !err?.statusCode
           ? 'Internal server error'
