@@ -226,7 +226,12 @@ export async function renderView(containerEl, ctx) {
 
           <div class="field">
             <label for="cfgDeviceWindowHours">设备活跃判定窗口 (小时) <span class="hint">默认 24 小时，填 0 为持久绑定直到手动踢出</span></label>
-            <input id="cfgDeviceWindowHours" name="deviceWindowHours" type="number" min="0" max="8760" step="1" value="${esc(settings.deviceWindowHours ?? 24)}" />
+            <input id="cfgDeviceWindowHours" name="deviceWindowHours" type="number" min="0" max="720" step="1" value="${esc(settings.deviceWindowHours ?? 24)}" />
+          </div>
+
+          <div class="field">
+            <label for="cfgLogRetentionDays">普通异常日志保留天数 (天) <span class="hint">范围 1~30 天，默认 7 天；攻击与暴破事件永久保留</span></label>
+            <input id="cfgLogRetentionDays" name="logRetentionDays" type="number" min="1" max="30" step="1" value="${esc(settings.logRetentionDays ?? 7)}" />
           </div>
 
           <div class="field">
@@ -381,12 +386,18 @@ export async function renderView(containerEl, ctx) {
         const deviceWindowHours =
           Number.isFinite(parsedDeviceWindow) && parsedDeviceWindow >= 0 ? Math.floor(parsedDeviceWindow) : 24;
 
+        const rawLogRetention = containerEl.querySelector('#cfgLogRetentionDays')?.value;
+        const parsedLogRetention = rawLogRetention === '' || rawLogRetention === undefined ? 7 : Number(rawLogRetention);
+        const logRetentionDays =
+          Number.isFinite(parsedLogRetention) ? Math.min(30, Math.max(1, Math.round(parsedLogRetention))) : 7;
+
         const payload = {
           baseUrl: containerEl.querySelector('#cfgBaseUrl').value.trim(),
           profileUpdateInterval: Number(containerEl.querySelector('#cfgProfileInterval').value) || 12,
           blockedSubBehavior: containerEl.querySelector('#cfgBlockedBehavior').value,
           probeIntervalMin: Number(containerEl.querySelector('#cfgProbeInterval').value) || 15,
           deviceWindowHours,
+          logRetentionDays,
           openluckyPublicUrl: containerEl.querySelector('#cfgOpenluckyUrl').value.trim(),
           headplanePublicUrl: containerEl.querySelector('#cfgHeadplaneUrl').value.trim(),
           autoCircuitBreak: containerEl.querySelector('#cfgAutoBreak').checked,

@@ -2,6 +2,7 @@ import { apiGet, apiPost, apiPatch, apiDelete } from '../api.js';
 import { store } from '../state.js';
 import {
   esc,
+  safeUrl,
   fmtBytes,
   fmtDate,
   fmtRelative,
@@ -198,7 +199,7 @@ function ensureSpinKeyframes() {
 
 function getPublicBaseUrl() {
   const st = store?.get ? store.get() : store;
-  const configured = st?.app?.baseUrl || st?.settings?.baseUrl || '';
+  const configured = safeUrl(st?.app?.baseUrl || st?.settings?.baseUrl || '');
   return (configured || window.location.origin).replace(/\/+$/, '');
 }
 
@@ -1361,7 +1362,7 @@ export async function renderView(containerEl, ctx = {}) {
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <button type="button" class="btn btn-tonal btn-sm" data-copy-sub="${esc(subUrl)}">${ICONS.copy} 复制订阅</button>
             <button type="button" class="btn btn-ghost btn-sm" data-qr-sub="${esc(sub.id)}">${ICONS.qr} 扫码</button>
-            <a class="btn btn-ghost btn-sm" href="${esc(clashUri)}">${ICONS.importIcon} 一键导入</a>
+            <a class="btn btn-ghost btn-sm" href="${esc(safeUrl(clashUri, { allowClash: true }) || '#')}">${ICONS.importIcon} 一键导入</a>
           </div>
 
           <div style="display:flex;align-items:center;gap:6px;">
@@ -1371,7 +1372,7 @@ export async function renderView(containerEl, ctx = {}) {
                 ${ICONS.more}
               </button>
               <div class="popover-menu" role="menu">
-                <a class="popover-item" href="${esc(shareUrl)}" target="_blank" rel="noopener noreferrer">打开独立分享页 ↗</a>
+                ${safeUrl(shareUrl) ? `<a class="popover-item" href="${esc(safeUrl(shareUrl))}" target="_blank" rel="noopener noreferrer">打开独立分享页 ↗</a>` : ''}
                 <button type="button" class="popover-item" data-consume-sub="${esc(sub.id)}">+ 流量记账</button>
                 <button type="button" class="popover-item" data-reset-sub="${esc(sub.id)}">↺ 重置流量</button>
                 <button type="button" class="popover-item" data-rotate-sub="${esc(sub.id)}">🔑 轮换 Token</button>
@@ -2436,7 +2437,7 @@ export async function renderView(containerEl, ctx = {}) {
           <div class="mono muted" style="font-size:11px;word-break:break-all;">${esc(subUrl)}</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center;">
             <button type="button" class="btn btn-primary btn-sm" id="btn-qr-copy-sub">复制订阅链接</button>
-            <a class="btn btn-tonal btn-sm" href="${esc(clashUri)}">一键导入 Clash</a>
+            <a class="btn btn-tonal btn-sm" href="${esc(safeUrl(clashUri, { allowClash: true }) || '#')}">一键导入 Clash</a>
           </div>
         </div>
         <div class="tonal-panel" style="text-align:center;display:flex;flex-direction:column;align-items:center;gap:10px;">
@@ -2445,7 +2446,7 @@ export async function renderView(containerEl, ctx = {}) {
           <div class="mono muted" style="font-size:11px;word-break:break-all;">${esc(shareUrl)}</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center;">
             <button type="button" class="btn btn-tonal btn-sm" id="btn-qr-copy-share">复制分享链接</button>
-            <a class="btn btn-ghost btn-sm" href="${esc(shareUrl)}" target="_blank" rel="noopener noreferrer">打开分享页 ↗</a>
+            ${safeUrl(shareUrl) ? `<a class="btn btn-ghost btn-sm" href="${esc(safeUrl(shareUrl))}" target="_blank" rel="noopener noreferrer">打开分享页 ↗</a>` : ''}
           </div>
         </div>
       </div>
@@ -2566,8 +2567,8 @@ export async function renderView(containerEl, ctx = {}) {
             <div class="mono text-secondary" style="font-size:11.5px;word-break:break-all;margin-bottom:10px;">${esc(subUrl)}</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button type="button" class="btn btn-primary btn-sm" id="btn-drawer-copy-sub">复制订阅链接</button>
-              <a class="btn btn-tonal btn-sm" href="${esc(clashUri)}">⚡ 一键导入 Clash</a>
-              <a class="btn btn-ghost btn-sm" href="${esc(shareUrl)}" target="_blank" rel="noopener noreferrer">独立分享页 ↗</a>
+              <a class="btn btn-tonal btn-sm" href="${esc(safeUrl(clashUri, { allowClash: true }) || '#')}">⚡ 一键导入 Clash</a>
+              ${safeUrl(shareUrl) ? `<a class="btn btn-ghost btn-sm" href="${esc(safeUrl(shareUrl))}" target="_blank" rel="noopener noreferrer">独立分享页 ↗</a>` : ''}
             </div>
           </div>
 
@@ -2981,7 +2982,7 @@ export async function renderView(containerEl, ctx = {}) {
               <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
                 <button type="button" class="btn btn-primary btn-sm" id="btn-copy-yaml">复制完整 YAML</button>
                 <button type="button" class="btn btn-tonal btn-sm" id="btn-download-yaml">下载 .yaml 文件</button>
-                <a class="btn btn-tonal btn-sm" href="${esc(clashUri)}">⚡ Clash Verge 一键导入</a>
+                <a class="btn btn-tonal btn-sm" href="${esc(safeUrl(clashUri, { allowClash: true }) || '#')}">⚡ Clash Verge 一键导入</a>
                 <button type="button" class="btn btn-ghost btn-sm" id="btn-reload-yaml">↻ 刷新预览</button>
               </div>
 

@@ -1,7 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { isValidHttpUrl } from '../http-utils.mjs';
 
 const MAX_BACKUPS_RETAINED = 30;
+const AUTO_RENEW_COOLDOWN_MS = 12 * 3600 * 1000;
+const SAFE_RULE_DOMAIN_RE = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+
+function isValidRuleDomain(domain) {
+  const d = String(domain || '').trim();
+  if (!d || d.length > 253) return false;
+  return SAFE_RULE_DOMAIN_RE.test(d);
+}
 
 function normalizeTimestamp(value) {
   if (value === undefined || value === null || value === '') return '';
@@ -115,6 +124,7 @@ export class OpenLuckyAdapter {
     this.isDemo = !this.url || config.demoMode;
     this.backupDir = path.join(config.dataDir, 'backups', 'openlucky');
     this._sessionCookie = '';
+    this._autoRenewCooldown = new Map();
 
     fs.mkdirSync(this.backupDir, { recursive: true });
     this._initDemoState();
@@ -234,7 +244,7 @@ export class OpenLuckyAdapter {
         name: 'AI Workspace (External)',
         domain: 'ai.example.com',
         listener: 'default',
-        target: 'http://10.0.0.31:3000',
+        target: this.config.waf?.defaultUpstream || 'http://127.0.0.1:25810',
         certificateId: 'cert_wildcard',
         groupId: 'grp_ai',
         enabled: true,
@@ -271,7 +281,7 @@ export class OpenLuckyAdapter {
         name: 'Media Theater (External)',
         domain: 'media.example.com',
         listener: 'default',
-        target: 'http://10.0.0.22:8096',
+        target: this.config.waf?.defaultUpstream || 'http://127.0.0.1:25810',
         certificateId: 'cert_wildcard',
         groupId: 'grp_media',
         enabled: true,
@@ -486,6 +496,13 @@ export class OpenLuckyAdapter {
         // ignore
       }
     }
+  }
+
+  /**
+   * 写前强制备份统一入口
+   */
+  async _backupBeforeWrite(reason = 'write') {
+    return this.exportBackup(reason);
   }
 
   /**
@@ -738,8 +755,8 @@ export class OpenLuckyAdapter {
 
   async createWebRule(payload = {}) {
     const domain = String(payload.domain || '').trim().toLowerCase();
-    if (!domain) {
-      const err = new Error('Domain is required');
+    if (!isValidRuleDomain(domain)) {
+      const err = new Error('Valid domain is required');
       err.statusCode = 400;
       throw err;
     }
@@ -747,6 +764,19 @@ export class OpenLuckyAdapter {
     const listenerMode = String(payload.listener || 'default').toLowerCase();
     const listeners =
       listenerMode === 'both' ? ['default', 'home'] : [listenerMode === 'home' ? 'home' : 'default'];
+
+    // Validate all targets BEFORE taking backup or writing anything
+    for (const listener of listeners) {
+      const target =
+        listener === 'home'
+          ? String(payload.homeTarget || payload.target || '').trim()
+          : String(payload.defaultTarget || payload.target || '').trim();
+      if (!isValidHttpUrl(target, { allowEmpty: false })) {
+        const err = new Error(`Valid http:// or https:// target URL is required for ${listener} listener`);
+        err.statusCode = 400;
+        throw err;
+      }
+    }
 
     // Mandatory pre-write backup snapshot
     const backup = await this.exportBackup(`create-web-${domain}`);
@@ -835,6 +865,16 @@ export class OpenLuckyAdapter {
   async updateWebRule(id, payload = {}) {
     if (!id) {
       const err = new Error('Rule ID is required');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (payload.domain !== undefined && !isValidRuleDomain(payload.domain)) {
+      const err = new Error('Invalid domain format');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (payload.target !== undefined && !isValidHttpUrl(payload.target, { allowEmpty: false })) {
+      const err = new Error('Invalid target URL (must be http:// or https://)');
       err.statusCode = 400;
       throw err;
     }
@@ -937,13 +977,81 @@ export class OpenLuckyAdapter {
     return { ok: true, backupFile: backup.filename };
   }
 
+  async updateCertificate(id, patch = {}) {
+    if (!id) {
+      const err = new Error('Certificate ID is required');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (patch.autoRenew === undefined || typeof patch.autoRenew !== 'boolean') {
+      const err = new Error('autoRenew boolean is required');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const nextAutoRenew = Boolean(patch.autoRenew);
+    const backup = await this._backupBeforeWrite(`update-cert-${id}`);
+
+    if (this.isDemo) {
+      const cert = this._demoCertificates.find((c) => c.id === String(id));
+      if (!cert) {
+        const err = new Error('Certificate not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      cert.autoRenew = nextAutoRenew;
+      return {
+        ok: true,
+        backupFile: backup.filename,
+        certificate: this._normalizeCert(cert),
+      };
+    }
+
+    let existing = null;
+    try {
+      const singleRes = await this._api(`/api/v1/resources/certificates/${encodeURIComponent(id)}`);
+      existing = singleRes?.item || singleRes?.data || singleRes;
+    } catch {
+      const listRes = await this._api('/api/v1/resources/certificates');
+      const items = Array.isArray(listRes)
+        ? listRes
+        : Array.isArray(listRes?.items)
+          ? listRes.items
+          : Array.isArray(listRes?.data)
+            ? listRes.data
+            : [];
+      existing = items.find((c) => String(c.id) === String(id)) || null;
+    }
+
+    if (!existing) {
+      const err = new Error('Certificate not found');
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const updatePayload = { ...existing, auto_renew: nextAutoRenew };
+    delete updatePayload.status;
+    delete updatePayload.autoRenew;
+
+    const res = await this._api(`/api/v1/resources/certificates/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(updatePayload),
+    });
+
+    return {
+      ok: true,
+      backupFile: backup.filename,
+      certificate: this._normalizeCert(res?.item || res?.data || { ...existing, auto_renew: nextAutoRenew }),
+    };
+  }
+
   async renewCertificate(id) {
     if (!id) {
       const err = new Error('Certificate ID is required');
       err.statusCode = 400;
       throw err;
     }
-    const backup = await this.exportBackup(`renew-cert-${id}`);
+    const backup = await this._backupBeforeWrite(`renew-cert-${id}`);
 
     if (this.isDemo) {
       const cert = this._demoCertificates.find((c) => c.id === String(id));
@@ -967,5 +1075,246 @@ export class OpenLuckyAdapter {
       { method: 'POST' }
     );
     return { ok: true, backupFile: backup.filename, result: res };
+  }
+
+  async runAutoRenewCheck({ beforeDays = 15, force = false } = {}) {
+    const rawDays = Number(beforeDays);
+    const thresholdDays = Number.isFinite(rawDays)
+      ? Math.min(60, Math.max(3, Math.round(rawDays)))
+      : 15;
+    const isForce = Boolean(force);
+
+    const overview = await this.getOverview();
+    if (overview.status === 'error') {
+      return {
+        ok: false,
+        error: overview.message || 'OpenLucky is unavailable',
+        beforeDays: thresholdDays,
+        force: isForce,
+        checked: 0,
+        renewed: [],
+        skipped: [],
+        failed: [],
+      };
+    }
+
+    const certs = Array.isArray(overview.certificates) ? overview.certificates : [];
+    const nowMs = Date.now();
+    const renewed = [];
+    const skipped = [];
+    const failed = [];
+
+    for (const cert of certs) {
+      if (cert.daysLeft === null || cert.daysLeft === undefined) {
+        skipped.push({ id: cert.id, name: cert.name, reason: 'unknown_expiry' });
+        continue;
+      }
+
+      if (cert.daysLeft > thresholdDays) {
+        skipped.push({
+          id: cert.id,
+          name: cert.name,
+          daysLeft: cert.daysLeft,
+          reason: 'not_expiring_soon',
+        });
+        continue;
+      }
+
+      if (!isForce && !cert.autoRenew) {
+        skipped.push({
+          id: cert.id,
+          name: cert.name,
+          daysLeft: cert.daysLeft,
+          reason: 'auto_renew_disabled',
+        });
+        continue;
+      }
+
+      const lastAttemptMs = this._autoRenewCooldown.get(cert.id);
+      if (!isForce && lastAttemptMs && nowMs - lastAttemptMs < AUTO_RENEW_COOLDOWN_MS) {
+        skipped.push({
+          id: cert.id,
+          name: cert.name,
+          daysLeft: cert.daysLeft,
+          reason: 'cooldown_12h',
+        });
+        continue;
+      }
+
+      try {
+        const res = await this.renewCertificate(cert.id);
+        this._autoRenewCooldown.set(cert.id, Date.now());
+        renewed.push({
+          id: cert.id,
+          name: cert.name,
+          domains: cert.domains,
+          prevDaysLeft: cert.daysLeft,
+          daysLeft: res?.result?.certificate?.daysLeft ?? null,
+          backupFile: res.backupFile,
+        });
+      } catch (err) {
+        this._autoRenewCooldown.set(cert.id, Date.now());
+        failed.push({
+          id: cert.id,
+          name: cert.name,
+          daysLeft: cert.daysLeft,
+          error: err.message || 'Renew failed',
+        });
+      }
+    }
+
+    return {
+      ok: failed.length === 0,
+      beforeDays: thresholdDays,
+      force: isForce,
+      checked: certs.length,
+      renewed,
+      skipped,
+      failed,
+    };
+  }
+
+  _sanitizeAccessPath(rawPath) {
+    const str = String(rawPath || '/').trim();
+    if (!str) return '/';
+    const qIdx = str.indexOf('?');
+    if (qIdx === -1) return str.slice(0, 512);
+    const base = str.slice(0, qIdx);
+    const query = str.slice(qIdx + 1);
+    const redacted = query.replace(
+      /((?:^|&)(?:token|password|passwd|secret|api_?key|auth|cookie|session|uuid|key)=)([^&]*)/gi,
+      '$1[redacted]'
+    );
+    return `${base}?${redacted}`.slice(0, 512);
+  }
+
+  async getAccessLogs({ hours = 24, limit = 150 } = {}) {
+    const safeHours = Math.min(720, Math.max(1, Math.round(Number(hours) || 24)));
+    const safeLimit = Math.min(500, Math.max(1, Math.round(Number(limit) || 150)));
+
+    if (!this.url) {
+      if (!this.config.demoMode) {
+        return [];
+      }
+      const now = Date.now();
+      return [
+        {
+          dedupeKey: 'demo:proxy:502:nas.example.com',
+          createdAt: new Date(now - 42 * 60 * 1000).toISOString(),
+          host: 'nas.example.com',
+          listener: 'default',
+          method: 'GET',
+          path: '/webapi/entry.cgi',
+          statusCode: 502,
+          clientIp: '203.0.113.18',
+          durationMs: 128.5,
+          upstream: 'http://10.0.0.20:5000',
+          viaWaf: false,
+          error: 'connection refused',
+          title: '反代上游连接拒绝 (HTTP 502)',
+          detail: 'OpenLucky 转发至内网后端 10.0.0.20:5000 失败 (connection refused)，请检查目标服务存活状态。',
+        },
+        {
+          dedupeKey: 'demo:proxy:504:ai.example.com',
+          createdAt: new Date(now - 5 * 3600 * 1000).toISOString(),
+          host: 'ai.example.com',
+          listener: 'default',
+          method: 'POST',
+          path: '/api/v1/completions',
+          statusCode: 504,
+          clientIp: '198.51.100.64',
+          durationMs: 60012,
+          upstream: 'http://10.0.0.31:3000',
+          viaWaf: false,
+          error: 'upstream timeout',
+          title: '反代上游响应超时 (HTTP 504)',
+          detail: '后端服务在 60s response_timeout 窗口内未返回响应头，网关已终止本次连接。',
+        },
+      ];
+    }
+
+    try {
+      const payload = await this._api(
+        `/api/v1/access-logs?limit=${encodeURIComponent(safeLimit)}&hours=${encodeURIComponent(safeHours)}`
+      );
+      const rawItems = Array.isArray(payload)
+        ? payload
+        : Array.isArray(payload?.items)
+          ? payload.items
+          : Array.isArray(payload?.data)
+            ? payload.data
+            : Array.isArray(payload?.logs)
+              ? payload.logs
+              : [];
+
+      const cutoffMs = Date.now() - safeHours * 3600 * 1000;
+      const out = [];
+
+      for (const item of rawItems) {
+        if (!item || typeof item !== 'object') continue;
+        const statusCode = Number(
+          item.statusCode ?? item.status_code ?? item.status ?? item.resp_status ?? 0
+        ) || 0;
+        const errText = String(item.error || item.err || item.error_message || '').trim();
+        const isFailed = Boolean(item.failed || item.is_error || errText);
+        if (statusCode < 400 && !isFailed) continue;
+
+        const createdAtRaw =
+          item.createdAt || item.created_at || item.timestamp || item.time || item.ts || '';
+        const normalizedIso = normalizeTimestamp(createdAtRaw);
+        const tsMs = normalizedIso ? Date.parse(normalizedIso) : Date.now();
+        if (Number.isFinite(tsMs) && tsMs < cutoffMs) continue;
+        const createdAt =
+          Number.isFinite(tsMs) && tsMs > 0 ? new Date(tsMs).toISOString() : new Date().toISOString();
+
+        const host = String(item.host || item.domain || item.req_host || '').trim().toLowerCase();
+        const listener = String(item.listener || 'default').trim().toLowerCase();
+        const method = String(item.method || item.req_method || 'GET').trim().toUpperCase();
+        const reqPath = this._sanitizeAccessPath(item.path || item.uri || item.req_path || '/');
+        const clientIp = String(
+          item.clientIp || item.client_ip || item.remote_ip || item.remote_addr || item.ip || ''
+        ).trim();
+        const durationMs = Math.max(
+          0,
+          Number(item.durationMs ?? item.duration_ms ?? item.latency_ms ?? item.elapsed_ms ?? 0) || 0
+        );
+        const upstream = String(item.upstream || item.target || item.backend || '').trim();
+        const viaWaf = Boolean(item.viaWaf || item.via_waf);
+
+        const dedupeKey = String(
+          item.dedupeKey ||
+            item.id ||
+            `ol:${createdAt}:${host}:${method}:${reqPath.slice(0, 80)}:${statusCode}:${clientIp}`
+        ).slice(0, 220);
+
+        const statusLabel = statusCode > 0 ? `HTTP ${statusCode}` : 'ERROR';
+        out.push({
+          dedupeKey,
+          createdAt,
+          host,
+          listener,
+          method,
+          path: reqPath,
+          statusCode,
+          clientIp,
+          durationMs,
+          upstream,
+          viaWaf,
+          error: errText,
+          title:
+            String(item.title || '').trim() ||
+            `反代访问异常 ${statusLabel}${host ? ` · ${host}` : ''}`,
+          detail:
+            errText ||
+            `${method} ${host || 'unknown'}${reqPath} 返回 ${statusLabel} (${Math.round(durationMs)}ms)`,
+        });
+
+        if (out.length >= safeLimit) break;
+      }
+
+      return out;
+    } catch {
+      return [];
+    }
   }
 }

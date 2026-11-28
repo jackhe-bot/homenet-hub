@@ -1,16 +1,33 @@
 import { probeNodeTcp } from './adapters/vps-providers.mjs';
 
+const CERT_AUTO_RENEW_INTERVAL_MS = 6 * 3600 * 1000;
+const ANOMALY_INGEST_INTERVAL_MS = 5 * 60 * 1000;
+const ANOMALY_INGEST_THROTTLE_MS = 30 * 1000;
+
 export class HubScheduler {
-  constructor(config, db) {
+  constructor(config, db, deps = {}) {
     this.config = config;
     this.db = db;
+    this.openlucky = deps.openlucky || null;
+    this.waf = deps.waf || null;
+    this.pve = deps.pve || null;
     this._timers = [];
+    this._lastIngestAt = 0;
+    this._inflightIngest = null;
   }
 
   start() {
     if (!this.config.enableScheduler) return;
 
-    // 1. Every 60s: enforce subscription expiration, quota circuit break, monthly VPS traffic reset, session pruning
+    // Startup housekeeping: prune expired standard logs & initial anomaly ingest
+    try {
+      this.db.pruneExpiredLogs();
+    } catch {
+      // ignore startup prune error
+    }
+    this.ingestExternalAnomalies({ hours: 720 }).catch(() => {});
+
+    // 1. Every 60s: enforce subscription expiration, quota circuit break, monthly VPS traffic reset, session & log pruning
     const maintenanceTimer = setInterval(() => {
       try {
         this.runMaintenanceTick();
@@ -30,6 +47,22 @@ export class HubScheduler {
       probeTimer.unref();
       this._timers.push(probeTimer);
     }
+
+    // 3. Every 6h: SSL certificate auto-renew guard patrol (active only when certAutoRenewEnabled === true)
+    if (this.openlucky) {
+      const certRenewTimer = setInterval(() => {
+        this.runCertAutoRenewTick().catch(() => {});
+      }, CERT_AUTO_RENEW_INTERVAL_MS);
+      certRenewTimer.unref();
+      this._timers.push(certRenewTimer);
+    }
+
+    // 4. Every 5m: ingest WAF & OpenLucky external anomalies into security_events
+    const ingestTimer = setInterval(() => {
+      this.ingestExternalAnomalies({ hours: 24 }).catch(() => {});
+    }, ANOMALY_INGEST_INTERVAL_MS);
+    ingestTimer.unref();
+    this._timers.push(ingestTimer);
   }
 
   stop() {
@@ -39,8 +72,99 @@ export class HubScheduler {
     this._timers = [];
   }
 
+  async ingestExternalAnomalies({ hours = 24, force = false } = {}) {
+    const now = Date.now();
+    if (!force && this._lastIngestAt > 0 && now - this._lastIngestAt < ANOMALY_INGEST_THROTTLE_MS) {
+      return { ok: true, skipped: true, ingestedWaf: 0, ingestedOpenlucky: 0 };
+    }
+    if (this._inflightIngest) {
+      return this._inflightIngest;
+    }
+
+    const syncHours = Math.min(720, Math.max(1, Math.round(Number(hours) || 24)));
+
+    this._inflightIngest = (async () => {
+      let ingestedWaf = 0;
+      let ingestedOpenlucky = 0;
+
+      const [wafRes, olRes] = await Promise.allSettled([
+        this.waf && typeof this.waf.getRecentLogs === 'function'
+          ? this.waf.getRecentLogs(syncHours)
+          : Promise.resolve([]),
+        this.openlucky && typeof this.openlucky.getAccessLogs === 'function'
+          ? this.openlucky.getAccessLogs({ hours: syncHours, limit: 150 })
+          : Promise.resolve([]),
+      ]);
+
+      if (wafRes.status === 'fulfilled' && Array.isArray(wafRes.value)) {
+        for (const item of wafRes.value) {
+          const saved = this.db.recordSecurityEvent({
+            ...item,
+            category: 'attack',
+            source: 'waf',
+            severity: 'danger',
+            retentionTier: 'permanent',
+          });
+          if (saved.inserted) ingestedWaf += 1;
+        }
+      }
+
+      if (olRes.status === 'fulfilled' && Array.isArray(olRes.value)) {
+        for (const item of olRes.value) {
+          const statusCode = Number(item.statusCode || 0);
+          const upstreamTarget = item.upstream || item.target || '';
+          let viaWaf = Boolean(item.viaWaf);
+          if (!viaWaf && this.waf) {
+            if (upstreamTarget && this.waf.isWafUpstreamTarget(upstreamTarget)) {
+              viaWaf = true;
+            } else if (item.host) {
+              const resolved = this.waf.resolveRealUpstream(
+                item.listener || 'default',
+                item.host,
+                upstreamTarget
+              );
+              if (resolved.viaWaf) viaWaf = true;
+            }
+          }
+
+          const isWafAttack = statusCode === 403 && viaWaf;
+          const saved = this.db.recordSecurityEvent({
+            dedupeKey: item.dedupeKey,
+            createdAt: item.createdAt,
+            category: isWafAttack ? 'attack' : 'proxy_error',
+            source: isWafAttack ? 'waf' : 'openlucky',
+            severity: isWafAttack || statusCode >= 500 ? 'danger' : 'warn',
+            host: item.host || '',
+            listener: item.listener || 'default',
+            method: item.method || 'GET',
+            path: item.path || '/',
+            statusCode,
+            clientIp: item.clientIp || '',
+            durationMs: item.durationMs || 0,
+            title: isWafAttack
+              ? item.title || `WAF 拦截异常请求 (HTTP 403) · ${item.host || ''}`
+              : item.title || `反代请求异常 (HTTP ${statusCode || 'ERR'})`,
+            detail: item.detail || item.error || '',
+            retentionTier: isWafAttack ? 'permanent' : 'standard',
+          });
+          if (saved.inserted) ingestedOpenlucky += 1;
+        }
+      }
+
+      this._lastIngestAt = Date.now();
+      return { ok: true, skipped: false, ingestedWaf, ingestedOpenlucky };
+    })();
+
+    try {
+      return await this._inflightIngest;
+    } finally {
+      this._inflightIngest = null;
+    }
+  }
+
   runMaintenanceTick(now = new Date()) {
     this.db.pruneExpiredSessions();
+    this.db.pruneExpiredLogs(now.getTime());
     const settings = this.db.getSettings();
 
     // Subscription expiration & quota enforcement
@@ -114,7 +238,62 @@ export class HubScheduler {
           latencyMs: result.reachable ? result.latencyMs : 0,
           lastProbedAt: new Date().toISOString(),
         });
+        if (!result.reachable) {
+          this.db.recordSecurityEvent({
+            category: 'vps_offline',
+            source: 'vps',
+            severity: 'danger',
+            host: host || node.name,
+            listener: node.network || 'tcp',
+            method: 'PROBE',
+            path: `${node.protocol || 'tcp'}://${host}:${node.port}`,
+            statusCode: 0,
+            clientIp: node.publicIp || '',
+            durationMs: result.latencyMs || 0,
+            title: `定时探针检测到 VPS 节点离线: ${node.name}`,
+            detail: `后台巡检探测 ${host}:${node.port} 失败 (${result.error || 'timeout'})`,
+            retentionTier: 'standard',
+          });
+        }
       })
     );
+  }
+
+  async runCertAutoRenewTick() {
+    if (!this.openlucky) return null;
+    const settings = this.db.getSettings();
+    if (settings.certAutoRenewEnabled !== true) {
+      return { ok: true, skipped: true, reason: 'policy_disabled', renewed: [], failed: [] };
+    }
+
+    const beforeDays = Number(settings.certRenewBeforeDays ?? 15);
+    const result = await this.openlucky.runAutoRenewCheck({ beforeDays, force: false });
+    if (result.renewed.length > 0 || result.failed.length > 0) {
+      const renewedNames = result.renewed.map((c) => c.id).join(', ');
+      const failedNames = result.failed.map((c) => `${c.id}(${c.error})`).join(', ');
+      this.db.addAudit({
+        actor: 'scheduler',
+        module: 'openlucky',
+        action: 'cert_auto_renew',
+        target: renewedNames || failedNames || 'certificates',
+        detail: `Scheduled patrol (beforeDays=${result.beforeDays}): renewed=${result.renewed.length}${renewedNames ? ` [${renewedNames}]` : ''}, failed=${result.failed.length}${failedNames ? ` [${failedNames}]` : ''}`,
+        status: result.failed.length > 0 && result.renewed.length === 0 ? 'error' : 'ok',
+      });
+      for (const failItem of result.failed) {
+        this.db.recordSecurityEvent({
+          category: 'cert',
+          source: 'scheduler',
+          severity: 'danger',
+          host: failItem.name || failItem.id || 'certificate',
+          method: 'RENEW',
+          path: `/certificates/${failItem.id || ''}`,
+          statusCode: 0,
+          title: `SSL 证书自动续签失败: ${failItem.name || failItem.id}`,
+          detail: `剩余 ${failItem.daysLeft ?? '?'} 天，续签报错: ${failItem.error || 'unknown error'}`,
+          retentionTier: 'standard',
+        });
+      }
+    }
+    return result;
   }
 }

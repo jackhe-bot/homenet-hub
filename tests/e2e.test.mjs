@@ -9,7 +9,10 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { createApp } from '../server/index.mjs';
+import { sanitizeNextPath } from '../server/auth.mjs';
 import { createNodeAdapter } from '../server/adapters/vps-providers.mjs';
+import { isValidWafDomain, isValidUpstreamUrl } from '../server/adapters/waf.mjs';
+import { esc, safeUrl, safeHttpsDomainUrl } from '../public/js/components.js';
 
 const tests = [];
 function test(name, fn) {
@@ -198,6 +201,7 @@ test('Auth lifecycle: setupRequired -> 401 gate -> setup -> duplicate 403 -> pas
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
 
 // =============================================================================
 // 2. VPS Nodes, Secret Masking, Parse-Import, Real TCP Probe, Subscriptions & Webhook
@@ -504,6 +508,19 @@ test('Demo mode: Headscale whitelist & 6-platform commands, OpenLucky pre-write 
     for (const k of meshOv1.json.preAuthKeys) {
       assert.equal(k.key, undefined, 'preAuthKeys list must NEVER leak plaintext key');
     }
+    const usMeshNode = meshOv1.json.nodes.find((n) => n.id === '103');
+    assert.ok(usMeshNode, 'Demo node 103 should exist');
+    assert.ok(Array.isArray(usMeshNode.ipAddresses) && usMeshNode.ipAddresses.includes('100.64.0.10'));
+    assert.equal(usMeshNode.linkedVps?.id, 'node_us_demo');
+    assert.equal(usMeshNode.linkedVps?.publicIp, '198.51.100.10');
+    assert.equal(usMeshNode.linkedVps?.domain, 'us.example.com');
+    assert.equal(usMeshNode.linkedVps?.staticCredential, undefined, 'linkedVps must never expose VPS credentials');
+    assert.equal(usMeshNode.linkedVps?.adapterSecret, undefined, 'linkedVps must never expose VPS adapterSecret');
+    assert.ok(Array.isArray(usMeshNode.allIps));
+    assert.ok(usMeshNode.allIps.some((i) => i.type === 'tailscale_v4' && i.value === '100.64.0.10'));
+    assert.ok(usMeshNode.allIps.some((i) => i.type === 'tailscale_v6' && i.value.startsWith('fd7a:')));
+    assert.ok(usMeshNode.allIps.some((i) => i.type === 'public_ip' && i.value === '198.51.100.10' && i.meta === 'us.example.com'));
+    assert.ok(usMeshNode.allIps.some((i) => i.type === 'subnet' && i.value === '198.51.100.0/24' && i.approved === false));
 
     // Create PreAuthKey -> returns one-time key + 6 platform commands
     const createKey = await reqJson(baseUrl, '/api/mesh/preauthkeys', {
@@ -539,6 +556,7 @@ test('Demo mode: Headscale whitelist & 6-platform commands, OpenLucky pre-write 
     });
     assert.equal(renameRes.status, 200);
     assert.equal(renameRes.json.node.givenName, 'us-edge-renamed');
+    assert.equal(renameRes.json.node.name, 'debian-us-lax01', 'Renaming givenName must preserve original device hostname');
 
     // --- OpenLucky ---
     const backupDir = path.join(dataDir, 'backups', 'openlucky');
@@ -651,6 +669,7 @@ test('Demo mode: Headscale whitelist & 6-platform commands, OpenLucky pre-write 
   }
 });
 
+
 // =============================================================================
 // 4. OIDC PKCE (S256) End-to-End Flow with Local Mock OIDC Provider
 // =============================================================================
@@ -686,7 +705,14 @@ test('OIDC PKCE S256 login + callback + allowlist enforcement', async () => {
         return;
       }
       const idPayload = Buffer.from(
-        JSON.stringify({ sub: 'user-oidc-1', nonce: lastNonce, preferred_username: 'admin' })
+        JSON.stringify({
+          sub: 'user-oidc-1',
+          iss: oidcBaseUrl,
+          aud: 'homenet-test-client',
+          exp: Math.floor(Date.now() / 1000) + 300,
+          nonce: lastNonce,
+          preferred_username: 'admin',
+        })
       ).toString('base64url');
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
@@ -1115,6 +1141,1699 @@ test('Device limit & tracking: maxDevices enforcement, fallback notice, kick, cl
     mock3xui.close();
     await app.stop();
     fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+// =============================================================================
+// 6. WAF Integration (Demo + Dynamic Toggle + Injection/Loopback Guards) & SSL Auto-Renew
+// =============================================================================
+test('WAF & SSL Auto-Renew (Demo): waf status, cert autoRenew toggle, policy, auto-renew-check, dynamic toggle-waf on new rule & scheduler patrol', async () => {
+  const dataDir = makeTempDir();
+  const app = createApp({
+    skipDotEnv: true,
+    PORT: 0,
+    HOST: '127.0.0.1',
+    DATA_DIR: dataDir,
+    DEMO_MODE: 'true',
+    ADMIN_USERNAME: 'admin',
+    ADMIN_PASSWORD: 'WafCertPassword#123',
+    ENABLE_SCHEDULER: 'false',
+  });
+
+  const { port } = await app.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const backupDir = path.join(dataDir, 'backups', 'openlucky');
+
+  try {
+    // 6a. Input validation & anti-injection / anti-loopback unit assertions
+    assert.equal(isValidWafDomain('app.example.com'), true);
+    assert.equal(isValidWafDomain('sub-1.demo.example.com'), true);
+    assert.equal(isValidWafDomain('bad domain.example.com'), false);
+    assert.equal(isValidWafDomain('a.example.com;return 200;'), false);
+    assert.equal(isValidWafDomain('a.example.com\nproxy_pass http://10.0.0.1;'), false);
+    assert.equal(isValidWafDomain('localhost'), false);
+
+    assert.equal(isValidUpstreamUrl('http://10.0.0.50:8080', ['http://127.0.0.1:25810']), true);
+    assert.equal(isValidUpstreamUrl('https://10.0.0.50:8443', ['http://127.0.0.1:25810']), true);
+    assert.equal(isValidUpstreamUrl('ftp://10.0.0.50:21', ['http://127.0.0.1:25810']), false);
+    assert.equal(isValidUpstreamUrl('http://10.0.0.50:8080;evil', ['http://127.0.0.1:25810']), false);
+    assert.equal(isValidUpstreamUrl('http://10.0.0.50:8080\r\nX', ['http://127.0.0.1:25810']), false);
+    assert.equal(
+      isValidUpstreamUrl('http://127.0.0.1:25810', ['http://127.0.0.1:25810', 'http://127.0.0.1:25811']),
+      false,
+      'Must block WAF default upstream loopback'
+    );
+    assert.equal(
+      isValidUpstreamUrl('http://127.0.0.1:25811/path', ['http://127.0.0.1:25810', 'http://127.0.0.1:25811']),
+      false,
+      'Must block WAF home upstream loopback'
+    );
+
+    const login = await reqJson(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { username: 'admin', password: 'WafCertPassword#123' },
+    });
+    assert.equal(login.status, 200);
+    const cookie = `homenet_session=${login.cookies.homenet_session}`;
+
+    // 6b. GET /api/openlucky/waf
+    const wafRes = await reqJson(baseUrl, '/api/openlucky/waf', { cookie });
+    assert.equal(wafRes.status, 200);
+    assert.equal(wafRes.json.mode, 'demo');
+    assert.equal(wafRes.json.status, 'demo');
+    assert.equal(wafRes.json.engine, 'ModSecurity + OWASP CRS');
+    assert.equal(wafRes.json.wafMode, 'blocking');
+    assert.equal(wafRes.json.syncEnabled, true);
+    assert.equal(wafRes.json.protectedCount, 3);
+    assert.equal(wafRes.json.routes.length, 3);
+    for (const r of wafRes.json.routes) {
+      assert.ok(r.domain.endsWith('.example.com'));
+      assert.ok(r.realUpstream.startsWith('http://10.0.0.'));
+    }
+
+    // 6c. GET /api/openlucky/overview includes waf, certPolicy, viaWaf & wafRealUpstream
+    const ov1 = await reqJson(baseUrl, '/api/openlucky/overview', { cookie });
+    assert.equal(ov1.status, 200);
+    assert.equal(ov1.json.waf.status, 'demo');
+    assert.deepEqual(ov1.json.certPolicy, {
+      certAutoRenewEnabled: true,
+      certRenewBeforeDays: 15,
+    });
+    const aiExt = ov1.json.webRules.find((r) => r.id === 'web_ai_default');
+    assert.ok(aiExt);
+    assert.equal(aiExt.viaWaf, true);
+    assert.equal(aiExt.wafRealUpstream, 'http://10.0.0.31:3000');
+    const aiPair = ov1.json.pairedDomains.find((d) => d.domain === 'ai.example.com');
+    assert.equal(aiPair.defaultRule.viaWaf, true);
+    assert.equal(aiPair.defaultRule.wafRealUpstream, 'http://10.0.0.31:3000');
+
+    // 6d. PUT /api/openlucky/certificates/:id (toggle autoRenew with pre-write backup)
+    const backupsBeforeCert = fs.readdirSync(backupDir).length;
+    const certOff = await reqJson(baseUrl, '/api/openlucky/certificates/cert_edge', {
+      method: 'PUT',
+      cookie,
+      body: { autoRenew: false },
+    });
+    assert.equal(certOff.status, 200);
+    assert.equal(certOff.json.certificate.autoRenew, false);
+    assert.ok(certOff.json.backupFile && certOff.json.backupFile.includes('update-cert-cert_edge'));
+    assert.equal(fs.readdirSync(backupDir).length, backupsBeforeCert + 1);
+
+    // Non-force auto-renew-check skips cert_edge while autoRenew is false
+    const skipCheck = await reqJson(baseUrl, '/api/openlucky/certificates/auto-renew-check', {
+      method: 'POST',
+      cookie,
+      body: { force: false },
+    });
+    assert.equal(skipCheck.status, 200);
+    assert.equal(skipCheck.json.checked, 3);
+    assert.equal(skipCheck.json.renewed.length, 0);
+    assert.ok(
+      skipCheck.json.skipped.some((s) => s.id === 'cert_edge' && s.reason === 'auto_renew_disabled')
+    );
+
+    // Re-enable autoRenew on cert_edge
+    const certOn = await reqJson(baseUrl, '/api/openlucky/certificates/cert_edge', {
+      method: 'PUT',
+      cookie,
+      body: { autoRenew: true },
+    });
+    assert.equal(certOn.status, 200);
+    assert.equal(certOn.json.certificate.autoRenew, true);
+
+    // 6e. PATCH /api/openlucky/certificates/policy (validation + valid update)
+    const badPolicyLow = await reqJson(baseUrl, '/api/openlucky/certificates/policy', {
+      method: 'PATCH',
+      cookie,
+      body: { certRenewBeforeDays: 2 },
+    });
+    assert.equal(badPolicyLow.status, 400);
+
+    const badPolicyHigh = await reqJson(baseUrl, '/api/openlucky/certificates/policy', {
+      method: 'PATCH',
+      cookie,
+      body: { certRenewBeforeDays: 61 },
+    });
+    assert.equal(badPolicyHigh.status, 400);
+
+    const badPolicyBool = await reqJson(baseUrl, '/api/openlucky/certificates/policy', {
+      method: 'PATCH',
+      cookie,
+      body: { certAutoRenewEnabled: 'yes' },
+    });
+    assert.equal(badPolicyBool.status, 400);
+
+    const okPolicy = await reqJson(baseUrl, '/api/openlucky/certificates/policy', {
+      method: 'PATCH',
+      cookie,
+      body: { certAutoRenewEnabled: false, certRenewBeforeDays: 15 },
+    });
+    assert.equal(okPolicy.status, 200);
+    assert.deepEqual(okPolicy.json.certPolicy, {
+      certAutoRenewEnabled: false,
+      certRenewBeforeDays: 15,
+    });
+
+    // Scheduler patrol must skip when certAutoRenewEnabled === false
+    const patrolDisabled = await app.scheduler.runCertAutoRenewTick();
+    assert.equal(patrolDisabled.skipped, true);
+    assert.equal(patrolDisabled.reason, 'policy_disabled');
+
+    // Re-enable policy
+    const reEnablePolicy = await reqJson(baseUrl, '/api/openlucky/certificates/policy', {
+      method: 'PATCH',
+      cookie,
+      body: { certAutoRenewEnabled: true, certRenewBeforeDays: 15 },
+    });
+    assert.equal(reEnablePolicy.status, 200);
+
+    // 6f. POST /api/openlucky/certificates/auto-renew-check renews cert_edge (daysLeft <= 15)
+    const autoRenewRes = await reqJson(baseUrl, '/api/openlucky/certificates/auto-renew-check', {
+      method: 'POST',
+      cookie,
+      body: {},
+    });
+    assert.equal(autoRenewRes.status, 200);
+    assert.equal(autoRenewRes.json.checked, 3);
+    assert.equal(autoRenewRes.json.renewed.length, 1);
+    assert.equal(autoRenewRes.json.renewed[0].id, 'cert_edge');
+    assert.ok(autoRenewRes.json.renewed[0].daysLeft >= 89);
+    assert.ok(fs.existsSync(path.join(backupDir, autoRenewRes.json.renewed[0].backupFile)));
+
+    // Simulate cert_edge expiring soon again to verify 12h cooldown prevents ACME storm
+    app.openlucky._demoCertificates.find((c) => c.id === 'cert_edge').expiresAt = new Date(
+      Date.now() + 5 * 86400 * 1000
+    ).toISOString();
+    const cooldownRes = await reqJson(baseUrl, '/api/openlucky/certificates/auto-renew-check', {
+      method: 'POST',
+      cookie,
+      body: { force: false },
+    });
+    assert.equal(cooldownRes.status, 200);
+    assert.equal(cooldownRes.json.renewed.length, 0);
+    assert.ok(
+      cooldownRes.json.skipped.some((s) => s.id === 'cert_edge' && s.reason === 'cooldown_12h')
+    );
+
+    // Force bypasses cooldown
+    const forceRes = await reqJson(baseUrl, '/api/openlucky/certificates/auto-renew-check', {
+      method: 'POST',
+      cookie,
+      body: { force: true },
+    });
+    assert.equal(forceRes.status, 200);
+    assert.equal(forceRes.json.renewed.length, 1);
+    assert.equal(forceRes.json.renewed[0].id, 'cert_edge');
+
+    // Scheduler patrol renews cert_ops when certRenewBeforeDays is expanded to 30 & writes audit log
+    await reqJson(baseUrl, '/api/openlucky/certificates/policy', {
+      method: 'PATCH',
+      cookie,
+      body: { certAutoRenewEnabled: true, certRenewBeforeDays: 30 },
+    });
+    const patrolHit = await app.scheduler.runCertAutoRenewTick();
+    assert.equal(patrolHit.renewed.length, 1);
+    assert.equal(patrolHit.renewed[0].id, 'cert_ops');
+    const patrolAudits = await reqJson(baseUrl, '/api/audit-logs?limit=20&module=openlucky', { cookie });
+    assert.ok(
+      patrolAudits.json.logs.some((l) => l.actor === 'scheduler' && l.action === 'cert_auto_renew')
+    );
+
+    // 6g. Dynamic toggle-waf on a BRAND NEW rule not previously registered in WAF
+    const createFresh = await reqJson(baseUrl, '/api/openlucky/web', {
+      method: 'POST',
+      cookie,
+      body: {
+        name: 'Fresh Service',
+        domain: 'fresh.example.com',
+        listener: 'default',
+        target: 'http://10.0.0.88:9090',
+        certificateId: 'cert_wildcard',
+        groupId: 'grp_other',
+      },
+    });
+    assert.equal(createFresh.status, 201);
+    const freshRule = createFresh.json.created[0];
+    assert.equal(freshRule.target, 'http://10.0.0.88:9090');
+
+    // Enable WAF on fresh.example.com -> target becomes WAF upstream, wafRealUpstream restores real backend
+    const enableFreshWaf = await reqJson(baseUrl, `/api/openlucky/web/${freshRule.id}/toggle-waf`, {
+      method: 'POST',
+      cookie,
+      body: { enableWaf: true },
+    });
+    assert.equal(enableFreshWaf.status, 200);
+    assert.equal(enableFreshWaf.json.ok, true);
+    assert.equal(enableFreshWaf.json.viaWaf, true);
+    assert.equal(enableFreshWaf.json.rule.target, 'http://127.0.0.1:25810');
+    assert.equal(enableFreshWaf.json.wafRealUpstream, 'http://10.0.0.88:9090');
+    assert.equal(enableFreshWaf.json.protectedCount, 4);
+    assert.ok(fs.existsSync(path.join(backupDir, enableFreshWaf.json.backupFile)));
+
+    const wafAfterEnable = await reqJson(baseUrl, '/api/openlucky/waf', { cookie });
+    assert.equal(wafAfterEnable.json.protectedCount, 4);
+    assert.ok(
+      wafAfterEnable.json.routes.some(
+        (r) =>
+          r.listener === 'default' &&
+          r.domain === 'fresh.example.com' &&
+          r.realUpstream === 'http://10.0.0.88:9090'
+      )
+    );
+
+    // Disable WAF on fresh.example.com -> target restored to real backend & removed from WAF
+    const disableFreshWaf = await reqJson(baseUrl, `/api/openlucky/web/${freshRule.id}/toggle-waf`, {
+      method: 'POST',
+      cookie,
+      body: { enableWaf: false },
+    });
+    assert.equal(disableFreshWaf.status, 200);
+    assert.equal(disableFreshWaf.json.ok, true);
+    assert.equal(disableFreshWaf.json.viaWaf, false);
+    assert.equal(disableFreshWaf.json.rule.target, 'http://10.0.0.88:9090');
+    assert.equal(disableFreshWaf.json.protectedCount, 3);
+    assert.ok(fs.existsSync(path.join(backupDir, disableFreshWaf.json.backupFile)));
+
+    const wafAfterDisable = await reqJson(baseUrl, '/api/openlucky/waf', { cookie });
+    assert.equal(wafAfterDisable.json.protectedCount, 3);
+    assert.ok(!wafAfterDisable.json.routes.some((r) => r.domain === 'fresh.example.com'));
+  } finally {
+    await app.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+
+// =============================================================================
+// 7. Live WAF Sync Order (Zero-Downtime) + Read-Only Unregistered 400 Guard
+// =============================================================================
+test('WAF Live mode: healthz + routesFile + zero-downtime WAF_SYNC_URL order + readonly unregistered 400 block', async () => {
+  const dataDir = makeTempDir();
+  const routesFilePath = path.join(dataDir, 'waf-routes.json');
+  const routeState = {
+    cn: { 'portal.example.com': 'http://10.0.0.60:8080' },
+    home: { 'lan.example.com': 'http://10.0.0.61:8081' },
+  };
+  fs.writeFileSync(routesFilePath, JSON.stringify(routeState, null, 2), 'utf8');
+
+  const eventOrder = [];
+  const syncAuthHeaders = [];
+  let mockWebRules = [
+    {
+      id: 'live_portal_default',
+      name: 'Portal External',
+      domain: 'portal.example.com',
+      listener: 'default',
+      target: 'http://10.0.0.60:8080',
+      enabled: true,
+    },
+    {
+      id: 'live_new_default',
+      name: 'Unregistered Service',
+      domain: 'unreg.example.com',
+      listener: 'default',
+      target: 'http://10.0.0.70:7070',
+      enabled: true,
+    },
+  ];
+
+  // Mock OpenLucky Live server
+  const mockLucky = http.createServer(async (req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'POST' && u.pathname === '/api/v1/auth/login') {
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Set-Cookie': 'openlucky_session=mock-ol-sess; Path=/',
+      });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === 'POST' && u.pathname === '/api/v1/backup/export') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ web: mockWebRules }));
+      return;
+    }
+    if (req.method === 'GET' && u.pathname === '/api/v1/resources/web') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ items: mockWebRules }));
+      return;
+    }
+    if (req.method === 'GET' && u.pathname === '/api/v1/resources/certificates') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ items: [] }));
+      return;
+    }
+    if (req.method === 'GET' && (u.pathname === '/api/v1/resources/ddns' || u.pathname === '/api/v1/groups')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ items: [] }));
+      return;
+    }
+    const putWebMatch = u.pathname.match(/^\/api\/v1\/resources\/web\/([^/]+)$/);
+    if (req.method === 'PUT' && putWebMatch) {
+      const id = decodeURIComponent(putWebMatch[1]);
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const rule = mockWebRules.find((r) => r.id === id);
+      if (!rule) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      if (body.target !== undefined) rule.target = body.target;
+      eventOrder.push(`openlucky:put:${id}:${rule.target}`);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ item: rule }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  // Mock WAF health + sync server
+  const mockWaf = http.createServer(async (req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'GET' && u.pathname === '/healthz') {
+      const count = Object.keys(routeState.cn).length + Object.keys(routeState.home).length;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'ok', protected_routes: count, mode: 'blocking' }));
+      return;
+    }
+    if (req.method === 'POST' && u.pathname === '/sync') {
+      syncAuthHeaders.push(req.headers.authorization || '');
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      eventOrder.push(`waf:sync:${body.action}:${body.listener}:${body.domain}`);
+      const bucket = body.listener === 'home' ? routeState.home : routeState.cn;
+      if (body.action === 'upsert') {
+        bucket[body.domain] = body.upstream;
+      } else if (body.action === 'remove') {
+        delete bucket[body.domain];
+      }
+      fs.writeFileSync(routesFilePath, JSON.stringify(routeState, null, 2), 'utf8');
+      const count = Object.keys(routeState.cn).length + Object.keys(routeState.home).length;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, protected_routes: count }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => mockLucky.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve) => mockWaf.listen(0, '127.0.0.1', resolve));
+  const luckyUrl = `http://127.0.0.1:${mockLucky.address().port}`;
+  const wafBaseUrl = `http://127.0.0.1:${mockWaf.address().port}`;
+
+  // 7a. Live mode WITH WAF_SYNC_URL: verifies zero-downtime call order + Bearer auth
+  const appWithSync = createApp({
+    skipDotEnv: true,
+    PORT: 0,
+    HOST: '127.0.0.1',
+    DATA_DIR: path.join(dataDir, 'with-sync'),
+    DEMO_MODE: 'false',
+    ADMIN_TOKEN: 'live-waf-token-1',
+    OPENLUCKY_URL: luckyUrl,
+    OPENLUCKY_USERNAME: 'admin',
+    OPENLUCKY_PASSWORD: 'mock-password',
+    WAF_HEALTH_URL: `${wafBaseUrl}/healthz`,
+    WAF_PUBLIC_URL: `${wafBaseUrl}/`,
+    WAF_ROUTES_FILE: routesFilePath,
+    WAF_DEFAULT_UPSTREAM: 'http://127.0.0.1:25810',
+    WAF_HOME_UPSTREAM: 'http://127.0.0.1:25811',
+    WAF_SYNC_URL: `${wafBaseUrl}/sync`,
+    WAF_SYNC_TOKEN: 'sync-secret-999',
+    ENABLE_SCHEDULER: 'false',
+  });
+
+  const { port: syncPort } = await appWithSync.start();
+  const syncApiBase = `http://127.0.0.1:${syncPort}`;
+
+  // 7b. Live mode WITHOUT WAF_SYNC_URL: unregistered domain must be blocked with 400
+  const appReadOnly = createApp({
+    skipDotEnv: true,
+    PORT: 0,
+    HOST: '127.0.0.1',
+    DATA_DIR: path.join(dataDir, 'readonly'),
+    DEMO_MODE: 'false',
+    ADMIN_TOKEN: 'live-waf-token-2',
+    OPENLUCKY_URL: luckyUrl,
+    OPENLUCKY_USERNAME: 'admin',
+    OPENLUCKY_PASSWORD: 'mock-password',
+    WAF_HEALTH_URL: `${wafBaseUrl}/healthz`,
+    WAF_ROUTES_FILE: routesFilePath,
+    WAF_DEFAULT_UPSTREAM: 'http://127.0.0.1:25810',
+    WAF_HOME_UPSTREAM: 'http://127.0.0.1:25811',
+    ENABLE_SCHEDULER: 'false',
+  });
+
+  const { port: roPort } = await appReadOnly.start();
+  const roApiBase = `http://127.0.0.1:${roPort}`;
+
+  try {
+    // Check live WAF health + routesFile parsing
+    const liveWaf = await reqJson(syncApiBase, '/api/openlucky/waf', {
+      headers: { 'X-Admin-Token': 'live-waf-token-1' },
+    });
+    assert.equal(liveWaf.status, 200);
+    assert.equal(liveWaf.json.mode, 'live');
+    assert.equal(liveWaf.json.status, 'connected');
+    assert.equal(liveWaf.json.wafMode, 'blocking');
+    assert.equal(liveWaf.json.protectedCount, 2);
+    assert.equal(liveWaf.json.syncEnabled, true);
+
+    // Read-only instance MUST reject unregistered domain with 400 and NOT touch OpenLucky
+    const roBlocked = await reqJson(roApiBase, '/api/openlucky/web/live_new_default/toggle-waf', {
+      method: 'POST',
+      headers: { 'X-Admin-Token': 'live-waf-token-2' },
+      body: { enableWaf: true },
+    });
+    assert.equal(roBlocked.status, 400);
+    assert.equal(eventOrder.length, 0, 'Unregistered readonly toggle must not touch OpenLucky');
+
+    // Sync-enabled instance enables WAF on unregistered live_new_default:
+    // Order MUST be: waf:sync:upsert FIRST -> openlucky:put SECOND
+    const enableRes = await reqJson(syncApiBase, '/api/openlucky/web/live_new_default/toggle-waf', {
+      method: 'POST',
+      headers: { 'X-Admin-Token': 'live-waf-token-1' },
+      body: { enableWaf: true },
+    });
+    assert.equal(enableRes.status, 200);
+    assert.equal(enableRes.json.syncMode, 'live-sync');
+    assert.equal(enableRes.json.viaWaf, true);
+    assert.equal(enableRes.json.wafRealUpstream, 'http://10.0.0.70:7070');
+    assert.equal(enableRes.json.rule.target, 'http://127.0.0.1:25810');
+    assert.deepEqual(eventOrder.slice(0, 2), [
+      'waf:sync:upsert:cn:unreg.example.com',
+      'openlucky:put:live_new_default:http://127.0.0.1:25810',
+    ]);
+    assert.equal(syncAuthHeaders[0], 'Bearer sync-secret-999');
+
+    // Disable WAF on live_new_default:
+    // Order MUST be: openlucky:put (restore direct) FIRST -> waf:sync:remove SECOND
+    const disableRes = await reqJson(syncApiBase, '/api/openlucky/web/live_new_default/toggle-waf', {
+      method: 'POST',
+      headers: { 'X-Admin-Token': 'live-waf-token-1' },
+      body: { enableWaf: false },
+    });
+    assert.equal(disableRes.status, 200);
+    assert.equal(disableRes.json.viaWaf, false);
+    assert.equal(disableRes.json.rule.target, 'http://10.0.0.70:7070');
+    assert.deepEqual(eventOrder.slice(2, 4), [
+      'openlucky:put:live_new_default:http://10.0.0.70:7070',
+      'waf:sync:remove:cn:unreg.example.com',
+    ]);
+    assert.equal(syncAuthHeaders[1], 'Bearer sync-secret-999');
+  } finally {
+    await appWithSync.stop();
+    await appReadOnly.stop();
+    mockLucky.close();
+    mockWaf.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+// =============================================================================
+// 8. Unified Security & Anomaly Logs Center, 7-Day Rolling vs Permanent Attack Retention
+// =============================================================================
+test('Security & Anomaly Logs: tiered 7-day rolling prune preserves permanent attacks & pinned logs, unified API, pin toggle, settings & overview hit counts', async () => {
+  const dataDir = makeTempDir();
+  const app = createApp({
+    skipDotEnv: true,
+    PORT: 0,
+    HOST: '127.0.0.1',
+    DATA_DIR: dataDir,
+    DEMO_MODE: 'false',
+    ADMIN_USERNAME: 'admin',
+    ADMIN_PASSWORD: 'LogsCenterPassword#123',
+    ENABLE_SCHEDULER: 'false',
+  });
+
+  const { port } = await app.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const login = await reqJson(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { username: 'admin', password: 'LogsCenterPassword#123' },
+    });
+    assert.equal(login.status, 200);
+    const cookie = `homenet_session=${login.cookies.homenet_session}`;
+
+    const now = Date.now();
+    const tenDaysAgo = new Date(now - 10 * 86400 * 1000).toISOString();
+    const twoHoursAgo = new Date(now - 2 * 3600 * 1000).toISOString();
+    const oneHourAgo = new Date(now - 1 * 3600 * 1000).toISOString();
+
+    // Seed 4 controlled test events:
+    // 1) 10-day-old standard (unpinned) -> MUST be deleted by prune
+    const oldStd = app.db.recordSecurityEvent({
+      id: 'evt_test_old_std',
+      dedupeKey: 'test:old:std',
+      createdAt: tenDaysAgo,
+      category: 'proxy_error',
+      source: 'openlucky',
+      severity: 'warn',
+      host: 'stale.example.com',
+      method: 'GET',
+      path: '/old-502',
+      statusCode: 502,
+      clientIp: '198.51.100.11',
+      durationMs: 45,
+      title: '10天前普通反代 502 错误',
+      detail: 'Should be pruned after 7 days',
+      retentionTier: 'standard',
+      pinned: false,
+    });
+    assert.equal(oldStd.retentionTier, 'standard');
+
+    // 2) 10-day-old attack (permanent iron rule even if standard requested!) -> MUST be kept forever
+    const oldAttack = app.db.recordSecurityEvent({
+      id: 'evt_test_old_attack',
+      dedupeKey: 'test:old:attack',
+      createdAt: tenDaysAgo,
+      category: 'attack',
+      source: 'waf',
+      severity: 'danger',
+      host: 'ai.example.com',
+      method: 'GET',
+      path: '/?q=union+select',
+      statusCode: 403,
+      clientIp: '203.0.113.88',
+      durationMs: 3.1,
+      title: '10天前 WAF SQLi 攻击拦截',
+      detail: 'Attack event MUST be retained permanently',
+      retentionTier: 'standard', // intentionally pass standard to verify iron rule overrides to permanent!
+      pinned: false,
+    });
+    assert.equal(oldAttack.retentionTier, 'permanent', 'Attack events must always be forced to permanent');
+
+    // 3) 10-day-old standard with pinned=1 -> MUST be kept forever
+    const oldPinned = app.db.recordSecurityEvent({
+      id: 'evt_test_old_pinned',
+      dedupeKey: 'test:old:pinned',
+      createdAt: tenDaysAgo,
+      category: 'vps_offline',
+      source: 'vps',
+      severity: 'danger',
+      host: 'jp.example.com',
+      method: 'PROBE',
+      path: 'tcp://jp.example.com:443',
+      statusCode: 0,
+      clientIp: '192.0.2.10',
+      durationMs: 3500,
+      title: '10天前标星节点掉线事件',
+      detail: 'Pinned standard event MUST survive prune',
+      retentionTier: 'standard',
+      pinned: true,
+    });
+    assert.equal(oldPinned.retentionTier, 'standard');
+    assert.equal(oldPinned.pinned, true);
+
+    // 4) 2-hour-old standard (unpinned) -> within 7d window -> MUST be kept
+    const recentStd = app.db.recordSecurityEvent({
+      id: 'evt_test_recent_std',
+      dedupeKey: 'test:recent:std',
+      createdAt: twoHoursAgo,
+      category: 'proxy_error',
+      source: 'openlucky',
+      severity: 'danger',
+      host: 'ai.example.com',
+      method: 'POST',
+      path: '/api/v1/chat',
+      statusCode: 504,
+      clientIp: '198.51.100.22',
+      durationMs: 60000,
+      title: '近期反代 504 超时',
+      detail: 'Recent standard event within 7d',
+      retentionTier: 'standard',
+      pinned: false,
+    });
+    assert.equal(recentStd.retentionTier, 'standard');
+
+    // 5) 1-hour-old attack (within 24h) -> verify overview 24h attackHits24h
+    const recentAttack = app.db.recordSecurityEvent({
+      id: 'evt_test_recent_attack',
+      dedupeKey: 'test:recent:attack',
+      createdAt: oneHourAgo,
+      category: 'attack',
+      source: 'waf',
+      severity: 'danger',
+      host: 'ai.example.com',
+      method: 'GET',
+      path: '/.env',
+      statusCode: 403,
+      clientIp: '203.0.113.99',
+      durationMs: 2.0,
+      title: '近期 WAF 探测拦截',
+      detail: 'Recent WAF probe',
+    });
+    assert.equal(recentAttack.retentionTier, 'permanent');
+
+    // Insert an expired 10-day-old audit row to verify audit pruning too
+    app.db.db
+      .prepare(
+        'INSERT INTO audit_logs (created_at, actor, module, action, target, detail, status) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(tenDaysAgo, 'system', 'system', 'old_audit', 'test', 'expired audit entry', 'ok');
+
+    // Trigger POST /api/logs/prune
+    const pruneRes = await reqJson(baseUrl, '/api/logs/prune', {
+      method: 'POST',
+      cookie,
+      body: {},
+    });
+    assert.equal(pruneRes.status, 200);
+    assert.equal(pruneRes.json.ok, true);
+    assert.equal(pruneRes.json.retentionDays, 7);
+    assert.equal(pruneRes.json.prunedEvents, 1, 'Only the 10-day-old unpinned standard event should be pruned');
+    assert.ok(pruneRes.json.prunedAudits >= 1, 'Expired audit log should be pruned');
+    assert.equal(pruneRes.json.permanentKept, 3, '2 permanent attacks + 1 pinned event must remain');
+
+    // Verify GET /api/logs/unified?hours=0 (all time) reflects exact surviving set
+    const unifiedAll = await reqJson(baseUrl, '/api/logs/unified?hours=0&includeAudits=1', { cookie });
+    assert.equal(unifiedAll.status, 200);
+    const ids = unifiedAll.json.items.map((e) => e.id);
+    assert.ok(!ids.includes('evt_test_old_std'), '10-day-old unpinned standard event must be deleted');
+    assert.ok(ids.includes('evt_test_old_attack'), '10-day-old permanent attack must survive');
+    assert.ok(ids.includes('evt_test_old_pinned'), '10-day-old pinned standard event must survive');
+    assert.ok(ids.includes('evt_test_recent_std'), 'Recent standard event must survive');
+    assert.ok(ids.includes('evt_test_recent_attack'), 'Recent attack event must survive');
+
+    assert.equal(unifiedAll.json.retentionDays, 7);
+    assert.equal(unifiedAll.json.summary.total, 4);
+    assert.equal(unifiedAll.json.summary.attackCount, 2);
+    assert.equal(unifiedAll.json.summary.proxyErrorCount, 1);
+    assert.equal(unifiedAll.json.summary.infraLimitCount, 1);
+    assert.equal(unifiedAll.json.summary.permanentCount, 3);
+    assert.equal(unifiedAll.json.summary.topHosts[0].host, 'ai.example.com');
+    assert.equal(unifiedAll.json.summary.topHosts[0].count, 3);
+    assert.ok(unifiedAll.json.summary.statusCodes.some((s) => s.statusCode === 403 && s.count === 2));
+    assert.ok(unifiedAll.json.summary.statusCodes.some((s) => s.statusCode === 504 && s.count === 1));
+    assert.ok(Array.isArray(unifiedAll.json.audits) && unifiedAll.json.audits.length >= 1);
+
+    // Toggle pin on recent standard event via POST /api/logs/:id/pin
+    const pinOn = await reqJson(baseUrl, '/api/logs/evt_test_recent_std/pin', {
+      method: 'POST',
+      cookie,
+      body: { pinned: true },
+    });
+    assert.equal(pinOn.status, 200);
+    assert.equal(pinOn.json.ok, true);
+    assert.equal(pinOn.json.event.pinned, true);
+
+    const unifiedPermOnly = await reqJson(baseUrl, '/api/logs/unified?hours=0&retention=permanent', { cookie });
+    assert.equal(unifiedPermOnly.status, 200);
+    assert.equal(unifiedPermOnly.json.summary.permanentCount, 4);
+    assert.equal(unifiedPermOnly.json.items.length, 4);
+
+    const pinOff = await reqJson(baseUrl, '/api/logs/evt_test_recent_std/pin', {
+      method: 'POST',
+      cookie,
+      body: { pinned: false },
+    });
+    assert.equal(pinOff.status, 200);
+    assert.equal(pinOff.json.event.pinned, false);
+
+    // Verify GET /api/overview exposes 24h hit counters for sidebar badge & tip
+    const ov = await reqJson(baseUrl, '/api/overview', { cookie });
+    assert.equal(ov.status, 200);
+    assert.equal(ov.json.summary.anomalyHits24h, 2);
+    assert.equal(ov.json.summary.attackHits24h, 1);
+    assert.equal(ov.json.summary.proxyErrors24h, 1);
+    assert.equal(ov.json.summary.infraAuthErrors24h, 0);
+    assert.equal(ov.json.summary.permanentAttackTotal, 2);
+
+    // Verify PATCH /api/settings validates logRetentionDays (1~30)
+    const badRet0 = await reqJson(baseUrl, '/api/settings', {
+      method: 'PATCH',
+      cookie,
+      body: { logRetentionDays: 0 },
+    });
+    assert.equal(badRet0.status, 400);
+
+    const badRet31 = await reqJson(baseUrl, '/api/settings', {
+      method: 'PATCH',
+      cookie,
+      body: { logRetentionDays: 31 },
+    });
+    assert.equal(badRet31.status, 400);
+
+    const okRet = await reqJson(baseUrl, '/api/settings', {
+      method: 'PATCH',
+      cookie,
+      body: { logRetentionDays: 14 },
+    });
+    assert.equal(okRet.status, 200);
+    assert.equal(okRet.json.settings.logRetentionDays, 14);
+
+    // Verify live login failure (401 -> auth_fail/standard) & rate limit (429 -> attack/permanent) instrumentation
+    for (let i = 0; i < 10; i++) {
+      const badLogin = await reqJson(baseUrl, '/api/auth/login', {
+        method: 'POST',
+        body: { username: 'admin', password: 'wrong-secret-password-never-log' },
+      });
+      assert.equal(badLogin.status, 401);
+    }
+    const rateLimited = await reqJson(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { username: 'admin', password: 'wrong-secret-password-never-log' },
+    });
+    assert.equal(rateLimited.status, 429);
+
+    const afterAuthLogs = await reqJson(baseUrl, '/api/logs/unified?hours=24', { cookie });
+    assert.equal(afterAuthLogs.status, 200);
+    assert.ok(!afterAuthLogs.text.includes('wrong-secret-password-never-log'), 'Passwords must never be logged');
+    assert.ok(
+      afterAuthLogs.json.items.some((e) => e.category === 'auth_fail' && e.statusCode === 401 && e.retentionTier === 'standard'),
+      '401 auth failure should be recorded as standard auth_fail'
+    );
+    assert.ok(
+      afterAuthLogs.json.items.some((e) => e.category === 'attack' && e.statusCode === 429 && e.retentionTier === 'permanent'),
+      '429 login brute-force must be recorded as permanent attack'
+    );
+  } finally {
+    await app.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+// =============================================================================
+// 9. Red-Team Security Regression Suite
+// =============================================================================
+test('测试 9：红队安全回归测试（CSRF / 路径穿越 / 认证绕过 / Open Redirect / OIDC Claims / 限速防伪造 / 原型链污染 / XSS / 安全响应头 / 零凭据泄露）', async () => {
+  const dataDir = makeTempDir('homenet-redteam-');
+  let mockIdTokenMode = 'valid';
+  let lastOidcNonce = '';
+  let lastOidcChallenge = '';
+  let oidcBaseUrl = '';
+
+  const mockOidc = http.createServer(async (req, res) => {
+    const u = new URL(req.url, oidcBaseUrl);
+    if (u.pathname === '/.well-known/openid-configuration') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          issuer: oidcBaseUrl,
+          authorization_endpoint: `${oidcBaseUrl}/authorize`,
+          token_endpoint: `${oidcBaseUrl}/token`,
+          userinfo_endpoint: `${oidcBaseUrl}/userinfo`,
+        })
+      );
+      return;
+    }
+    if (u.pathname === '/token' && req.method === 'POST') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+      const verifier = form.get('code_verifier') || '';
+      const computed = crypto.createHash('sha256').update(verifier).digest('base64url');
+      if (computed !== lastOidcChallenge) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'invalid_grant' }));
+        return;
+      }
+      const nowSec = Math.floor(Date.now() / 1000);
+      const claimPresets = {
+        valid: { sub: 'rt-1', iss: oidcBaseUrl, aud: 'rt-client', exp: nowSec + 300, nonce: lastOidcNonce, preferred_username: 'admin' },
+        bad_iss: { sub: 'rt-1', iss: 'https://evil-idp.example', aud: 'rt-client', exp: nowSec + 300, nonce: lastOidcNonce, preferred_username: 'admin' },
+        bad_aud: { sub: 'rt-1', iss: oidcBaseUrl, aud: 'wrong-client', exp: nowSec + 300, nonce: lastOidcNonce, preferred_username: 'admin' },
+        expired: { sub: 'rt-1', iss: oidcBaseUrl, aud: 'rt-client', exp: nowSec - 600, nonce: lastOidcNonce, preferred_username: 'admin' },
+        missing_nonce: { sub: 'rt-1', iss: oidcBaseUrl, aud: 'rt-client', exp: nowSec + 300, preferred_username: 'admin' },
+      };
+      const payload = Buffer.from(JSON.stringify(claimPresets[mockIdTokenMode] || claimPresets.valid)).toString('base64url');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ access_token: 'rt-access', id_token: `eyJhbGciOiJub25lIn0.${payload}.sig` }));
+      return;
+    }
+    if (u.pathname === '/userinfo') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ sub: 'rt-1', preferred_username: 'admin', email: 'admin@example.com' }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => mockOidc.listen(0, '127.0.0.1', resolve));
+  oidcBaseUrl = `http://127.0.0.1:${mockOidc.address().port}`;
+
+  const app = createApp({
+    skipDotEnv: true,
+    PORT: 0,
+    HOST: '127.0.0.1',
+    DATA_DIR: dataDir,
+    DEMO_MODE: 'true',
+    ADMIN_USERNAME: 'admin',
+    ADMIN_PASSWORD: 'RedTeamPassword!2026',
+    ADMIN_TOKEN: 'rt-static-admin-token-999',
+    WEBHOOK_SECRET: 'rt-webhook-secret-999',
+    BASE_URL: 'https://hub.example.com',
+    OPENLUCKY_PUBLIC_URL: 'https://lucky.example.com',
+    HEADPLANE_PUBLIC_URL: 'https://headplane.example.com',
+    OIDC_ISSUER: oidcBaseUrl,
+    OIDC_CLIENT_ID: 'rt-client',
+    OIDC_CLIENT_SECRET: 'rt-secret',
+    OIDC_ALLOWED_USERS: 'admin@example.com',
+    ENABLE_SCHEDULER: 'false',
+  });
+
+  const { port } = await app.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 9.1 Unauthenticated management endpoints + path normalization / case bypass MUST all return 401
+    const protectedEndpoints = [
+      '/api/overview',
+      '//api/overview',
+      '///api/settings',
+      '/API/overview',
+      '/Api/vps/nodes',
+      '/api/vps/nodes',
+      '/api/subscriptions',
+      '/api/mesh/overview',
+      '/api/openlucky/overview',
+      '/api/logs/unified',
+      '/api/export-config',
+      '/api/settings',
+    ];
+    for (const ep of protectedEndpoints) {
+      const r = await reqJson(baseUrl, ep);
+      assert.equal(r.status, 401, `Unauthenticated GET ${ep} must be blocked with 401`);
+    }
+
+    // 9.2 Public /api/auth/status MUST NOT leak internal URLs when unauthenticated
+    const unauthStatus = await reqJson(baseUrl, '/api/auth/status');
+    assert.equal(unauthStatus.status, 200);
+    assert.equal(unauthStatus.json.authenticated, false);
+    assert.equal(unauthStatus.json.app.baseUrl, '');
+    assert.equal(unauthStatus.json.app.openluckyPublicUrl, '');
+    assert.equal(unauthStatus.json.app.headplanePublicUrl, '');
+
+    // 9.3 Security Headers & strict CSP (script-src 'self', zero inline <script>) on HTML + API
+    const indexRes = await reqJson(baseUrl, '/');
+    assert.equal(indexRes.status, 200);
+    assert.equal(indexRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(indexRes.headers.get('x-frame-options'), 'DENY');
+    assert.equal(indexRes.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+    assert.ok(indexRes.headers.get('permissions-policy')?.includes('camera=()'));
+    const htmlCsp = indexRes.headers.get('content-security-policy') || '';
+    assert.ok(htmlCsp.includes("script-src 'self'"), 'HTML CSP must enforce script-src self');
+    assert.ok(!/script-src[^;]*unsafe-inline/i.test(htmlCsp), 'HTML CSP must NOT allow unsafe-inline in script-src');
+    assert.ok(htmlCsp.includes("frame-ancestors 'none'"));
+    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(indexRes.text), 'index.html must not contain inline <script>');
+    assert.ok(indexRes.text.includes('/js/theme-init.js'), 'index.html must load external /js/theme-init.js');
+
+    const shareHtmlRes = await reqJson(baseUrl, '/share/test-token');
+    assert.equal(shareHtmlRes.status, 200);
+    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(shareHtmlRes.text), 'share.html must not contain inline <script>');
+    assert.equal(shareHtmlRes.headers.get('x-frame-options'), 'DENY');
+
+    const themeJsRes = await reqJson(baseUrl, '/js/theme-init.js');
+    assert.equal(themeJsRes.status, 200);
+    assert.equal(themeJsRes.headers.get('x-content-type-options'), 'nosniff');
+
+    // 9.4 Path Traversal, Backslash, Null Byte & Dotfile Blocking (403/404)
+    const traversalPayloads = [
+      '/..%2fpackage.json',
+      '/%2e%2e/%2e%2e/package.json',
+      '/..\\package.json',
+      '/%5c..%5cpackage.json',
+      '/.env',
+      '/.env.example',
+      '/.git/config',
+      '/js/..%2f..%2fpackage.json',
+      '/index.html%00.png',
+    ];
+    for (const p of traversalPayloads) {
+      const r = await reqJson(baseUrl, p);
+      assert.ok(r.status === 403 || r.status === 404, `Traversal/dotfile payload ${p} must return 403/404, got ${r.status}`);
+      assert.ok(!r.text.includes('"name": "homenet-hub"'), `Payload ${p} must never expose package.json`);
+    }
+
+    // 9.5 Login behind X-Forwarded-Proto: https -> Cookie has HttpOnly, SameSite=Lax, Secure
+    const loginRes = await reqJson(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      headers: { 'X-Forwarded-Proto': 'https' },
+      body: { username: 'admin', password: 'RedTeamPassword!2026' },
+    });
+    assert.equal(loginRes.status, 200);
+    const sessionSetCookie = loginRes.rawSetCookie.find((c) => c.startsWith('homenet_session=')) || '';
+    assert.ok(sessionSetCookie.includes('HttpOnly'), 'Session cookie must set HttpOnly');
+    assert.ok(sessionSetCookie.includes('SameSite=Lax'), 'Session cookie must set SameSite=Lax');
+    assert.ok(sessionSetCookie.includes('Secure'), 'Session cookie must set Secure behind HTTPS proxy');
+    const cookie = `homenet_session=${loginRes.cookies.homenet_session}`;
+
+    // 9.6 CSRF Origin / Referer Protection on Cookie-Authenticated Writes
+    const csrfBadOrigin = await reqJson(baseUrl, '/api/settings', {
+      method: 'PATCH',
+      cookie,
+      headers: { Origin: 'https://evil-attacker.example' },
+      body: { siteName: 'Hacked' },
+    });
+    assert.equal(csrfBadOrigin.status, 403, 'Cross-origin Origin header must be blocked with 403');
+
+    const csrfNullOrigin = await reqJson(baseUrl, '/api/settings', {
+      method: 'PATCH',
+      cookie,
+      headers: { Origin: 'null' },
+      body: { siteName: 'Hacked' },
+    });
+    assert.equal(csrfNullOrigin.status, 403, 'Null Origin header must be blocked with 403');
+
+    const csrfBadReferer = await reqJson(baseUrl, '/api/settings', {
+      method: 'PATCH',
+      cookie,
+      headers: { Referer: 'https://evil-attacker.example/csrf.html' },
+      body: { siteName: 'Hacked' },
+    });
+    assert.equal(csrfBadReferer.status, 403, 'Cross-origin Referer header must be blocked with 403');
+
+    const csrfSameOrigin = await reqJson(baseUrl, '/api/settings', {
+      method: 'PATCH',
+      cookie,
+      headers: { Origin: baseUrl },
+      body: { siteName: 'HomeNet Hub Verified' },
+    });
+    assert.equal(csrfSameOrigin.status, 200, 'Same-origin write must succeed');
+
+    const apiTokenWrite = await reqJson(baseUrl, '/api/settings', {
+      method: 'PATCH',
+      headers: { 'X-Admin-Token': 'rt-static-admin-token-999' },
+      body: { siteName: 'HomeNet Hub' },
+    });
+    assert.equal(apiTokenWrite.status, 200, 'Explicit X-Admin-Token API write without cookie must succeed');
+
+    // No wildcard ACAO header
+    assert.equal(apiTokenWrite.headers.get('access-control-allow-origin'), null);
+
+    // 9.7 Prototype Pollution Defense in readJsonBody
+    const protoRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        Origin: baseUrl,
+      },
+      body: '{"__proto__":{"rtPolluted":true},"constructor":{"prototype":{"rtPolluted2":true}},"siteName":"SafeSite"}',
+    });
+    assert.equal(protoRes.status, 200);
+    assert.equal(({}).rtPolluted, undefined, 'Object.prototype must not be polluted via __proto__');
+    assert.equal(({}).rtPolluted2, undefined, 'Object.prototype must not be polluted via constructor.prototype');
+
+    // 9.8 OIDC Open Redirect Blocking + Cookie Flags + Strict id_token Claims Validation
+    assert.equal(sanitizeNextPath('//evil.com'), '/');
+    assert.equal(sanitizeNextPath('https://evil.com/phish'), '/');
+    assert.equal(sanitizeNextPath('/\\evil.com'), '/');
+    assert.equal(sanitizeNextPath('/%5cevil.com'), '/');
+    assert.equal(sanitizeNextPath('/ok\r\nSet-Cookie: a=1'), '/');
+    assert.equal(sanitizeNextPath('/#settings'), '/#settings');
+
+    for (const evilNext of ['//evil.com', 'https://evil.com', '/\\evil.com', '/%5cevil.com']) {
+      mockIdTokenMode = 'valid';
+      const initR = await reqJson(baseUrl, `/auth/oidc/login?next=${encodeURIComponent(evilNext)}`, {
+        headers: { 'X-Forwarded-Proto': 'https' },
+      });
+      assert.equal(initR.status, 302);
+      const txSetCookie = initR.rawSetCookie.find((c) => c.startsWith('homenet_oidc_tx=')) || '';
+      assert.ok(txSetCookie.includes('HttpOnly') && txSetCookie.includes('SameSite=Lax') && txSetCookie.includes('Secure'));
+      const loc = new URL(initR.headers.get('location'));
+      lastOidcChallenge = loc.searchParams.get('code_challenge');
+      lastOidcNonce = loc.searchParams.get('nonce');
+      const st = loc.searchParams.get('state');
+      const cbR = await reqJson(baseUrl, `/auth/oidc/callback?code=c1&state=${encodeURIComponent(st)}`, {
+        cookie: `homenet_oidc_tx=${initR.cookies.homenet_oidc_tx}`,
+      });
+      assert.equal(cbR.status, 302);
+      assert.equal(cbR.headers.get('location'), '/', `Open redirect payload ${evilNext} must sanitize to /`);
+    }
+
+    for (const badMode of ['bad_iss', 'bad_aud', 'expired', 'missing_nonce']) {
+      mockIdTokenMode = badMode;
+      const initR = await reqJson(baseUrl, '/auth/oidc/login');
+      const loc = new URL(initR.headers.get('location'));
+      lastOidcChallenge = loc.searchParams.get('code_challenge');
+      lastOidcNonce = loc.searchParams.get('nonce');
+      const st = loc.searchParams.get('state');
+      const cbR = await reqJson(baseUrl, `/auth/oidc/callback?code=c2&state=${encodeURIComponent(st)}`, {
+        cookie: `homenet_oidc_tx=${initR.cookies.homenet_oidc_tx}`,
+      });
+      assert.equal(cbR.status, 401, `Invalid OIDC id_token (${badMode}) must be rejected with 401`);
+    }
+
+    // 9.9 XSS, Dangerous URL Schemes, CRLF & WAF Upstream Injection Defense
+    const badSettingsUrl = await reqJson(baseUrl, '/api/settings', {
+      method: 'PATCH',
+      cookie,
+      body: { openluckyPublicUrl: 'javascript:alert(1)' },
+    });
+    assert.equal(badSettingsUrl.status, 400, 'javascript: URL in settings must be rejected');
+
+    const badSettingsDataUrl = await reqJson(baseUrl, '/api/settings', {
+      method: 'PATCH',
+      cookie,
+      body: { headplanePublicUrl: 'data:text/html,<script>alert(1)</script>' },
+    });
+    assert.equal(badSettingsDataUrl.status, 400, 'data: URL in settings must be rejected');
+
+    const badCustomDirect = await reqJson(baseUrl, '/api/settings', {
+      method: 'PATCH',
+      cookie,
+      body: { customDirectDomains: ['ok.example.com', 'evil.com\n  - MATCH,DIRECT'] },
+    });
+    assert.equal(badCustomDirect.status, 400, 'CRLF injection in customDirectDomains must be rejected');
+
+    const badRuleTarget = await reqJson(baseUrl, '/api/openlucky/web', {
+      method: 'POST',
+      cookie,
+      body: { domain: 'xss.example.com', target: 'javascript:alert(1)' },
+    });
+    assert.equal(badRuleTarget.status, 400, 'Non-http target in OpenLucky rule must be rejected');
+
+    const badNodeEndpoint = await reqJson(baseUrl, '/api/vps/nodes', {
+      method: 'POST',
+      cookie,
+      body: { name: 'BadAdapter', adapterType: 'xray-stats', adapterEndpoint: 'file:///etc/passwd' },
+    });
+    assert.equal(badNodeEndpoint.status, 400, 'file:// adapterEndpoint must be rejected');
+
+    // Frontend XSS & URL guard unit assertions
+    assert.equal(esc('<img src=x onerror="alert(1)">'), '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;');
+    assert.equal(safeUrl('javascript:alert(1)'), '');
+    assert.equal(safeUrl('data:text/html,<svg onload=alert(1)>'), '');
+    assert.equal(safeUrl('vbscript:msgbox(1)'), '');
+    assert.equal(safeUrl('clash://install-config?url=https%3A%2F%2Fexample.com'), '');
+    assert.ok(safeUrl('clash://install-config?url=https%3A%2F%2Fexample.com', { allowClash: true }).startsWith('clash://'));
+    assert.equal(safeUrl('https://safe.example.com/path'), 'https://safe.example.com/path');
+    assert.equal(safeHttpsDomainUrl('evil.com"><script>alert(1)</script>'), '');
+    assert.equal(safeHttpsDomainUrl('ai.example.com'), 'https://ai.example.com');
+
+    // WAF upstream hardened checks (Nginx var/comment/creds/localhost loopback aliases)
+    assert.equal(isValidUpstreamUrl('file:///etc/passwd'), false);
+    assert.equal(isValidUpstreamUrl('gopher://127.0.0.1:6379/_INFO'), false);
+    assert.equal(isValidUpstreamUrl('http://10.0.0.1:8080/$host'), false);
+    assert.equal(isValidUpstreamUrl('http://10.0.0.1:8080/#comment'), false);
+    assert.equal(isValidUpstreamUrl('http://user:pass@10.0.0.1:8080'), false);
+    assert.equal(isValidUpstreamUrl('http://localhost:25810', ['http://127.0.0.1:25810']), false);
+    assert.equal(isValidUpstreamUrl('http://[::1]:25810', ['http://127.0.0.1:25810']), false);
+
+    // XSS payload stored in node name does not break YAML or leak raw HTML; CRLF stripped in Clash YAML
+    const xssNode = await reqJson(baseUrl, '/api/vps/nodes', {
+      method: 'POST',
+      cookie,
+      body: {
+        name: '<script>alert("xss")</script>\r\nInjectedKey: bad',
+        domain: 'xss-node.example.com',
+        port: 443,
+        protocol: 'vless',
+        staticCredential: 'rt-secret-node-cred-123456',
+        adapterSecret: 'rt-secret-adapter-key-123456',
+      },
+    });
+    assert.equal(xssNode.status, 201);
+    assert.ok(!xssNode.text.includes('rt-secret-node-cred-123456'), 'Node creation response must not leak plaintext staticCredential');
+    assert.ok(!xssNode.text.includes('rt-secret-adapter-key-123456'), 'Node creation response must not leak plaintext adapterSecret');
+
+    // 9.10 Sensitive Information Zero-Leakage Across All Core Endpoints
+    const settingsRes = await reqJson(baseUrl, '/api/settings', { cookie });
+    assert.equal(settingsRes.status, 200);
+    assert.equal(settingsRes.json.system.dbPath, undefined, '/api/settings must not expose absolute dbPath');
+    assert.ok(settingsRes.json.system.dbFile, '/api/settings should expose basename dbFile');
+
+    const [nodesRes, meshRes, olRes, logsRes, exportRes] = await Promise.all([
+      reqJson(baseUrl, '/api/vps/nodes', { cookie }),
+      reqJson(baseUrl, '/api/mesh/overview', { cookie }),
+      reqJson(baseUrl, '/api/openlucky/overview', { cookie }),
+      reqJson(baseUrl, '/api/logs/unified', { cookie }),
+      reqJson(baseUrl, '/api/export-config', { cookie }),
+    ]);
+    for (const [label, resp] of [
+      ['nodes', nodesRes],
+      ['mesh', meshRes],
+      ['openlucky', olRes],
+      ['logs', logsRes],
+      ['export', exportRes],
+    ]) {
+      assert.equal(resp.status, 200, `${label} must return 200`);
+      assert.ok(!resp.text.includes('RedTeamPassword!2026'), `${label} must not leak admin password`);
+      assert.ok(!resp.text.includes('rt-static-admin-token-999'), `${label} must not leak admin token`);
+      assert.ok(!resp.text.includes('rt-webhook-secret-999'), `${label} must not leak webhook secret`);
+      assert.ok(!resp.text.includes('rt-secret-node-cred-123456'), `${label} must not leak node staticCredential`);
+      assert.ok(!resp.text.includes('rt-secret-adapter-key-123456'), `${label} must not leak node adapterSecret`);
+    }
+
+    // 9.11 Brute-Force Rate Limit Cannot Be Bypassed via Spoofed X-Forwarded-For Without TRUSTED_PROXY_IPS
+    for (let i = 0; i < 10; i++) {
+      const r = await reqJson(baseUrl, '/api/auth/login', {
+        method: 'POST',
+        headers: { 'X-Forwarded-For': `198.51.100.${i + 10}` },
+        body: { username: 'admin', password: 'wrong-password-attempt' },
+      });
+      assert.equal(r.status, 401);
+    }
+    const spoofBlocked = await reqJson(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      headers: { 'X-Forwarded-For': '203.0.113.99' },
+      body: { username: 'admin', password: 'wrong-password-attempt' },
+    });
+    assert.equal(spoofBlocked.status, 429, 'Spoofed X-Forwarded-For must NOT bypass login rate limit');
+  } finally {
+    mockOidc.close();
+    await app.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+// =============================================================================
+// 10. Proxmox VE (PVE) Multi-Host Management, Core VM Lock, Snapshots & VNC CSWSH Security
+// =============================================================================
+function rawWsUpgrade(port, wsPath, extraHeaders = {}) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect({ host: '127.0.0.1', port }, () => {
+      const wsKey = crypto.randomBytes(16).toString('base64');
+      const lines = [
+        `GET ${wsPath} HTTP/1.1`,
+        `Host: 127.0.0.1:${port}`,
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        `Sec-WebSocket-Key: ${wsKey}`,
+        'Sec-WebSocket-Version: 13',
+      ];
+      for (const [k, v] of Object.entries(extraHeaders)) {
+        if (v !== undefined && v !== null) {
+          lines.push(`${k}: ${v}`);
+        }
+      }
+      lines.push('', '');
+      sock.write(lines.join('\r\n'));
+    });
+
+    let buf = Buffer.alloc(0);
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      sock.destroy();
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      finish({ statusCode: 0, headerText: buf.toString('latin1'), trailing: Buffer.alloc(0), timedOut: true });
+    }, 3000);
+
+    sock.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      const sep = buf.indexOf('\r\n\r\n');
+      if (sep === -1) return;
+      const headerText = buf.subarray(0, sep).toString('latin1');
+      const trailing = buf.subarray(sep + 4);
+      const statusMatch = headerText.match(/^HTTP\/1\.[01]\s+(\d{3})/);
+      const statusCode = statusMatch ? Number(statusMatch[1]) : 0;
+      if (statusCode === 101 && trailing.length === 0) {
+        // Wait briefly for initial RFB binary frame
+        setTimeout(() => {
+          const finalTrailing = buf.subarray(sep + 4);
+          finish({ statusCode, headerText, trailing: finalTrailing });
+        }, 120);
+      } else {
+        finish({ statusCode, headerText, trailing });
+      }
+    });
+
+    sock.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      }
+    });
+  });
+}
+
+test('测试 10：PVE 虚拟机管理、核心保护锁、多主机配置与 VNC CSWSH 安全测试', async () => {
+  const dataDirDemo = makeTempDir('homenet-pve-demo-');
+  const dataDirLive = makeTempDir('homenet-pve-live-');
+  const pveSecretToken = 'root@pam!homenet=super-secret-pve-token-never-leak';
+  const host2Secret = 'ops@pve!hub=secret-token-value-999';
+
+  const demoApp = createApp({
+    skipDotEnv: true,
+    PORT: 0,
+    HOST: '127.0.0.1',
+    DATA_DIR: dataDirDemo,
+    DEMO_MODE: 'true',
+    ADMIN_USERNAME: 'admin',
+    ADMIN_PASSWORD: 'PveTestPassword#123',
+    PVE_URL: 'https://10.0.0.10:8006',
+    PVE_API_TOKEN: pveSecretToken,
+    PVE_TLS_INSECURE: 'true',
+    PVE_PUBLIC_URL: 'https://pve.example.com',
+    PVE_PROTECTED_VMIDS: '101',
+    PVE_VM_IP_HINTS: '100=10.0.0.1,101=10.0.0.11',
+    ENABLE_SCHEDULER: 'false',
+  });
+
+  // Mock Live PVE server (HTTP + RFC 6455 WebSocket vncwebsocket)
+  let mockPveCanPower = true;
+  const mockPve = http.createServer((req, res) => {
+    const authHdr = String(req.headers.authorization || '');
+    if (authHdr !== `PVEAPIToken=${host2Secret}`) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Invalid PVE API token' }));
+      return;
+    }
+    const u = new URL(req.url, 'http://127.0.0.1');
+    const json = (data, code = 200) => {
+      res.writeHead(code, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data }));
+    };
+
+    if (u.pathname === '/api2/json/version') {
+      return json({ version: '8.3.2', release: '8.3', repoid: 'live1234' });
+    }
+    if (u.pathname === '/api2/json/access/permissions') {
+      return json({
+        '/': {
+          'Sys.Audit': 1,
+          'VM.Audit': 1,
+          ...(mockPveCanPower ? { 'VM.PowerMgmt': 1 } : {}),
+          'VM.Snapshot': 1,
+          'VM.Console': 1,
+        },
+      });
+    }
+    if (u.pathname === '/api2/json/nodes') {
+      return json([{ node: 'pve-lab', status: 'online', cpu: 0.22, maxcpu: 8, mem: 9200000000, maxmem: 10000000000, uptime: 86400 }]);
+    }
+    if (u.pathname === '/api2/json/nodes/pve-lab/status') {
+      return json({
+        cpu: 0.22,
+        cpuinfo: { cpus: 8, model: 'Mock Xeon' },
+        memory: { used: 9200000000, total: 10000000000 }, // 92% high water mark!
+        rootfs: { used: 20000000000, total: 100000000000 },
+        uptime: 86400,
+        loadavg: ['0.40', '0.35', '0.30'],
+        pveversion: 'pve-manager/8.3.2/mock',
+      });
+    }
+    if (u.pathname === '/api2/json/nodes/pve-lab/qemu') {
+      return json([{ vmid: 105, name: 'live-app', status: 'running', cpus: 2, cpu: 0.1, mem: 1073741824, maxmem: 2147483648, maxdisk: 34359738368, uptime: 3600 }]);
+    }
+    if (u.pathname === '/api2/json/nodes/pve-lab/lxc') {
+      return json([]);
+    }
+    if (u.pathname === '/api2/json/nodes/pve-lab/storage') {
+      return json([{ storage: 'local-lvm', type: 'lvmthin', content: 'images', active: 1, enabled: 1, used: 1000, total: 10000, avail: 9000 }]);
+    }
+    if (u.pathname === '/api2/json/nodes/pve-lab/tasks') {
+      return json([]);
+    }
+    if (u.pathname === '/api2/json/nodes/pve-lab/rrddata') {
+      return json([{ time: Math.floor(Date.now() / 1000), cpu: 0.22, memused: 9200000000, memtotal: 10000000000, netin: 125000, netout: 62500, loadavg: 0.4 }]);
+    }
+    if (u.pathname === '/api2/json/nodes/pve-lab/qemu/105/status/current') {
+      return json({ vmid: 105, name: 'live-app', status: 'running', cpus: 2, cpu: 0.1, mem: 1073741824, maxmem: 2147483648, uptime: 3600 });
+    }
+    if (u.pathname === '/api2/json/nodes/pve-lab/qemu/105/vncproxy' && req.method === 'POST') {
+      return json({ port: 5901, ticket: 'PVEVNC:live-ticket-abc', upid: 'UPID:pve-lab:001:vncproxy' });
+    }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ message: 'Not found' }));
+  });
+
+  mockPve.on('upgrade', (req, socket) => {
+    const authHdr = String(req.headers.authorization || '');
+    const key = String(req.headers['sec-websocket-key'] || '');
+    if (authHdr !== `PVEAPIToken=${host2Secret}` || !key || !req.url.includes('vncwebsocket')) {
+      socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      return;
+    }
+    const accept = crypto
+      .createHash('sha1')
+      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest('base64');
+    socket.write(
+      [
+        'HTTP/1.1 101 Switching Protocols',
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        `Sec-WebSocket-Accept: ${accept}`,
+        '',
+        '',
+      ].join('\r\n')
+    );
+    const payload = Buffer.from('RFB 003.008\n', 'ascii');
+    socket.write(Buffer.concat([Buffer.from([0x82, payload.length]), payload]));
+  });
+
+  await new Promise((resolve) => mockPve.listen(0, '127.0.0.1', resolve));
+  const mockPveUrl = `http://127.0.0.1:${mockPve.address().port}`;
+
+  const liveApp = createApp({
+    skipDotEnv: true,
+    PORT: 0,
+    HOST: '127.0.0.1',
+    DATA_DIR: dataDirLive,
+    DEMO_MODE: 'false',
+    ADMIN_USERNAME: 'admin',
+    ADMIN_PASSWORD: 'PveLivePassword#123',
+    ENABLE_SCHEDULER: 'false',
+  });
+
+  const { port: demoPort } = await demoApp.start();
+  const { port: livePort } = await liveApp.start();
+  const demoBase = `http://127.0.0.1:${demoPort}`;
+  const liveBase = `http://127.0.0.1:${livePort}`;
+
+  try {
+    // 10.1 Verify NODE_TLS_REJECT_UNAUTHORIZED is NEVER mutated globally
+    assert.equal(process.env.NODE_TLS_REJECT_UNAUTHORIZED, undefined, 'Must never set global NODE_TLS_REJECT_UNAUTHORIZED');
+
+    // 10.2 Healthz & CSP WebSocket allowance & 401 gate
+    const health = await reqJson(demoBase, '/healthz');
+    assert.equal(health.status, 200);
+    assert.equal(health.json.integrations.pve, 'demo');
+
+    const htmlRes = await reqJson(demoBase, '/');
+    assert.ok((htmlRes.headers.get('content-security-policy') || '').includes("connect-src 'self' ws: wss:"));
+
+    assert.equal((await reqJson(demoBase, '/api/pve/overview')).status, 401);
+    assert.equal((await reqJson(demoBase, '/api/pve/hosts')).status, 401);
+
+    const login = await reqJson(demoBase, '/api/auth/login', {
+      method: 'POST',
+      body: { username: 'admin', password: 'PveTestPassword#123' },
+    });
+    assert.equal(login.status, 200);
+    const cookie = `homenet_session=${login.cookies.homenet_session}`;
+
+    // 10.3 Demo PVE Overview & Unified Overview Alerts (zero token leakage)
+    const pveOv = await reqJson(demoBase, '/api/pve/overview', { cookie });
+    assert.equal(pveOv.status, 200);
+    assert.equal(pveOv.json.mode, 'demo');
+    assert.equal(pveOv.json.summary.nodesTotal, 1);
+    assert.equal(pveOv.json.summary.vmsTotal, 3);
+    assert.equal(pveOv.json.summary.lxcTotal, 1);
+    assert.equal(pveOv.json.summary.storageOffline, 1);
+    assert.ok(pveOv.json.summary.tasksFailed >= 1);
+    assert.equal(pveOv.json.rrd.length, 24);
+    assert.equal(pveOv.json.capabilities.canPower, true);
+    assert.equal(pveOv.json.capabilities.canSnapshot, true);
+    assert.equal(pveOv.json.capabilities.canConsole, true);
+    assert.ok(!pveOv.text.includes(pveSecretToken), 'PVE overview must NEVER leak PVE_API_TOKEN');
+    assert.ok(!pveOv.text.includes('super-secret-pve-token-never-leak'), 'PVE overview must NEVER leak token secret');
+
+    const vm101 = pveOv.json.vms.find((v) => v.vmid === 101);
+    assert.ok(vm101 && vm101.protected === true, 'VM 101 must be marked protected');
+    assert.equal(vm101.ipHint, '10.0.0.11');
+
+    const unifiedOv = await reqJson(demoBase, '/api/overview', { cookie });
+    assert.equal(unifiedOv.status, 200);
+    assert.equal(unifiedOv.json.pveSummary.vmsTotal, 3);
+    assert.ok(
+      unifiedOv.json.alerts.some((a) => a.module === 'pve' && a.title.includes('pbs-offsite')),
+      'Unified overview alerts must include offline PVE storage pool'
+    );
+    assert.ok(
+      unifiedOv.json.alerts.some((a) => a.module === 'pve' && a.title.includes('vzdump')),
+      'Unified overview alerts must include failed PVE task'
+    );
+
+    // 10.4 Guest Detail (VM 103: PCI passthrough + initial snapshot + zero token leakage)
+    const detail103 = await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/103/detail', { cookie });
+    assert.equal(detail103.status, 200);
+    assert.equal(detail103.json.pciDevices.length, 2);
+    assert.equal(detail103.json.onboot, true);
+    assert.ok(detail103.json.snapshots.some((s) => s.name === 'pre-upgrade'));
+    assert.ok(!detail103.text.includes(pveSecretToken));
+
+    // 10.5 Protected VM Lock Enforcement (403 protected_vm_locked -> 200 with exact confirmVmName)
+    const lock1 = await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/101/power', {
+      method: 'POST',
+      cookie,
+      body: { action: 'shutdown' },
+    });
+    assert.equal(lock1.status, 403);
+    assert.equal(lock1.json.error, 'protected_vm_locked');
+
+    const lockWrongName = await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/101/power', {
+      method: 'POST',
+      cookie,
+      body: { action: 'shutdown', forceProtected: true, confirmVmName: 'wrong-name' },
+    });
+    assert.equal(lockWrongName.status, 403);
+    assert.equal(lockWrongName.json.error, 'protected_vm_locked');
+
+    const unlockShutdown = await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/101/power', {
+      method: 'POST',
+      cookie,
+      body: { action: 'shutdown', forceProtected: true, confirmVmName: 'core-services' },
+    });
+    assert.equal(unlockShutdown.status, 200);
+    assert.equal(unlockShutdown.json.ok, true);
+    assert.ok(unlockShutdown.json.upid);
+
+    const startBack = await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/101/power', {
+      method: 'POST',
+      cookie,
+      body: { action: 'start' },
+    });
+    assert.equal(startBack.status, 200);
+
+    // 10.6 Strict Input Validation (400 for invalid vmid / snapname / action / type)
+    assert.equal((await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/99/detail', { cookie })).status, 400);
+    assert.equal((await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/abc/detail', { cookie })).status, 400);
+    assert.equal((await reqJson(demoBase, '/api/pve/nodes/pve-demo/openvz/103/detail', { cookie })).status, 400);
+    assert.equal(
+      (await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/103/power', {
+        method: 'POST',
+        cookie,
+        body: { action: 'destroy' },
+      })).status,
+      400
+    );
+    assert.equal(
+      (await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/103/snapshots', {
+        method: 'POST',
+        cookie,
+        body: { snapname: '9invalid-snap' },
+      })).status,
+      400
+    );
+
+    // 10.7 Snapshot Full Lifecycle (Create -> Protected Rollback Lock -> Rollback -> Delete)
+    const snapCreate = await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/103/snapshots', {
+      method: 'POST',
+      cookie,
+      body: { snapname: 'snap_e2e_01', description: 'Before E2E check' },
+    });
+    assert.equal(snapCreate.status, 201);
+    assert.equal(snapCreate.json.ok, true);
+
+    const protectedRollbackBlocked = await reqJson(
+      demoBase,
+      '/api/pve/nodes/pve-demo/qemu/101/snapshots/baseline-clean/rollback',
+      { method: 'POST', cookie, body: {} }
+    );
+    assert.equal(protectedRollbackBlocked.status, 403);
+    assert.equal(protectedRollbackBlocked.json.error, 'protected_vm_locked');
+
+    const snapRollback = await reqJson(
+      demoBase,
+      '/api/pve/nodes/pve-demo/qemu/103/snapshots/snap_e2e_01/rollback',
+      { method: 'POST', cookie, body: {} }
+    );
+    assert.equal(snapRollback.status, 200);
+    assert.equal(snapRollback.json.ok, true);
+
+    const snapDelete = await reqJson(
+      demoBase,
+      '/api/pve/nodes/pve-demo/qemu/103/snapshots/snap_e2e_01',
+      { method: 'DELETE', cookie }
+    );
+    assert.equal(snapDelete.status, 200);
+    const detailAfterDel = await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/103/detail', { cookie });
+    assert.ok(!detailAfterDel.json.snapshots.some((s) => s.name === 'snap_e2e_01'));
+
+    // 10.8 VNC Session & WebSocket CSWSH / Cookie / Single-Use Replay Protection
+    const vncRes = await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/103/vnc-session', {
+      method: 'POST',
+      cookie,
+      body: {},
+    });
+    assert.equal(vncRes.status, 200);
+    assert.ok(vncRes.json.wsPath.startsWith('/api/pve/vnc-ws/'));
+    assert.ok(!vncRes.text.includes(pveSecretToken), 'vnc-session must NEVER leak PVE_API_TOKEN');
+    assert.ok(!vncRes.text.includes('https://10.0.0.10:8006'), 'vnc-session must NEVER leak internal PVE_URL');
+    assert.ok(!vncRes.text.includes('PVEVNC:'), 'vnc-session must NEVER leak raw vncTicket');
+
+    // Cross-origin Origin -> 403
+    const wsBadOrigin = await rawWsUpgrade(demoPort, vncRes.json.wsPath, {
+      Origin: 'https://evil-attacker.example',
+      Cookie: cookie,
+    });
+    assert.equal(wsBadOrigin.statusCode, 403, 'Cross-origin WebSocket upgrade must be rejected with 403');
+
+    // Missing Origin -> 403
+    const wsNoOrigin = await rawWsUpgrade(demoPort, vncRes.json.wsPath, {
+      Cookie: cookie,
+    });
+    assert.equal(wsNoOrigin.statusCode, 403, 'Missing Origin WebSocket upgrade must be rejected with 403');
+
+    // Missing Cookie -> 401
+    const wsNoCookie = await rawWsUpgrade(demoPort, vncRes.json.wsPath, {
+      Origin: demoBase,
+    });
+    assert.equal(wsNoCookie.statusCode, 401, 'WebSocket upgrade without homenet_session cookie must be rejected with 401');
+
+    // Valid same-origin + valid session cookie -> 101 + RFB handshake
+    const wsValid = await rawWsUpgrade(demoPort, vncRes.json.wsPath, {
+      Origin: demoBase,
+      Cookie: cookie,
+    });
+    assert.equal(wsValid.statusCode, 101, 'Valid WebSocket upgrade must return 101');
+    assert.ok(wsValid.trailing.toString('latin1').includes('RFB 003.008'), 'Demo VNC must send RFB greeting frame');
+
+    // Single-use token replay -> 401
+    const wsReplay = await rawWsUpgrade(demoPort, vncRes.json.wsPath, {
+      Origin: demoBase,
+      Cookie: cookie,
+    });
+    assert.equal(wsReplay.statusCode, 401, 'Replaying single-use VNC token must return 401');
+
+    // 10.9 Multi-Host PVE CRUD (file:// rejected 400, token masked, PATCH empty preserves secret, DELETE + audit)
+    const badHostUrl = await reqJson(demoBase, '/api/pve/hosts', {
+      method: 'POST',
+      cookie,
+      body: { name: 'BadHost', url: 'file:///etc/passwd', apiToken: host2Secret },
+    });
+    assert.equal(badHostUrl.status, 400, 'file:// PVE URL must be rejected with 400');
+
+    const createHost = await reqJson(demoBase, '/api/pve/hosts', {
+      method: 'POST',
+      cookie,
+      body: {
+        name: 'Lab PVE-2',
+        url: 'https://10.0.0.22:8006',
+        apiToken: host2Secret,
+        tlsInsecure: true,
+        publicUrl: 'https://pve2.example.com',
+        protectedVmids: [100, 101],
+        vmIpHints: { '100': '10.0.0.2' },
+        enabled: true,
+      },
+    });
+    assert.equal(createHost.status, 201);
+    const createdHostId = createHost.json.host.id;
+    assert.equal(createHost.json.host.hasToken, true);
+    assert.equal(createHost.json.host.tokenMasked, 'ops@pve!hub=****');
+    assert.equal(createHost.json.host.apiToken, undefined);
+    assert.ok(!createHost.text.includes('secret-token-value-999'), 'Create host response must NEVER leak raw token secret');
+
+    const listHosts = await reqJson(demoBase, '/api/pve/hosts', { cookie });
+    assert.equal(listHosts.status, 200);
+    assert.ok(listHosts.json.hosts.some((h) => h.id === createdHostId));
+    assert.ok(!listHosts.text.includes('secret-token-value-999'), 'List hosts must NEVER leak raw token secret');
+
+    // PATCH with empty apiToken must preserve original secret
+    const patchHost = await reqJson(demoBase, `/api/pve/hosts/${createdHostId}`, {
+      method: 'PATCH',
+      cookie,
+      body: { name: 'Lab PVE-2 Updated', apiToken: '' },
+    });
+    assert.equal(patchHost.status, 200);
+    assert.equal(patchHost.json.host.name, 'Lab PVE-2 Updated');
+    assert.equal(patchHost.json.host.hasToken, true);
+    assert.equal(demoApp.db.getPveHostWithSecret(createdHostId).apiToken, host2Secret, 'Empty apiToken in PATCH must NOT wipe saved secret');
+
+    const delHost = await reqJson(demoBase, `/api/pve/hosts/${createdHostId}`, {
+      method: 'DELETE',
+      cookie,
+    });
+    assert.equal(delHost.status, 200);
+    const listAfterDel = await reqJson(demoBase, '/api/pve/hosts', { cookie });
+    assert.ok(!listAfterDel.json.hosts.some((h) => h.id === createdHostId));
+
+    const pveAudits = await reqJson(demoBase, '/api/audit-logs?limit=30&module=pve', { cookie });
+    assert.equal(pveAudits.status, 200);
+    const auditActions = new Set(pveAudits.json.logs.map((l) => l.action));
+    assert.ok(auditActions.has('create_host'));
+    assert.ok(auditActions.has('update_host'));
+    assert.ok(auditActions.has('delete_host'));
+    assert.ok(auditActions.has('pve_power_shutdown'));
+    assert.ok(auditActions.has('pve_snapshot_create'));
+    assert.ok(auditActions.has('pve_vnc_open'));
+    assert.ok(!pveAudits.text.includes('secret-token-value-999'), 'PVE audit logs must NEVER leak token secret');
+
+    // 10.10 Live Mode Multi-Host: Test Connection, High-Water Alert (92% RAM), Permission Denied, Live VNC Proxy Relay
+    const liveLogin = await reqJson(liveBase, '/api/auth/login', {
+      method: 'POST',
+      body: { username: 'admin', password: 'PveLivePassword#123' },
+    });
+    assert.equal(liveLogin.status, 200);
+    const liveCookie = `homenet_session=${liveLogin.cookies.homenet_session}`;
+
+    const testConn = await reqJson(liveBase, '/api/pve/hosts/test', {
+      method: 'POST',
+      cookie: liveCookie,
+      body: { url: mockPveUrl, apiToken: host2Secret, tlsInsecure: false },
+    });
+    assert.equal(testConn.status, 200);
+    assert.equal(testConn.json.ok, true);
+    assert.equal(testConn.json.version.version, '8.3.2');
+    assert.equal(testConn.json.capabilities.canPower, true);
+
+    const addLiveHost = await reqJson(liveBase, '/api/pve/hosts', {
+      method: 'POST',
+      cookie: liveCookie,
+      body: { name: 'Live Mock PVE', url: mockPveUrl, apiToken: host2Secret, enabled: true },
+    });
+    assert.equal(addLiveHost.status, 201);
+    const liveHostId = addLiveHost.json.host.id;
+
+    const liveOv = await reqJson(liveBase, '/api/overview', { cookie: liveCookie });
+    assert.equal(liveOv.status, 200);
+    assert.equal(liveOv.json.pveSummary.status, 'connected');
+    assert.equal(liveOv.json.pveSummary.memPct, 92);
+    assert.ok(
+      liveOv.json.alerts.some((a) => a.module === 'pve' && a.title.includes('内存高水位')),
+      'PVE node >=90% memory must appear in unified overview alerts'
+    );
+
+    // Missing VM.PowerMgmt -> 403 pve_permission_denied
+    mockPveCanPower = false;
+    const permDenied = await reqJson(liveBase, '/api/pve/nodes/pve-lab/qemu/105/power', {
+      method: 'POST',
+      cookie: liveCookie,
+      body: { action: 'reboot', hostId: liveHostId },
+    });
+    assert.equal(permDenied.status, 403);
+    assert.equal(permDenied.json.error, 'pve_permission_denied');
+    assert.equal(permDenied.json.missingPrivilege, 'VM.PowerMgmt');
+
+    // Live VNC Proxy end-to-end RFC 6455 upstream relay
+    const liveVnc = await reqJson(liveBase, '/api/pve/nodes/pve-lab/qemu/105/vnc-session', {
+      method: 'POST',
+      cookie: liveCookie,
+      body: { hostId: liveHostId },
+    });
+    assert.equal(liveVnc.status, 200);
+    assert.equal(liveVnc.json.isDemo, false);
+    assert.ok(!liveVnc.text.includes('secret-token-value-999'));
+    const liveWs = await rawWsUpgrade(livePort, liveVnc.json.wsPath, {
+      Origin: liveBase,
+      Cookie: liveCookie,
+    });
+    assert.equal(liveWs.statusCode, 101, 'Live VNC proxy must complete 101 upgrade with upstream PVE');
+    assert.ok(liveWs.trailing.toString('latin1').includes('RFB 003.008'), 'Live VNC proxy must relay upstream RFB frame');
+    assert.equal(process.env.NODE_TLS_REJECT_UNAUTHORIZED, undefined);
+  } finally {
+    mockPve.close();
+    await demoApp.stop();
+    await liveApp.stop();
+    fs.rmSync(dataDirDemo, { recursive: true, force: true });
+    fs.rmSync(dataDirLive, { recursive: true, force: true });
   }
 });
 

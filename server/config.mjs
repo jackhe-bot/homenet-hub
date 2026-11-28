@@ -49,6 +49,36 @@ function parseCsv(value) {
     .filter(Boolean);
 }
 
+function parseIntList(value, { min = 0, max = Number.MAX_SAFE_INTEGER } = {}) {
+  const seen = new Set();
+  const out = [];
+  for (const item of parseCsv(value)) {
+    if (!/^\d+$/.test(item)) continue;
+    const n = Number.parseInt(item, 10);
+    if (Number.isInteger(n) && n >= min && n <= max && !seen.has(n)) {
+      seen.add(n);
+      out.push(n);
+    }
+  }
+  return out;
+}
+
+function parseVmIpHints(value) {
+  const out = {};
+  for (const pair of parseCsv(value)) {
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    const rawId = pair.slice(0, eq).trim();
+    const rawIp = pair.slice(eq + 1).trim();
+    if (!/^\d+$/.test(rawId) || !rawIp || /[\x00-\x1f\x7f\s]/.test(rawIp)) continue;
+    const vmid = Number.parseInt(rawId, 10);
+    if (vmid >= 100 && vmid <= 999999999) {
+      out[String(vmid)] = rawIp.slice(0, 64);
+    }
+  }
+  return out;
+}
+
 function readSecretFromFile(filePath) {
   if (!filePath) return '';
   try {
@@ -86,6 +116,16 @@ export function loadConfig(overrides = {}) {
     readSecretFromFile(headscaleApiKeyFile) ||
     String(get('HEADSCALE_API_KEY', '')).trim();
 
+  const pveApiTokenFile = String(get('PVE_API_TOKEN_FILE', '')).trim();
+  const pveApiToken =
+    readSecretFromFile(pveApiTokenFile) ||
+    String(get('PVE_API_TOKEN', '')).trim();
+  const pveProtectedVmids = parseIntList(get('PVE_PROTECTED_VMIDS', ''), {
+    min: 100,
+    max: 999999999,
+  });
+  const pveVmIpHints = parseVmIpHints(get('PVE_VM_IP_HINTS', ''));
+
   const oidcIssuer = String(get('OIDC_ISSUER', '') || get('OIDC_ISSUER_URL', ''))
     .trim()
     .replace(/\/+$/, '');
@@ -98,6 +138,13 @@ export function loadConfig(overrides = {}) {
     oidcEnabledRaw !== ''
       ? parseBool(oidcEnabledRaw, false) && (Boolean(oidcIssuer && oidcClientId) || demoMode)
       : Boolean(oidcIssuer && oidcClientId);
+
+  const rawWafRoutesFile = String(get('WAF_ROUTES_FILE', '')).trim();
+  const wafRoutesFile = rawWafRoutesFile
+    ? path.isAbsolute(rawWafRoutesFile)
+      ? rawWafRoutesFile
+      : path.resolve(ROOT_DIR, rawWafRoutesFile)
+    : '';
 
   return {
     appName: 'HomeNet Hub',
@@ -148,6 +195,32 @@ export function loadConfig(overrides = {}) {
       lanAuthHeader:
         String(get('OPENLUCKY_LAN_AUTH_HEADER', 'X-Lan-Auth-Bypass')).trim() ||
         'X-Lan-Auth-Bypass',
+    },
+
+    waf: {
+      healthUrl: String(get('WAF_HEALTH_URL', '')).trim(),
+      publicUrl: String(get('WAF_PUBLIC_URL', '')).trim().replace(/\/+$/, ''),
+      routesFile: wafRoutesFile,
+      defaultUpstream:
+        String(get('WAF_DEFAULT_UPSTREAM', 'http://127.0.0.1:25810'))
+          .trim()
+          .replace(/\/+$/, '') || 'http://127.0.0.1:25810',
+      homeUpstream:
+        String(get('WAF_HOME_UPSTREAM', 'http://127.0.0.1:25811'))
+          .trim()
+          .replace(/\/+$/, '') || 'http://127.0.0.1:25811',
+      syncUrl: String(get('WAF_SYNC_URL', '')).trim(),
+      syncToken: String(get('WAF_SYNC_TOKEN', '')).trim(),
+    },
+
+    pve: {
+      url: String(get('PVE_URL', '')).trim().replace(/\/+$/, ''),
+      apiToken: pveApiToken,
+      apiTokenFile: pveApiTokenFile,
+      tlsInsecure: parseBool(get('PVE_TLS_INSECURE', 'false'), false),
+      publicUrl: String(get('PVE_PUBLIC_URL', '')).trim().replace(/\/+$/, ''),
+      protectedVmids: pveProtectedVmids,
+      vmIpHints: pveVmIpHints,
     },
 
     webhookSecret: String(get('WEBHOOK_SECRET', '')).trim(),

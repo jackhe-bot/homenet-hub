@@ -1,21 +1,24 @@
+import path from 'node:path';
 import { maskSecret } from '../db.mjs';
-import { readJsonBody, sendJson } from '../http-utils.mjs';
+import { API_CSP, SECURITY_HEADERS, readJsonBody, sendJson } from '../http-utils.mjs';
 
 export async function handleOverviewRoutes(ctx) {
-  const { req, res, pathname, url, config, db, auth, headscale, openlucky, user, startedAt } = ctx;
+  const { req, res, pathname, url, config, db, auth, headscale, openlucky, pve, user, startedAt } = ctx;
   const method = req.method;
 
   // Public health check (GET & HEAD)
   if ((method === 'GET' || method === 'HEAD') && (pathname === '/healthz' || pathname === '/api/health')) {
-    const [meshOv, luckyOv] = await Promise.all([
+    const [meshOv, luckyOv, pveOv] = await Promise.all([
       headscale.getOverview(),
       openlucky.getOverview(),
+      pve ? pve.getOverview().catch(() => ({ status: 'error' })) : Promise.resolve({ status: 'unconfigured' }),
     ]);
     if (method === 'HEAD') {
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
-        'X-Content-Type-Options': 'nosniff',
+        ...SECURITY_HEADERS,
+        'Content-Security-Policy': API_CSP,
       });
       res.end();
       return;
@@ -30,6 +33,7 @@ export async function handleOverviewRoutes(ctx) {
       integrations: {
         headscale: meshOv.status,
         openlucky: luckyOv.status,
+        pve: pveOv.status,
       },
     });
   }
@@ -39,9 +43,36 @@ export async function handleOverviewRoutes(ctx) {
 
   // GET /api/overview
   if (method === 'GET' && pathname === '/api/overview') {
-    const [meshOv, luckyOv] = await Promise.all([
+    const [meshOv, luckyOv, pveOv] = await Promise.all([
       headscale.getOverview(),
       openlucky.getOverview(),
+      pve
+        ? pve.getOverview().catch((err) => ({
+            mode: 'live',
+            status: 'error',
+            message: err.message,
+            publicUrl: '',
+            hosts: [],
+            nodes: [],
+            storages: [],
+            tasks: [],
+            summary: {
+              nodesTotal: 0,
+              nodesOnline: 0,
+              vmsTotal: 0,
+              vmsRunning: 0,
+              lxcTotal: 0,
+              lxcRunning: 0,
+              cpuPct: 0,
+              memUsedBytes: 0,
+              memTotalBytes: 0,
+              memPct: 0,
+              storageTotal: 0,
+              storageOffline: 0,
+              tasksFailed: 0,
+            },
+          }))
+        : Promise.resolve(null),
     ]);
     const nodes = db.listNodes();
     const subs = db.listSubscriptions();
@@ -75,6 +106,25 @@ export async function handleOverviewRoutes(ctx) {
       .map((c) => c.daysLeft)
       .filter((d) => typeof d === 'number');
     const certMinDaysLeft = certDays.length > 0 ? Math.min(...certDays) : null;
+
+    const groupNameMap = new Map(
+      (Array.isArray(luckyOv.groups) ? luckyOv.groups : []).map((g) => [String(g.id), g.name || String(g.id)])
+    );
+    const groupCountMap = new Map();
+    for (const pair of Array.isArray(luckyOv.pairedDomains) ? luckyOv.pairedDomains : []) {
+      const gid = String(pair.groupId || 'default');
+      const gname = groupNameMap.get(gid) || pair.groupName || '默认分组';
+      const cur = groupCountMap.get(gid) || { id: gid, name: gname, count: 0 };
+      cur.count += 1;
+      groupCountMap.set(gid, cur);
+    }
+    const proxyGroups = Array.from(groupCountMap.values())
+      .filter((g) => g.count > 0)
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+      .slice(0, 6);
+
+    const subActiveDevices = subs.reduce((acc, s) => acc + (s.activeDeviceCount || 0), 0);
+    const secSummary = db.getSecuritySummary24h();
 
     // Build dynamic alerts
     const alerts = [];
@@ -141,6 +191,58 @@ export async function handleOverviewRoutes(ctx) {
       }
     }
 
+    if (pveOv) {
+      for (const pNode of Array.isArray(pveOv.nodes) ? pveOv.nodes : []) {
+        if (pNode.online && Number(pNode.memPct || 0) >= 90) {
+          alerts.push({
+            id: `alert_pve_mem_${pNode.hostId}_${pNode.node}`,
+            severity: Number(pNode.memPct) >= 95 ? 'danger' : 'warn',
+            module: 'pve',
+            title: `PVE 节点内存高水位: ${pNode.node} (${pNode.memPct}%)`,
+            detail: `宿主机 ${pNode.hostName || pNode.hostId} 内存使用率达到 ${pNode.memPct}%，建议检查虚拟机内存占用`,
+            actionView: 'pve',
+          });
+        }
+      }
+
+      for (const st of Array.isArray(pveOv.storages) ? pveOv.storages : []) {
+        if (st.enabled && !st.online) {
+          alerts.push({
+            id: `alert_pve_storage_${st.hostId}_${st.node}_${st.storage}`,
+            severity: 'danger',
+            module: 'pve',
+            title: `PVE 存储池离线: ${st.storage} (${st.node})`,
+            detail: `存储池 ${st.storage} (${st.type || 'storage'}) 处于离线状态，可能影响备份或实例调度`,
+            actionView: 'pve',
+          });
+        }
+      }
+
+      const failedTasks = (Array.isArray(pveOv.tasks) ? pveOv.tasks : [])
+        .filter((t) => t.ok === false)
+        .slice(0, 5);
+      for (const task of failedTasks) {
+        alerts.push({
+          id: `alert_pve_task_${task.upid || `${task.hostId}_${task.node}_${task.starttime}`}`,
+          severity: 'warn',
+          module: 'pve',
+          title: `PVE 近期任务失败: ${task.type}${task.id ? ` #${task.id}` : ''}`,
+          detail: `${task.node} · ${task.status || 'TASK ERROR'}`,
+          actionView: 'pve',
+        });
+      }
+    }
+
+    const pveSummary = pveOv
+      ? {
+          mode: pveOv.mode,
+          status: pveOv.status,
+          publicUrl: pveOv.publicUrl || '',
+          hostsTotal: Array.isArray(pveOv.hosts) ? pveOv.hosts.length : 0,
+          ...(pveOv.summary || {}),
+        }
+      : null;
+
     return sendJson(res, 200, {
       summary: {
         vpsTotal: nodes.length,
@@ -162,7 +264,13 @@ export async function handleOverviewRoutes(ctx) {
         proxyDomains: luckyOv.summary.domainsTotal,
         certTotal: luckyOv.summary.certsTotal,
         certMinDaysLeft,
+        anomalyHits24h: secSummary.anomalyHits24h,
+        attackHits24h: secSummary.attackHits24h,
+        proxyErrors24h: secSummary.proxyErrors24h,
+        infraAuthErrors24h: secSummary.infraAuthErrors24h,
+        permanentAttackTotal: secSummary.permanentAttackTotal,
       },
+      pveSummary,
       integrations: {
         headscale: {
           status: meshOv.status,
@@ -177,6 +285,17 @@ export async function handleOverviewRoutes(ctx) {
           publicUrl: settings.openluckyPublicUrl || luckyOv.publicUrl || '',
           message: luckyOv.message || '',
         },
+        ...(pveOv
+          ? {
+              pve: {
+                status: pveOv.status,
+                mode: pveOv.mode,
+                publicUrl: pveOv.publicUrl || '',
+                hostsTotal: Array.isArray(pveOv.hosts) ? pveOv.hosts.length : 0,
+                message: pveOv.message || '',
+              },
+            }
+          : {}),
       },
       topology: {
         vpsNodes: nodes.map((n) => {
@@ -190,6 +309,10 @@ export async function handleOverviewRoutes(ctx) {
             latencyMs: n.latencyMs,
             status: n.status,
             usedPct: quotaBytes > 0 ? Math.min(100, Math.round((used / quotaBytes) * 100)) : 0,
+            protocol: n.protocol,
+            port: n.port,
+            tailscaleIp: n.tailscaleIp || '',
+            monthlyQuotaGb: n.monthlyQuotaGb || 0,
           };
         }),
         meshNodes: meshOv.nodes.map((n) => ({
@@ -198,9 +321,22 @@ export async function handleOverviewRoutes(ctx) {
           ip: n.ipv4,
           online: n.online,
           routes: n.approvedRoutes,
+          pendingRoutes: n.pendingRoutes || [],
+          hasExitNode: Boolean(n.hasExitNode),
+          exitNodeApproved: Boolean(n.exitNodeApproved),
+          user: n.user || '',
+          tags: n.tags || [],
         })),
         proxyCount: luckyOv.summary.rulesTotal,
+        proxyEnabled: luckyOv.summary.rulesEnabled,
+        proxyDomains: luckyOv.summary.domainsTotal,
         certCount: luckyOv.summary.certsTotal,
+        certMinDaysLeft,
+        proxyGroups,
+        subTotal: subs.length,
+        subActive,
+        subActiveDevices,
+        controlUrl: meshOv.controlUrl || '',
       },
       trafficSeries,
       alerts,
@@ -210,9 +346,10 @@ export async function handleOverviewRoutes(ctx) {
 
   // GET /api/settings
   if (method === 'GET' && pathname === '/api/settings') {
-    const [meshOv, luckyOv] = await Promise.all([
+    const [meshOv, luckyOv, pveOv] = await Promise.all([
       headscale.getOverview(),
       openlucky.getOverview(),
+      pve ? pve.getOverview().catch(() => ({ status: 'error', mode: 'live', publicUrl: '', hosts: [] })) : Promise.resolve(null),
     ]);
     return sendJson(res, 200, {
       settings: db.getSettings(),
@@ -230,6 +367,16 @@ export async function handleOverviewRoutes(ctx) {
           url: config.openlucky.url || '',
           publicUrl: luckyOv.publicUrl,
         },
+        ...(pveOv
+          ? {
+              pve: {
+                status: pveOv.status,
+                mode: pveOv.mode,
+                publicUrl: pveOv.publicUrl || '',
+                hostsTotal: Array.isArray(pveOv.hosts) ? pveOv.hosts.length : 0,
+              },
+            }
+          : {}),
         oidc: {
           enabled: config.oidc.enabled,
           providerName: config.oidc.providerName,
@@ -239,7 +386,7 @@ export async function handleOverviewRoutes(ctx) {
       system: {
         nodeVersion: process.version,
         uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
-        dbPath: config.dbPath,
+        dbFile: path.basename(config.dbPath),
         version: config.version,
       },
     });
@@ -257,6 +404,21 @@ export async function handleOverviewRoutes(ctx) {
         });
       }
       body.deviceWindowHours = Math.round(n);
+    }
+    if (body.logRetentionDays !== undefined) {
+      const n =
+        typeof body.logRetentionDays === 'boolean' ||
+        body.logRetentionDays === null ||
+        body.logRetentionDays === ''
+          ? Number.NaN
+          : Number(body.logRetentionDays);
+      if (!Number.isFinite(n) || n < 1 || n > 30) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: 'logRetentionDays must be between 1 and 30',
+        });
+      }
+      body.logRetentionDays = Math.round(n);
     }
     const updated = db.updateSettings(body);
     db.addAudit({
@@ -304,6 +466,7 @@ export async function handleOverviewRoutes(ctx) {
       settings,
       vpsNodes: nodes,
       subscriptions,
+      pveHosts: db.listPveHosts(),
     });
   }
 

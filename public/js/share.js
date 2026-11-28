@@ -6,6 +6,7 @@
 
 import {
   esc,
+  safeUrl,
   fmtBytes,
   fmtLatency,
   copyText,
@@ -124,12 +125,14 @@ function renderSharePage() {
       ? sub.nodes
       : [];
 
-  const subUrl =
+  const fallbackSubUrl = `${window.location.origin}/sub/${encodeURIComponent(activeToken)}`;
+  const rawSubUrl =
     sharePayload.subscribeUrl ||
     sub.subscribeUrl ||
     sharePayload.subUrl ||
     sub.subUrl ||
-    `${window.location.origin}/sub/${encodeURIComponent(activeToken)}`;
+    fallbackSubUrl;
+  const subUrl = safeUrl(rawSubUrl) || fallbackSubUrl;
   const uploadBytes = Number(sub.uploadBytes ?? sub.usedUploadBytes ?? 0);
   const downloadBytes = Number(sub.downloadBytes ?? sub.usedDownloadBytes ?? 0);
   const usedBytes = Number(sub.usedBytes ?? (uploadBytes + downloadBytes));
@@ -351,16 +354,19 @@ function renderSharePage() {
   segCleanup = bindSegmentedIndicators(root);
 
   root.querySelector('#btnShareImportVerge')?.addEventListener('click', () => {
-    toast('正在唤起 Clash Verge 导入订阅...', 'ok');
-    try {
-      const iframe = document.createElement('iframe');
-      iframe.style.display = 'none';
-      iframe.src = clashUri;
-      document.body.appendChild(iframe);
-      setTimeout(() => iframe.remove(), 1200);
-    } catch {
-      window.location.href = clashUri;
+    const safeClashUri = safeUrl(clashUri, { allowClash: true });
+    if (!safeClashUri) {
+      toast('订阅链接格式异常，无法唤起客户端', 'danger');
+      return;
     }
+    toast('正在唤起 Clash Verge 导入订阅...', 'ok');
+    const a = document.createElement('a');
+    a.href = safeClashUri;
+    a.rel = 'noopener noreferrer';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
   });
 
   root.querySelector('#btnShareCopyUrl')?.addEventListener('click', () => {

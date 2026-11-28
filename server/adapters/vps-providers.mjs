@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { isValidHttpUrl } from '../http-utils.mjs';
 
 /**
  * 真实 TCP 连通性与 RTT 延迟探针（零外部依赖，使用 node:net）
@@ -9,6 +10,9 @@ export function probeNodeTcp(host, port = 443, timeoutMs = 3500) {
     const cleanPort = Number(port || 443);
     if (!cleanHost) {
       return resolve({ reachable: false, latencyMs: 0, error: 'Missing host or IP' });
+    }
+    if (!Number.isInteger(cleanPort) || cleanPort < 1 || cleanPort > 65535) {
+      return resolve({ reachable: false, latencyMs: 0, error: 'Invalid TCP port' });
     }
 
     const startedAt = process.hrtime.bigint();
@@ -61,7 +65,9 @@ class ThreeXuiNodeAdapter {
   }
 
   async _login() {
-    if (!this.baseUrl) throw new Error('3x-ui adapterEndpoint is not configured');
+    if (!isValidHttpUrl(this.baseUrl, { allowEmpty: false })) {
+      throw new Error('3x-ui adapterEndpoint is missing or invalid (must be http/https)');
+    }
     const body = new URLSearchParams({
       username: this.node.adapterUsername || 'admin',
       password: this.node.adapterSecret || '',
@@ -179,7 +185,9 @@ class XrayStatsNodeAdapter {
   }
 
   async syncTraffic() {
-    if (!this.endpoint) throw new Error('xray-stats adapterEndpoint is not configured');
+    if (!isValidHttpUrl(this.endpoint, { allowEmpty: false })) {
+      throw new Error('xray-stats adapterEndpoint is missing or invalid (must be http/https)');
+    }
     const headers = { Accept: 'application/json' };
     if (this.node.adapterSecret) {
       headers.Authorization = `Bearer ${this.node.adapterSecret}`;
@@ -221,6 +229,9 @@ class WebhookNodeAdapter {
 
   async setClientEnabled(clientUuid, enabled, meta = {}) {
     if (!this.endpoint) return { ok: true, skipped: true };
+    if (!isValidHttpUrl(this.endpoint, { allowEmpty: false })) {
+      throw new Error('Webhook adapterEndpoint must be a valid http:// or https:// URL');
+    }
     const headers = { 'Content-Type': 'application/json' };
     if (this.node.adapterSecret) {
       headers.Authorization = `Bearer ${this.node.adapterSecret}`;

@@ -18,9 +18,16 @@ function sanitizePreAuthKey(raw) {
 }
 
 function sanitizeNode(raw) {
-  const ips = Array.isArray(raw.ipAddresses) ? raw.ipAddresses : [];
-  const ipv4 = ips.find((ip) => !String(ip).includes(':')) || raw.ipv4 || '';
-  const ipv6 = ips.find((ip) => String(ip).includes(':')) || raw.ipv6 || '';
+  const rawIps = Array.isArray(raw.ipAddresses) ? raw.ipAddresses : [];
+  const ipAddresses = Array.from(
+    new Set(
+      [...rawIps, raw.ipv4, raw.ipv6]
+        .map((ip) => String(ip || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const ipv4 = ipAddresses.find((ip) => !ip.includes(':')) || '';
+  const ipv6 = ipAddresses.find((ip) => ip.includes(':')) || '';
 
   // Compatible with Headscale v0.23 ~ v0.29.7
   const availableRoutes = Array.from(
@@ -54,6 +61,7 @@ function sanitizeNode(raw) {
     name: String(raw.name || ''),
     givenName: String(raw.givenName || raw.name || ''),
     user: typeof raw.user === 'object' ? String(raw.user?.name || raw.user?.id || '') : String(raw.user || ''),
+    ipAddresses,
     ipv4,
     ipv6,
     online: Boolean(raw.online),
@@ -104,7 +112,7 @@ export class HeadscaleAdapter {
     this._demoNodes = [
       {
         id: '101',
-        name: 'nas-gateway',
+        name: 'synology-ds923',
         givenName: 'nas-gateway',
         user: { id: '1', name: 'homelab' },
         ipAddresses: ['100.64.0.1', 'fd7a:115c:a1e0::1'],
@@ -119,7 +127,7 @@ export class HeadscaleAdapter {
       },
       {
         id: '102',
-        name: 'workstation-dev',
+        name: 'macbook-pro-m3',
         givenName: 'workstation-dev',
         user: { id: '1', name: 'homelab' },
         ipAddresses: ['100.64.0.2', 'fd7a:115c:a1e0::2'],
@@ -134,7 +142,7 @@ export class HeadscaleAdapter {
       },
       {
         id: '103',
-        name: 'us-edge-vps',
+        name: 'debian-us-lax01',
         givenName: 'us-edge-vps',
         user: { id: '2', name: 'servers' },
         ipAddresses: ['100.64.0.10', 'fd7a:115c:a1e0::10'],
@@ -149,7 +157,7 @@ export class HeadscaleAdapter {
       },
       {
         id: '104',
-        name: 'hk-edge-vps',
+        name: 'ubuntu-hk-edge02',
         givenName: 'hk-edge-vps',
         user: { id: '2', name: 'servers' },
         ipAddresses: ['100.64.0.11', 'fd7a:115c:a1e0::11'],
@@ -164,7 +172,7 @@ export class HeadscaleAdapter {
       },
       {
         id: '105',
-        name: 'mobile-phone',
+        name: 'iphone-16-pro',
         givenName: 'mobile-phone',
         user: { id: '1', name: 'homelab' },
         ipAddresses: ['100.64.0.20'],
@@ -450,7 +458,6 @@ export class HeadscaleAdapter {
         throw err;
       }
       target.givenName = cleanName;
-      target.name = cleanName;
       return { ok: true, node: sanitizeNode(target) };
     }
 

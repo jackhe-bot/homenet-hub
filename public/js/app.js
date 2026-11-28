@@ -4,7 +4,7 @@
 
 import { apiPost } from './api.js';
 import { store, refreshAuth, refreshOverview } from './state.js';
-import { esc, toast, closeDrawer, closeModal, skeletonCardsHtml } from './components.js';
+import { esc, safeUrl, toast, closeDrawer, closeModal, skeletonCardsHtml } from './components.js';
 import { renderAuthView } from './views/auth.js';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
@@ -61,6 +61,18 @@ const NAV_ITEMS = [
     icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>`,
   },
   {
+    id: 'pve',
+    label: '虚拟机 PVE',
+    desc: 'Proxmox VE 多主机管理、VM/LXC 电源、快照与原生 VNC 控制台',
+    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="6.5" rx="2"/><rect x="2.5" y="14" width="19" height="6.5" rx="2"/><circle cx="7" cy="6.75" r="0.9" fill="currentColor"/><circle cx="7" cy="17.25" r="0.9" fill="currentColor"/><line x1="11.5" y1="6.75" x2="17" y2="6.75"/><line x1="11.5" y1="17.25" x2="17" y2="17.25"/></svg>`,
+  },
+  {
+    id: 'logs',
+    label: '异常与安全日志',
+    desc: 'WAF 攻击永久存档、反代 4xx/5xx 异常、节点掉线与 7 天滚动日志中心',
+    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M7.5 12h2.2l1.3-2.6 2 5.2 1.3-2.6h2.2"/></svg>`,
+  },
+  {
     id: 'settings',
     label: '系统设置',
     desc: '外观主题、管理员安全、OIDC、Webhook 与审计日志',
@@ -73,6 +85,8 @@ const VIEW_LOADERS = {
   'vps-sub': () => import('./views/vps-sub.js'),
   mesh: () => import('./views/mesh.js'),
   openlucky: () => import('./views/openlucky.js'),
+  pve: () => import('./views/pve.js'),
+  logs: () => import('./views/logs.js'),
   settings: () => import('./views/settings.js'),
 };
 
@@ -118,6 +132,9 @@ function openCommandPalette() {
 
   const isDark = getTheme() === 'dark';
 
+  const openluckyExtUrl = safeUrl(state.app?.openluckyPublicUrl || '');
+  const pveExtUrl = safeUrl(state.app?.pvePublicUrl || '');
+
   const actions = [
     ...NAV_ITEMS.map((item) => ({
       id: `nav:${item.id}`,
@@ -126,6 +143,16 @@ function openCommandPalette() {
       tag: 'VIEW',
       run: () => store.navigate(item.id),
     })),
+    {
+      id: 'act:pve-hosts',
+      title: '管理 PVE 主机连接与 API Token',
+      sub: '添加、编辑或测试多台 Proxmox VE 宿主机节点',
+      tag: 'PVE',
+      run: () => {
+        store.navigate('pve');
+        setTimeout(() => window.dispatchEvent(new CustomEvent('homenet:pve-open-hosts')), 180);
+      },
+    },
     {
       id: 'act:theme',
       title: isDark ? '切换为浅色外观（Apple Porcelain）' : '切换为深色外观（Apple Graphite）',
@@ -136,13 +163,22 @@ function openCommandPalette() {
         toast(next === 'dark' ? '已切换至深色外观' : '已切换至浅色外观', 'info');
       },
     },
-    ...(state.app?.openluckyPublicUrl
+    ...(openluckyExtUrl
       ? [{
           id: 'ext:openlucky',
           title: '打开 OpenLucky 原生控制台',
-          sub: state.app.openluckyPublicUrl,
+          sub: openluckyExtUrl,
           tag: 'EXTERNAL ↗',
-          run: () => window.open(state.app.openluckyPublicUrl, '_blank', 'noopener,noreferrer'),
+          run: () => window.open(openluckyExtUrl, '_blank', 'noopener,noreferrer'),
+        }]
+      : []),
+    ...(pveExtUrl
+      ? [{
+          id: 'ext:pve',
+          title: '打开 PVE 原生管理面板',
+          sub: pveExtUrl,
+          tag: 'EXTERNAL ↗',
+          run: () => window.open(pveExtUrl, '_blank', 'noopener,noreferrer'),
         }]
       : []),
     {
@@ -416,10 +452,27 @@ function updateShellChrome(state) {
     if (lblOl) lblOl.textContent = (ol.mode || ol.status || 'LIVE').toUpperCase();
 
     const s = ov.summary || {};
+    const pveLive = state.pveSummary;
+    const pveRunning = pveLive
+      ? Number(pveLive.vmsRunning || 0) + Number(pveLive.lxcRunning || 0)
+      : s.pveRunning !== undefined
+        ? Number(s.pveRunning)
+        : s.pveVmsRunning !== undefined
+          ? Number(s.pveVmsRunning) + Number(s.pveLxcRunning || 0)
+          : null;
+    const pveTotal = pveLive
+      ? Number(pveLive.vmsTotal || 0) + Number(pveLive.lxcTotal || 0)
+      : s.pveTotal !== undefined
+        ? Number(s.pveTotal)
+        : s.pveVmsTotal !== undefined
+          ? Number(s.pveVmsTotal) + Number(s.pveLxcTotal || 0)
+          : null;
+
     const badgeValues = {
       'vps-sub': s.vpsTotal !== undefined ? `${s.vpsOnline || 0}/${s.vpsTotal}` : '',
       mesh: s.meshTotal !== undefined ? `${s.meshOnline || 0}/${s.meshTotal}` : '',
       openlucky: s.proxyTotal !== undefined ? `${s.proxyTotal}` : '',
+      pve: pveRunning !== null && pveTotal !== null && pveTotal > 0 ? `${pveRunning}/${pveTotal}` : '',
     };
     for (const [k, v] of Object.entries(badgeValues)) {
       const b = shell.querySelector(`[data-nav-badge="${k}"]`);
@@ -432,7 +485,84 @@ function updateShellChrome(state) {
         }
       }
     }
+
+    // Security & Anomaly Logs live hit-count badge + detailed hover Tip
+    const logsBtn = shell.querySelector('[data-nav-view="logs"]');
+    const logsBadge = shell.querySelector('[data-nav-badge="logs"]');
+    if (logsBtn && logsBadge && s.anomalyHits24h !== undefined) {
+      const totalHits = Number(s.anomalyHits24h || 0);
+      const attackHits = Number(s.attackHits24h || 0);
+      const proxyHits = Number(s.proxyErrors24h || 0);
+      const infraAuthHits = Number(s.infraAuthErrors24h || 0);
+      const permTotal = Number(s.permanentAttackTotal || 0);
+
+      logsBadge.textContent = totalHits > 999 ? '999+' : String(totalHits);
+      logsBadge.style.display = '';
+      logsBadge.classList.remove('nav-badge-danger', 'nav-badge-warn', 'nav-badge-muted');
+      if (attackHits > 0) {
+        logsBadge.classList.add('nav-badge-danger');
+      } else if (totalHits > 0) {
+        logsBadge.classList.add('nav-badge-warn');
+      } else {
+        logsBadge.classList.add('nav-badge-muted');
+      }
+
+      const tipSummary = `近 24h 异常命中 ${totalHits} 次（攻击拦截 ${attackHits} · 反代异常 ${proxyHits} · 节点/登录 ${infraAuthHits}）· 点击查看详情日志`;
+      logsBtn.setAttribute('title', tipSummary);
+      logsBtn.dataset.navTipTitle = `近 24h 异常命中 ${totalHits} 次`;
+      logsBtn.dataset.navTipDetail = `攻击拦截 ${attackHits} · 反代异常 ${proxyHits} · 节点/登录 ${infraAuthHits}`;
+      logsBtn.dataset.navTipFoot = permTotal > 0
+        ? `已永久归档攻击事件 ${permTotal} 条 · 点击查看详情日志`
+        : '点击查看详情日志';
+      logsBtn.dataset.navTipTone = attackHits > 0 ? 'danger' : totalHits > 0 ? 'warn' : 'muted';
+    }
+  } else if (state.pveSummary) {
+    const pveBadge = shell.querySelector('[data-nav-badge="pve"]');
+    if (pveBadge) {
+      const pveRunning = Number(state.pveSummary.vmsRunning || 0) + Number(state.pveSummary.lxcRunning || 0);
+      const pveTotal = Number(state.pveSummary.vmsTotal || 0) + Number(state.pveSummary.lxcTotal || 0);
+      if (pveTotal > 0) {
+        pveBadge.textContent = `${pveRunning}/${pveTotal}`;
+        pveBadge.style.display = '';
+      } else {
+        pveBadge.style.display = 'none';
+      }
+    }
   }
+}
+
+function hideNavFloatTip() {
+  const el = document.getElementById('navFloatTip');
+  if (el) el.classList.remove('visible');
+}
+
+function showNavFloatTip(anchorEl) {
+  const title = anchorEl?.dataset?.navTipTitle;
+  if (!title) return;
+  let tip = document.getElementById('navFloatTip');
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.id = 'navFloatTip';
+    tip.className = 'nav-float-tip';
+    tip.setAttribute('role', 'tooltip');
+    document.body.appendChild(tip);
+  }
+  const tone = anchorEl.dataset.navTipTone || 'muted';
+  const dotCls = tone === 'danger' ? 'danger' : tone === 'warn' ? 'warn' : '';
+  tip.innerHTML = `
+    <div class="nav-float-tip-head">
+      <span class="pulse-dot ${dotCls}"></span>
+      <span>${esc(title)}</span>
+    </div>
+    <div class="nav-float-tip-body">${esc(anchorEl.dataset.navTipDetail || '')}</div>
+    <div class="nav-float-tip-foot">${esc(anchorEl.dataset.navTipFoot || '')}</div>
+  `;
+  const rect = anchorEl.getBoundingClientRect();
+  const top = Math.max(12, Math.min(window.innerHeight - 96, rect.top + rect.height / 2 - 36));
+  const left = Math.min(window.innerWidth - 292, rect.right + 12);
+  tip.style.top = `${top}px`;
+  tip.style.left = `${left}px`;
+  tip.classList.add('visible');
 }
 
 function mountShell(state) {
@@ -458,9 +588,16 @@ function mountShell(state) {
   shell?.querySelectorAll('[data-nav-view]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const target = btn.getAttribute('data-nav-view');
+      hideNavFloatTip();
       closeMobileNav();
       store.navigate(target);
     });
+    if (btn.getAttribute('data-nav-view') === 'logs') {
+      btn.addEventListener('mouseenter', () => showNavFloatTip(btn));
+      btn.addEventListener('mouseleave', hideNavFloatTip);
+      btn.addEventListener('focus', () => showNavFloatTip(btn));
+      btn.addEventListener('blur', hideNavFloatTip);
+    }
   });
 
   document.getElementById('btnToggleSidebar')?.addEventListener('click', () => {

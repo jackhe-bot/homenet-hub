@@ -1,6 +1,9 @@
 import { hashPassword, verifyPassword } from '../auth.mjs';
 import { readJsonBody, sendError, sendJson } from '../http-utils.mjs';
 
+// Constant-time scrypt placeholder so unknown-user logins take equivalent CPU time
+const DUMMY_PASSWORD_HASH = hashPassword('homenet-dummy-timing-guard-v1');
+
 export async function handleAuthRoutes(ctx) {
   const { req, res, pathname, url, config, db, auth, user } = ctx;
   const method = req.method;
@@ -9,8 +12,9 @@ export async function handleAuthRoutes(ctx) {
   if (method === 'GET' && pathname === '/api/auth/status') {
     const settings = db.getSettings();
     const setupRequired = auth.isSetupRequired();
+    const isAuthenticated = Boolean(user);
     return sendJson(res, 200, {
-      authenticated: Boolean(user),
+      authenticated: isAuthenticated,
       setupRequired,
       user: user
         ? {
@@ -28,9 +32,9 @@ export async function handleAuthRoutes(ctx) {
       app: {
         name: config.appName,
         version: config.version,
-        baseUrl: settings.baseUrl || config.baseUrl || '',
-        openluckyPublicUrl: settings.openluckyPublicUrl || config.openlucky.publicUrl || '',
-        headplanePublicUrl: settings.headplanePublicUrl || config.headscale.headplanePublicUrl || '',
+        baseUrl: isAuthenticated ? (settings.baseUrl || config.baseUrl || '') : '',
+        openluckyPublicUrl: isAuthenticated ? (settings.openluckyPublicUrl || config.openlucky.publicUrl || '') : '',
+        headplanePublicUrl: isAuthenticated ? (settings.headplanePublicUrl || config.headscale.headplanePublicUrl || '') : '',
         demoMode: config.demoMode,
       },
     });
@@ -93,6 +97,19 @@ export async function handleAuthRoutes(ctx) {
     }
     const rate = auth.checkLoginRateLimit(req);
     if (!rate.allowed) {
+      db.recordSecurityEvent({
+        category: 'attack',
+        source: 'auth',
+        severity: 'danger',
+        host: String(req.headers.host || '').split(':')[0],
+        method: 'POST',
+        path: '/api/auth/login',
+        statusCode: 429,
+        clientIp: rate.ip || '',
+        title: '登录暴破触发 IP 限速拦截 (429)',
+        detail: `来源 IP ${rate.ip || 'unknown'} 在限速窗口内失败过多，已触发防爆破限速拦截 (Retry-After: ${rate.retryAfterSec}s)`,
+        retentionTier: 'permanent',
+      });
       return sendJson(
         res,
         429,
@@ -110,8 +127,24 @@ export async function handleAuthRoutes(ctx) {
     const password = String(body.password || '');
 
     const account = db.getUserByUsername(username);
-    if (!account || !verifyPassword(password, account.password_hash)) {
+    const passwordOk = account
+      ? verifyPassword(password, account.password_hash)
+      : (verifyPassword(password, DUMMY_PASSWORD_HASH), false);
+    if (!account || !passwordOk) {
       auth.recordLoginFailure(rate.ip);
+      db.recordSecurityEvent({
+        category: 'auth_fail',
+        source: 'auth',
+        severity: 'warn',
+        host: String(req.headers.host || '').split(':')[0],
+        method: 'POST',
+        path: '/api/auth/login',
+        statusCode: 401,
+        clientIp: rate.ip || '',
+        title: `管理员登录认证失败 (${username || 'anonymous'})`,
+        detail: '管理端登录用户名或密码校验失败',
+        retentionTier: 'standard',
+      });
       db.addAudit({
         actor: username || 'anonymous',
         module: 'auth',

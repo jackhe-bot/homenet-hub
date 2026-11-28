@@ -4,7 +4,7 @@
 
 import { apiGet } from './api.js';
 
-const VALID_VIEWS = new Set(['overview', 'vps-sub', 'mesh', 'openlucky', 'settings']);
+const VALID_VIEWS = new Set(['overview', 'vps-sub', 'mesh', 'openlucky', 'pve', 'logs', 'settings']);
 
 function readInitialView() {
   const hash = (window.location.hash || '').replace(/^#\/?/, '').split('?')[0].trim();
@@ -17,10 +17,11 @@ let state = {
   setupRequired: false,
   user: null,
   oidc: { enabled: false, providerName: 'SSO', loginUrl: '/auth/oidc/login' },
-  app: { name: 'HomeNet Hub', version: '1.0.0', baseUrl: '', openluckyPublicUrl: '', headplanePublicUrl: '', demoMode: false },
+  app: { name: 'HomeNet Hub', version: '1.0.0', baseUrl: '', openluckyPublicUrl: '', headplanePublicUrl: '', pvePublicUrl: '', demoMode: false },
   currentView: readInitialView(),
   overview: null,
   overviewLoading: false,
+  pveSummary: null,
   sidebarCollapsed: localStorage.getItem('homenet.sidebarCollapsed') === '1',
 };
 
@@ -83,6 +84,7 @@ export async function refreshAuth() {
       baseUrl: data?.app?.baseUrl || '',
       openluckyPublicUrl: data?.app?.openluckyPublicUrl || '',
       headplanePublicUrl: data?.app?.headplanePublicUrl || '',
+      pvePublicUrl: data?.app?.pvePublicUrl || '',
       demoMode: Boolean(data?.app?.demoMode),
     },
   });
@@ -96,6 +98,9 @@ export async function refreshOverview() {
     const nextApp = { ...state.app };
     if (overview?.integrations?.openlucky?.publicUrl) {
       nextApp.openluckyPublicUrl = overview.integrations.openlucky.publicUrl;
+    }
+    if (overview?.integrations?.pve?.publicUrl) {
+      nextApp.pvePublicUrl = overview.integrations.pve.publicUrl;
     }
     store.set({
       overview,

@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { isValidHttpUrl } from './http-utils.mjs';
+
+const SAFE_DIRECT_DOMAIN_RE = /^[a-z0-9*._-]{1,253}$/i;
 
 const DEFAULT_SETTINGS = {
   baseUrl: '',
@@ -15,6 +18,9 @@ const DEFAULT_SETTINGS = {
   openluckyPublicUrl: '',
   headplanePublicUrl: '',
   customDirectDomains: [],
+  certAutoRenewEnabled: true,
+  certRenewBeforeDays: 15,
+  logRetentionDays: 7,
 };
 
 function normalizeMaxDevices(val) {
@@ -28,6 +34,77 @@ export function maskSecret(value) {
   if (!str) return '';
   if (str.length <= 8) return '****';
   return `${str.slice(0, 4)}****${str.slice(-4)}`;
+}
+
+export function maskPveApiToken(value) {
+  const str = String(value || '').trim();
+  if (!str) return '';
+  const eq = str.indexOf('=');
+  if (eq > 0) {
+    return `${str.slice(0, eq)}=****`;
+  }
+  return maskSecret(str);
+}
+
+function normalizeProtectedVmids(input) {
+  const rawList = Array.isArray(input)
+    ? input
+    : typeof input === 'string'
+      ? input.split(/[,;\s]+/)
+      : [];
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    const s = String(item ?? '').trim();
+    if (!/^\d+$/.test(s)) continue;
+    const n = Number.parseInt(s, 10);
+    if (Number.isInteger(n) && n >= 100 && n <= 999999999 && !seen.has(n)) {
+      seen.add(n);
+      out.push(n);
+    }
+  }
+  return out;
+}
+
+function formatProtectedVmids(input) {
+  return normalizeProtectedVmids(input).join(',');
+}
+
+function normalizeVmIpHints(input) {
+  const out = {};
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    for (const [k, v] of Object.entries(input)) {
+      const idStr = String(k ?? '').trim();
+      const ipStr = String(v ?? '').trim();
+      if (!/^\d+$/.test(idStr) || !ipStr || /[\x00-\x1f\x7f\s]/.test(ipStr)) continue;
+      const vmid = Number.parseInt(idStr, 10);
+      if (vmid >= 100 && vmid <= 999999999) {
+        out[String(vmid)] = ipStr.slice(0, 64);
+      }
+    }
+    return out;
+  }
+  if (typeof input === 'string') {
+    for (const part of input.split(',')) {
+      const trimmed = part.trim();
+      const eq = trimmed.indexOf('=');
+      if (eq <= 0) continue;
+      const idStr = trimmed.slice(0, eq).trim();
+      const ipStr = trimmed.slice(eq + 1).trim();
+      if (!/^\d+$/.test(idStr) || !ipStr || /[\x00-\x1f\x7f\s]/.test(ipStr)) continue;
+      const vmid = Number.parseInt(idStr, 10);
+      if (vmid >= 100 && vmid <= 999999999) {
+        out[String(vmid)] = ipStr.slice(0, 64);
+      }
+    }
+  }
+  return out;
+}
+
+function formatVmIpHints(input) {
+  return Object.entries(normalizeVmIpHints(input))
+    .map(([k, v]) => `${k}=${v}`)
+    .join(',');
 }
 
 export function generateId(prefix) {
@@ -218,6 +295,44 @@ export class HubDatabase {
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         value_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS security_events (
+        id TEXT PRIMARY KEY,
+        dedupe_key TEXT UNIQUE,
+        created_at TEXT NOT NULL,
+        category TEXT NOT NULL,
+        source TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        host TEXT NOT NULL DEFAULT '',
+        listener TEXT NOT NULL DEFAULT '',
+        method TEXT NOT NULL DEFAULT '',
+        path TEXT NOT NULL DEFAULT '',
+        status_code INTEGER NOT NULL DEFAULT 0,
+        client_ip TEXT NOT NULL DEFAULT '',
+        duration_ms REAL NOT NULL DEFAULT 0,
+        title TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        retention_tier TEXT NOT NULL DEFAULT 'standard',
+        pinned INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sec_events_time ON security_events(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_sec_events_cat ON security_events(category, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_sec_events_ret ON security_events(retention_tier, pinned, created_at);
+
+      CREATE TABLE IF NOT EXISTS pve_hosts (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        api_token TEXT NOT NULL DEFAULT '',
+        tls_insecure INTEGER NOT NULL DEFAULT 0,
+        public_url TEXT NOT NULL DEFAULT '',
+        protected_vmids TEXT NOT NULL DEFAULT '',
+        vm_ip_hints TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
       );
     `);
 
@@ -459,14 +574,177 @@ export class HubDatabase {
       });
     }
 
+    this._seedDemoSecurityEventsIfEmpty();
+
     this.addAudit({
       actor: 'system',
       module: 'system',
       action: 'demo_seed',
       target: 'database',
-      detail: 'Seeded sanitized demo nodes, subscriptions, and traffic curves',
+      detail: 'Seeded sanitized demo nodes, subscriptions, security events, and traffic curves',
       status: 'ok',
     });
+  }
+
+  _seedDemoSecurityEventsIfEmpty() {
+    const cnt = this.db.prepare('SELECT COUNT(*) AS cnt FROM security_events').get().cnt;
+    if (cnt > 0) return;
+
+    const now = Date.now();
+    const agoMin = (m) => new Date(now - m * 60 * 1000).toISOString();
+    const agoHour = (h) => new Date(now - h * 3600 * 1000).toISOString();
+    const agoDay = (d) => new Date(now - d * 86400 * 1000).toISOString();
+
+    const demoEvents = [
+      {
+        id: 'evt_demo_waf_sqli',
+        dedupeKey: 'demo:waf:sqli:ai.example.com',
+        createdAt: agoMin(25),
+        category: 'attack',
+        source: 'waf',
+        severity: 'danger',
+        host: 'ai.example.com',
+        listener: 'default',
+        method: 'GET',
+        path: '/api/v1/chat?id=1%20UNION%20SELECT%201,2',
+        statusCode: 403,
+        clientIp: '198.51.100.88',
+        durationMs: 4.2,
+        title: 'WAF 拦截 SQL 注入尝试 (CRS 942100)',
+        detail: 'ModSecurity OWASP CRS 命中 SQL Injection 规则 942100，已在边缘网关阻断并返回 HTTP 403。',
+        retentionTier: 'permanent',
+      },
+      {
+        id: 'evt_demo_waf_env',
+        dedupeKey: 'demo:waf:probe:edge.example.com',
+        createdAt: agoHour(2),
+        category: 'attack',
+        source: 'waf',
+        severity: 'danger',
+        host: 'edge.example.com',
+        listener: 'default',
+        method: 'GET',
+        path: '/.env.production',
+        statusCode: 403,
+        clientIp: '203.0.113.45',
+        durationMs: 2.1,
+        title: 'WAF 拦截敏感路径探测 (.env)',
+        detail: 'ModSecurity OWASP CRS 命中敏感文件访问规则 930130，自动阻断恶意扫描。',
+        retentionTier: 'permanent',
+      },
+      {
+        id: 'evt_demo_waf_archive_10d',
+        dedupeKey: 'demo:waf:traversal:media.example.com:10d',
+        createdAt: agoDay(10),
+        category: 'attack',
+        source: 'waf',
+        severity: 'danger',
+        host: 'media.example.com',
+        listener: 'default',
+        method: 'POST',
+        path: '/cgi-bin/..%2f..%2fetc/passwd',
+        statusCode: 403,
+        clientIp: '192.0.2.91',
+        durationMs: 3.6,
+        title: 'WAF 拦截路径遍历攻击 (10天前永久归档)',
+        detail: 'ModSecurity OWASP CRS 命中路径穿越规则 930100。该记录已超过 7 天滚动周期，按攻击留存策略永久保留。',
+        retentionTier: 'permanent',
+      },
+      {
+        id: 'evt_demo_auth_bruteforce',
+        dedupeKey: 'demo:auth:bruteforce:hub.example.com',
+        createdAt: agoHour(3),
+        category: 'attack',
+        source: 'auth',
+        severity: 'danger',
+        host: 'hub.example.com',
+        listener: 'default',
+        method: 'POST',
+        path: '/api/auth/login',
+        statusCode: 429,
+        clientIp: '198.51.100.201',
+        durationMs: 1.8,
+        title: '登录暴破触发 IP 限速拦截 (429)',
+        detail: '来源 IP 在 15 分钟内连续密码错误达到限速阈值，已触发防爆破拦截并永久归档。',
+        retentionTier: 'permanent',
+      },
+      {
+        id: 'evt_demo_proxy_502',
+        dedupeKey: 'demo:proxy:502:nas.example.com',
+        createdAt: agoMin(42),
+        category: 'proxy_error',
+        source: 'openlucky',
+        severity: 'danger',
+        host: 'nas.example.com',
+        listener: 'default',
+        method: 'GET',
+        path: '/webapi/entry.cgi',
+        statusCode: 502,
+        clientIp: '203.0.113.18',
+        durationMs: 128.5,
+        title: '反代上游连接拒绝 (HTTP 502)',
+        detail: 'OpenLucky 转发至内网后端 10.0.0.20:5000 失败 (connection refused)，请检查目标服务存活状态。',
+        retentionTier: 'standard',
+      },
+      {
+        id: 'evt_demo_proxy_504',
+        dedupeKey: 'demo:proxy:504:ai.example.com',
+        createdAt: agoHour(5),
+        category: 'proxy_error',
+        source: 'openlucky',
+        severity: 'warn',
+        host: 'ai.example.com',
+        listener: 'default',
+        method: 'POST',
+        path: '/api/v1/completions',
+        statusCode: 504,
+        clientIp: '198.51.100.64',
+        durationMs: 60012,
+        title: '反代上游响应超时 (HTTP 504)',
+        detail: '后端服务在 60s response_timeout 窗口内未返回响应头，网关已终止本次连接。',
+        retentionTier: 'standard',
+      },
+      {
+        id: 'evt_demo_sub_limit',
+        dedupeKey: 'demo:sub:device_limit:sub_main_demo',
+        createdAt: agoHour(6),
+        category: 'sub_limit',
+        source: 'sub',
+        severity: 'warn',
+        host: '主力设备订阅',
+        listener: 'default',
+        method: 'GET',
+        path: '/sub/[redacted]',
+        statusCode: 403,
+        clientIp: '192.0.2.77',
+        durationMs: 3.4,
+        title: '订阅设备并发数超限拦截 (403)',
+        detail: '订阅「主力设备订阅」活跃设备已达上限 (3/3)，新设备 FlClash 拉取请求已被风控阻断。',
+        retentionTier: 'standard',
+      },
+      {
+        id: 'evt_demo_vps_offline',
+        dedupeKey: 'demo:vps:offline:node_jp_demo',
+        createdAt: agoHour(9),
+        category: 'vps_offline',
+        source: 'vps',
+        severity: 'danger',
+        host: 'jp.example.com',
+        listener: 'udp',
+        method: 'PROBE',
+        path: 'hysteria2://jp.example.com:8443',
+        statusCode: 0,
+        clientIp: '192.0.2.10',
+        durationMs: 3500,
+        title: 'VPS 节点探针掉线告警: JP-Demo',
+        detail: '节点 JP-Demo (jp.example.com:8443) TCP 连通性探针超时 (3500ms)，状态已标记为 offline。',
+        retentionTier: 'standard',
+      },
+    ];
+
+    for (const evt of demoEvents) {
+      this.recordSecurityEvent(evt);
+    }
   }
 
   // ==================== Users & Sessions ====================
@@ -651,6 +929,18 @@ export class HubDatabase {
       err.statusCode = 400;
       throw err;
     }
+    const adapterEndpoint = String(input.adapterEndpoint || '').trim();
+    if (adapterEndpoint && !isValidHttpUrl(adapterEndpoint, { allowEmpty: false })) {
+      const err = new Error('adapterEndpoint must be a valid http:// or https:// URL');
+      err.statusCode = 400;
+      throw err;
+    }
+    const portNum = Number(input.port ?? 443);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      const err = new Error('Node port must be an integer between 1 and 65535');
+      err.statusCode = 400;
+      throw err;
+    }
 
     this.db
       .prepare(`
@@ -733,6 +1023,23 @@ export class HubDatabase {
   updateNode(id, patch = {}) {
     const existing = this.getNodeWithSecret(id);
     if (!existing) return null;
+
+    if (patch.adapterEndpoint !== undefined) {
+      const ep = String(patch.adapterEndpoint || '').trim();
+      if (ep && !isValidHttpUrl(ep, { allowEmpty: false })) {
+        const err = new Error('adapterEndpoint must be a valid http:// or https:// URL');
+        err.statusCode = 400;
+        throw err;
+      }
+    }
+    if (patch.port !== undefined) {
+      const p = Number(patch.port);
+      if (!Number.isInteger(p) || p < 1 || p > 65535) {
+        const err = new Error('Node port must be an integer between 1 and 65535');
+        err.statusCode = 400;
+        throw err;
+      }
+    }
 
     const map = {
       name: ['name', (v) => String(v).trim()],
@@ -1386,6 +1693,681 @@ export class HubDatabase {
     }));
   }
 
+  // ==================== Security Events & Retention Engine ====================
+
+  _getLogRetentionDays() {
+    const row = this.db.prepare("SELECT value_json FROM settings WHERE key = 'logRetentionDays'").get();
+    if (!row) return DEFAULT_SETTINGS.logRetentionDays;
+    try {
+      const n = Number(JSON.parse(row.value_json));
+      if (!Number.isFinite(n) || n < 1) return DEFAULT_SETTINGS.logRetentionDays;
+      return Math.min(30, Math.max(1, Math.round(n)));
+    } catch {
+      return DEFAULT_SETTINGS.logRetentionDays;
+    }
+  }
+
+  _rowToSecurityEvent(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      dedupeKey: row.dedupe_key || '',
+      createdAt: row.created_at,
+      category: row.category,
+      source: row.source,
+      severity: row.severity,
+      host: row.host || '',
+      listener: row.listener || '',
+      method: row.method || '',
+      path: row.path || '',
+      statusCode: Number(row.status_code || 0),
+      clientIp: row.client_ip || '',
+      durationMs: Number(row.duration_ms || 0),
+      title: row.title || '',
+      detail: row.detail || '',
+      retentionTier: row.retention_tier === 'permanent' ? 'permanent' : 'standard',
+      pinned: Boolean(row.pinned),
+    };
+  }
+
+  recordSecurityEvent(evt = {}) {
+    const allowedCategories = new Set([
+      'attack',
+      'proxy_error',
+      'auth_fail',
+      'vps_offline',
+      'sub_limit',
+      'cert',
+      'system',
+    ]);
+    const allowedSources = new Set([
+      'waf',
+      'openlucky',
+      'auth',
+      'vps',
+      'sub',
+      'mesh',
+      'scheduler',
+    ]);
+    const allowedSeverities = new Set(['danger', 'warn', 'info']);
+
+    const rawCategory = String(evt.category || 'system').trim().toLowerCase();
+    const category = allowedCategories.has(rawCategory) ? rawCategory : 'system';
+    const rawSource = String(evt.source || 'scheduler').trim().toLowerCase();
+    const source = allowedSources.has(rawSource) ? rawSource : 'scheduler';
+    const rawSeverity = String(evt.severity || 'warn').trim().toLowerCase();
+    const severity = allowedSeverities.has(rawSeverity) ? rawSeverity : 'warn';
+
+    // Iron rule: attack events, WAF events, or explicitly permanent events are ALWAYS permanent
+    const requestedTier = String(evt.retentionTier ?? evt.retention_tier ?? '').trim().toLowerCase();
+    const retentionTier =
+      category === 'attack' || source === 'waf' || requestedTier === 'permanent'
+        ? 'permanent'
+        : 'standard';
+
+    const id = String(evt.id || generateId('evt')).trim();
+    const rawDedupe = String(evt.dedupeKey ?? evt.dedupe_key ?? '').trim();
+    const dedupeKey = rawDedupe
+      ? rawDedupe.slice(0, 220)
+      : `${id}:${crypto.randomBytes(4).toString('hex')}`;
+
+    const rawCreatedAt = evt.createdAt ?? evt.created_at;
+    let createdAt = nowIso();
+    if (rawCreatedAt) {
+      const parsedMs =
+        typeof rawCreatedAt === 'number' ? rawCreatedAt : Date.parse(String(rawCreatedAt));
+      if (Number.isFinite(parsedMs) && parsedMs > 0) {
+        createdAt = new Date(parsedMs).toISOString();
+      }
+    }
+
+    const host = String(evt.host || '').trim().slice(0, 255);
+    const listener = String(evt.listener || '').trim().slice(0, 32);
+    const method = String(evt.method || '').trim().toUpperCase().slice(0, 16);
+    const reqPath = String(evt.path || '').trim().slice(0, 512);
+    const statusCode = Math.max(0, Math.round(Number(evt.statusCode ?? evt.status_code ?? 0) || 0));
+    const clientIp = String(evt.clientIp ?? evt.client_ip ?? '').trim().slice(0, 64);
+    const durationMs = Math.max(0, Number(evt.durationMs ?? evt.duration_ms ?? 0) || 0);
+    const title = String(evt.title || 'Security Event').trim().slice(0, 240);
+    const detail = String(evt.detail || '').trim().slice(0, 2000);
+    const pinned = evt.pinned ? 1 : 0;
+
+    const res = this.db
+      .prepare(`
+        INSERT OR IGNORE INTO security_events (
+          id, dedupe_key, created_at, category, source, severity,
+          host, listener, method, path, status_code, client_ip,
+          duration_ms, title, detail, retention_tier, pinned
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        id,
+        dedupeKey,
+        createdAt,
+        category,
+        source,
+        severity,
+        host,
+        listener,
+        method,
+        reqPath,
+        statusCode,
+        clientIp,
+        durationMs,
+        title,
+        detail,
+        retentionTier,
+        pinned
+      );
+
+    const row = this.db
+      .prepare('SELECT * FROM security_events WHERE dedupe_key = ?')
+      .get(dedupeKey);
+    const event = this._rowToSecurityEvent(row);
+    return {
+      ...(event || {
+        id,
+        dedupeKey,
+        createdAt,
+        category,
+        source,
+        severity,
+        host,
+        listener,
+        method,
+        path: reqPath,
+        statusCode,
+        clientIp,
+        durationMs,
+        title,
+        detail,
+        retentionTier,
+        pinned: Boolean(pinned),
+      }),
+      inserted: Number(res.changes || 0) > 0,
+    };
+  }
+
+  setSecurityEventPinned(id, pinned) {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) return null;
+    const val = pinned ? 1 : 0;
+    const res = this.db
+      .prepare('UPDATE security_events SET pinned = ? WHERE id = ?')
+      .run(val, cleanId);
+    if (!res.changes) return null;
+    const row = this.db.prepare('SELECT * FROM security_events WHERE id = ?').get(cleanId);
+    return this._rowToSecurityEvent(row);
+  }
+
+  getSecuritySummary24h(nowMs = Date.now()) {
+    const cutoff24h = new Date(nowMs - 24 * 3600 * 1000).toISOString();
+    const row = this.db
+      .prepare(`
+        SELECT
+          COUNT(*) AS total,
+          SUM(CASE WHEN category = 'attack' THEN 1 ELSE 0 END) AS attack_hits,
+          SUM(CASE WHEN category = 'proxy_error' THEN 1 ELSE 0 END) AS proxy_errors,
+          SUM(CASE WHEN category IN ('auth_fail', 'vps_offline', 'sub_limit', 'cert', 'system') THEN 1 ELSE 0 END) AS infra_auth_errors
+        FROM security_events
+        WHERE created_at >= ?
+      `)
+      .get(cutoff24h);
+
+    const permRow = this.db
+      .prepare(`
+        SELECT
+          SUM(CASE WHEN retention_tier = 'permanent' THEN 1 ELSE 0 END) AS permanent_attacks,
+          SUM(CASE WHEN retention_tier = 'permanent' OR pinned = 1 THEN 1 ELSE 0 END) AS permanent_total
+        FROM security_events
+      `)
+      .get();
+
+    return {
+      anomalyHits24h: Number(row?.total || 0),
+      attackHits24h: Number(row?.attack_hits || 0),
+      proxyErrors24h: Number(row?.proxy_errors || 0),
+      infraAuthErrors24h: Number(row?.infra_auth_errors || 0),
+      permanentAttackTotal: Number(permRow?.permanent_attacks || 0),
+      permanentTotal: Number(permRow?.permanent_total || 0),
+    };
+  }
+
+  listSecurityEvents({
+    hours = 24,
+    category = 'all',
+    source = 'all',
+    severity = 'all',
+    retentionTier = 'all',
+    search = '',
+    limit = 200,
+  } = {}) {
+    const safeLimit = Math.min(500, Math.max(1, Math.round(Number(limit) || 200)));
+    const parsedHours =
+      hours === 'all' || hours === '' || hours === null || hours === undefined
+        ? hours === 'all'
+          ? 0
+          : 24
+        : Number(hours);
+    const effectiveHours = Number.isFinite(parsedHours) && parsedHours > 0 ? parsedHours : 0;
+    const cutoffIso =
+      effectiveHours > 0 ? new Date(Date.now() - effectiveHours * 3600 * 1000).toISOString() : '';
+
+    // Window-scoped summary (so KPI cards & insight strip always reflect the selected time window)
+    const winWhere = [];
+    const winParams = [];
+    if (cutoffIso) {
+      winWhere.push('created_at >= ?');
+      winParams.push(cutoffIso);
+    }
+    const winWhereSql = winWhere.length ? `WHERE ${winWhere.join(' AND ')}` : '';
+
+    const countsRow = this.db
+      .prepare(`
+        SELECT
+          COUNT(*) AS total,
+          SUM(CASE WHEN category = 'attack' THEN 1 ELSE 0 END) AS attack_count,
+          SUM(CASE WHEN category = 'proxy_error' THEN 1 ELSE 0 END) AS proxy_error_count,
+          SUM(CASE WHEN category IN ('auth_fail', 'cert', 'system') THEN 1 ELSE 0 END) AS auth_fail_count,
+          SUM(CASE WHEN category IN ('vps_offline', 'sub_limit') THEN 1 ELSE 0 END) AS infra_limit_count
+        FROM security_events
+        ${winWhereSql}
+      `)
+      .get(...winParams);
+
+    const permCountsRow = this.db
+      .prepare(`
+        SELECT
+          SUM(CASE WHEN retention_tier = 'permanent' OR pinned = 1 THEN 1 ELSE 0 END) AS permanent_count,
+          SUM(CASE WHEN retention_tier = 'permanent' THEN 1 ELSE 0 END) AS permanent_attack_total
+        FROM security_events
+      `)
+      .get();
+
+    const topHostsRows = this.db
+      .prepare(`
+        SELECT
+          host,
+          COUNT(*) AS cnt,
+          SUM(CASE WHEN category = 'attack' THEN 1 ELSE 0 END) AS attack_cnt
+        FROM security_events
+        ${winWhereSql ? `${winWhereSql} AND host != ''` : "WHERE host != ''"}
+        GROUP BY host
+        ORDER BY cnt DESC, host ASC
+        LIMIT 5
+      `)
+      .all(...winParams);
+
+    const statusRows = this.db
+      .prepare(`
+        SELECT
+          status_code,
+          COUNT(*) AS cnt
+        FROM security_events
+        ${winWhereSql ? `${winWhereSql} AND status_code > 0` : 'WHERE status_code > 0'}
+        GROUP BY status_code
+        ORDER BY cnt DESC, status_code ASC
+        LIMIT 10
+      `)
+      .all(...winParams);
+
+    // Filtered items query
+    const where = [...winWhere];
+    const params = [...winParams];
+
+    const catStr = String(category || 'all').trim().toLowerCase();
+    if (catStr && catStr !== 'all') {
+      if (catStr === 'infra_limit') {
+        where.push("category IN ('vps_offline', 'sub_limit')");
+      } else if (catStr === 'auth_system') {
+        where.push("category IN ('auth_fail', 'cert', 'system')");
+      } else if (catStr.includes(',')) {
+        const cats = catStr
+          .split(',')
+          .map((c) => c.trim())
+          .filter(Boolean);
+        if (cats.length > 0) {
+          where.push(`category IN (${cats.map(() => '?').join(', ')})`);
+          params.push(...cats);
+        }
+      } else {
+        where.push('category = ?');
+        params.push(catStr);
+      }
+    }
+
+    const srcStr = String(source || 'all').trim().toLowerCase();
+    if (srcStr && srcStr !== 'all') {
+      where.push('source = ?');
+      params.push(srcStr);
+    }
+
+    const sevStr = String(severity || 'all').trim().toLowerCase();
+    if (sevStr && sevStr !== 'all') {
+      where.push('severity = ?');
+      params.push(sevStr);
+    }
+
+    const retStr = String(retentionTier || 'all').trim().toLowerCase();
+    if (retStr === 'permanent') {
+      where.push("(retention_tier = 'permanent' OR pinned = 1)");
+    } else if (retStr === 'standard') {
+      where.push("(retention_tier = 'standard' AND pinned = 0)");
+    }
+
+    const q = String(search || '').trim();
+    if (q) {
+      const like = `%${q.toLowerCase()}%`;
+      where.push(`(
+        lower(title) LIKE ? OR
+        lower(detail) LIKE ? OR
+        lower(host) LIKE ? OR
+        lower(path) LIKE ? OR
+        lower(client_ip) LIKE ? OR
+        lower(source) LIKE ? OR
+        lower(category) LIKE ? OR
+        CAST(status_code AS TEXT) LIKE ?
+      )`);
+      params.push(like, like, like, like, like, like, like, like);
+    }
+
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const filteredCountRow = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM security_events ${whereSql}`)
+      .get(...params);
+
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM security_events ${whereSql} ORDER BY created_at DESC, id DESC LIMIT ?`
+      )
+      .all(...params, safeLimit);
+
+    return {
+      hours: effectiveHours,
+      retentionDays: this._getLogRetentionDays(),
+      summary: {
+        total: Number(countsRow?.total || 0),
+        filteredTotal: Number(filteredCountRow?.cnt || 0),
+        attackCount: Number(countsRow?.attack_count || 0),
+        proxyErrorCount: Number(countsRow?.proxy_error_count || 0),
+        authFailCount: Number(countsRow?.auth_fail_count || 0),
+        infraLimitCount: Number(countsRow?.infra_limit_count || 0),
+        permanentCount: Number(permCountsRow?.permanent_count || 0),
+        permanentAttackTotal: Number(permCountsRow?.permanent_attack_total || 0),
+        topHosts: topHostsRows.map((r) => ({
+          host: r.host,
+          count: Number(r.cnt || 0),
+          attackCount: Number(r.attack_cnt || 0),
+        })),
+        statusCodes: statusRows.map((r) => ({
+          statusCode: Number(r.status_code || 0),
+          count: Number(r.cnt || 0),
+        })),
+      },
+      items: rows.map((r) => this._rowToSecurityEvent(r)),
+    };
+  }
+
+  pruneExpiredLogs(nowMs = Date.now()) {
+    const retentionDays = this._getLogRetentionDays();
+    const cutoffIso = new Date(nowMs - retentionDays * 86400 * 1000).toISOString();
+
+    // Iron rule: NEVER delete retention_tier = 'permanent' OR pinned = 1
+    const eventDel = this.db
+      .prepare(
+        "DELETE FROM security_events WHERE retention_tier = 'standard' AND pinned = 0 AND created_at < ?"
+      )
+      .run(cutoffIso);
+
+    const auditDel = this.db
+      .prepare('DELETE FROM audit_logs WHERE created_at < ?')
+      .run(cutoffIso);
+
+    const permRow = this.db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM security_events WHERE retention_tier = 'permanent' OR pinned = 1"
+      )
+      .get();
+
+    return {
+      prunedEvents: Number(eventDel.changes || 0),
+      prunedAudits: Number(auditDel.changes || 0),
+      retentionDays,
+      permanentKept: Number(permRow?.cnt || 0),
+    };
+  }
+
+  // ==================== PVE Hosts ====================
+
+  _rowToPveHost(row, { includeSecret = false, source = 'db' } = {}) {
+    if (!row) return null;
+    const base = {
+      id: row.id,
+      name: row.name,
+      url: row.url,
+      hasToken: Boolean(row.api_token),
+      tokenMasked: maskPveApiToken(row.api_token),
+      tlsInsecure: Boolean(row.tls_insecure),
+      publicUrl: row.public_url || '',
+      protectedVmids: normalizeProtectedVmids(row.protected_vmids),
+      vmIpHints: normalizeVmIpHints(row.vm_ip_hints),
+      enabled: Boolean(row.enabled),
+      source,
+      createdAt: row.created_at || '',
+      updatedAt: row.updated_at || '',
+    };
+    if (includeSecret) {
+      base.apiToken = row.api_token || '';
+    }
+    return base;
+  }
+
+  _getEnvDefaultPveHost(includeSecret = false) {
+    const pveCfg = this.config?.pve;
+    if (!pveCfg || !pveCfg.url) return null;
+    return this._rowToPveHost(
+      {
+        id: 'env_default',
+        name: 'PVE (ENV)',
+        url: pveCfg.url,
+        api_token: pveCfg.apiToken || '',
+        tls_insecure: pveCfg.tlsInsecure ? 1 : 0,
+        public_url: pveCfg.publicUrl || '',
+        protected_vmids: formatProtectedVmids(pveCfg.protectedVmids || []),
+        vm_ip_hints: formatVmIpHints(pveCfg.vmIpHints || {}),
+        enabled: 1,
+        created_at: '',
+        updated_at: '',
+      },
+      { includeSecret, source: 'env' }
+    );
+  }
+
+  listPveHosts() {
+    const rows = this.db
+      .prepare('SELECT * FROM pve_hosts ORDER BY created_at ASC, name ASC')
+      .all();
+    if (rows.length > 0) {
+      return rows.map((r) => this._rowToPveHost(r, { includeSecret: false, source: 'db' }));
+    }
+    const envHost = this._getEnvDefaultPveHost(false);
+    return envHost ? [envHost] : [];
+  }
+
+  listPveHostsWithSecrets() {
+    const rows = this.db
+      .prepare('SELECT * FROM pve_hosts ORDER BY created_at ASC, name ASC')
+      .all();
+    if (rows.length > 0) {
+      return rows.map((r) => this._rowToPveHost(r, { includeSecret: true, source: 'db' }));
+    }
+    const envHost = this._getEnvDefaultPveHost(true);
+    return envHost ? [envHost] : [];
+  }
+
+  getPveHost(id) {
+    const row = this.db.prepare('SELECT * FROM pve_hosts WHERE id = ?').get(String(id || ''));
+    if (row) return this._rowToPveHost(row, { includeSecret: false, source: 'db' });
+    if (id === 'env_default') return this._getEnvDefaultPveHost(false);
+    return null;
+  }
+
+  getPveHostWithSecret(id) {
+    const row = this.db.prepare('SELECT * FROM pve_hosts WHERE id = ?').get(String(id || ''));
+    if (row) return this._rowToPveHost(row, { includeSecret: true, source: 'db' });
+    if (id === 'env_default') return this._getEnvDefaultPveHost(true);
+    return null;
+  }
+
+  createPveHost(input = {}) {
+    const id = input.id ? String(input.id).trim() : generateId('pve');
+    const ts = nowIso();
+    const name = String(input.name || '')
+      .replace(/[\r\n\x00-\x1f\x7f]+/g, ' ')
+      .trim()
+      .slice(0, 64);
+    if (!name) {
+      const err = new Error('PVE host name is required');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const url = String(input.url || '').trim().replace(/\/+$/, '');
+    if (!isValidHttpUrl(url, { allowEmpty: false })) {
+      const err = new Error('PVE url must be a valid http:// or https:// URL');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const publicUrl = String(input.publicUrl || '').trim().replace(/\/+$/, '');
+    if (publicUrl && !isValidHttpUrl(publicUrl, { allowEmpty: false })) {
+      const err = new Error('PVE publicUrl must be a valid http:// or https:// URL');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const apiToken = String(input.apiToken || '').trim();
+    const tlsInsecure = input.tlsInsecure === true ? 1 : 0;
+    const protectedVmids = formatProtectedVmids(input.protectedVmids);
+    const vmIpHints = formatVmIpHints(input.vmIpHints);
+    const enabled = input.enabled === false ? 0 : 1;
+
+    this.db
+      .prepare(`
+        INSERT INTO pve_hosts (
+          id, name, url, api_token, tls_insecure, public_url,
+          protected_vmids, vm_ip_hints, enabled, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        id,
+        name,
+        url,
+        apiToken,
+        tlsInsecure,
+        publicUrl,
+        protectedVmids,
+        vmIpHints,
+        enabled,
+        ts,
+        ts
+      );
+
+    return this.getPveHost(id);
+  }
+
+  updatePveHost(id, patch = {}) {
+    const targetId = String(id || '').trim();
+    let existingRow = this.db.prepare('SELECT * FROM pve_hosts WHERE id = ?').get(targetId);
+
+    // If patching virtual env_default, materialize it into SQLite first while keeping existing secret
+    if (!existingRow && targetId === 'env_default' && this.config?.pve?.url) {
+      const envHost = this._getEnvDefaultPveHost(true);
+      const ts = nowIso();
+      this.db
+        .prepare(`
+          INSERT INTO pve_hosts (
+            id, name, url, api_token, tls_insecure, public_url,
+            protected_vmids, vm_ip_hints, enabled, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          'env_default',
+          envHost.name,
+          envHost.url,
+          envHost.apiToken,
+          envHost.tlsInsecure ? 1 : 0,
+          envHost.publicUrl,
+          formatProtectedVmids(envHost.protectedVmids),
+          formatVmIpHints(envHost.vmIpHints),
+          1,
+          ts,
+          ts
+        );
+      existingRow = this.db.prepare('SELECT * FROM pve_hosts WHERE id = ?').get('env_default');
+    }
+
+    if (!existingRow) return null;
+
+    const sets = [];
+    const params = [];
+
+    if (patch.name !== undefined) {
+      const cleanName = String(patch.name || '')
+        .replace(/[\r\n\x00-\x1f\x7f]+/g, ' ')
+        .trim()
+        .slice(0, 64);
+      if (!cleanName) {
+        const err = new Error('PVE host name cannot be empty');
+        err.statusCode = 400;
+        throw err;
+      }
+      sets.push('name = ?');
+      params.push(cleanName);
+    }
+
+    if (patch.url !== undefined) {
+      const cleanUrl = String(patch.url || '').trim().replace(/\/+$/, '');
+      if (!isValidHttpUrl(cleanUrl, { allowEmpty: false })) {
+        const err = new Error('PVE url must be a valid http:// or https:// URL');
+        err.statusCode = 400;
+        throw err;
+      }
+      sets.push('url = ?');
+      params.push(cleanUrl);
+    }
+
+    if (patch.publicUrl !== undefined) {
+      const cleanPub = String(patch.publicUrl || '').trim().replace(/\/+$/, '');
+      if (cleanPub && !isValidHttpUrl(cleanPub, { allowEmpty: false })) {
+        const err = new Error('PVE publicUrl must be a valid http:// or https:// URL');
+        err.statusCode = 400;
+        throw err;
+      }
+      sets.push('public_url = ?');
+      params.push(cleanPub);
+    }
+
+    // Empty apiToken preserves existing secret unless clearApiToken is explicitly true
+    if (patch.apiToken !== undefined) {
+      const trimmedToken = String(patch.apiToken ?? '').trim();
+      if (trimmedToken !== '') {
+        sets.push('api_token = ?');
+        params.push(trimmedToken);
+      } else if (patch.clearApiToken === true) {
+        sets.push('api_token = ?');
+        params.push('');
+      }
+    } else if (patch.clearApiToken === true) {
+      sets.push('api_token = ?');
+      params.push('');
+    }
+
+    if (patch.tlsInsecure !== undefined) {
+      sets.push('tls_insecure = ?');
+      params.push(patch.tlsInsecure ? 1 : 0);
+    }
+
+    if (patch.protectedVmids !== undefined) {
+      sets.push('protected_vmids = ?');
+      params.push(formatProtectedVmids(patch.protectedVmids));
+    }
+
+    if (patch.vmIpHints !== undefined) {
+      sets.push('vm_ip_hints = ?');
+      params.push(formatVmIpHints(patch.vmIpHints));
+    }
+
+    if (patch.enabled !== undefined) {
+      sets.push('enabled = ?');
+      params.push(patch.enabled ? 1 : 0);
+    }
+
+    if (sets.length === 0) return this.getPveHost(targetId);
+
+    sets.push('updated_at = ?');
+    params.push(nowIso());
+    params.push(targetId);
+
+    this.db.prepare(`UPDATE pve_hosts SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    return this.getPveHost(targetId);
+  }
+
+  deletePveHost(id) {
+    const targetId = String(id || '').trim();
+    const row = this.db.prepare('SELECT id FROM pve_hosts WHERE id = ?').get(targetId);
+    if (!row) {
+      if (targetId === 'env_default' && this.config?.pve?.url) {
+        const err = new Error('Environment-configured PVE host cannot be deleted via UI');
+        err.statusCode = 400;
+        throw err;
+      }
+      return false;
+    }
+    this.db.prepare('DELETE FROM pve_hosts WHERE id = ?').run(targetId);
+    return true;
+  }
+
   // ==================== Settings ====================
 
   getSettings() {
@@ -1418,6 +2400,60 @@ export class HubDatabase {
           throw err;
         }
         cleanVal = Math.round(n);
+      } else if (key === 'certAutoRenewEnabled') {
+        if (typeof val !== 'boolean') {
+          const err = new Error('certAutoRenewEnabled must be a boolean');
+          err.statusCode = 400;
+          throw err;
+        }
+        cleanVal = val;
+      } else if (key === 'certRenewBeforeDays') {
+        const n = typeof val === 'boolean' || val === null || val === '' ? Number.NaN : Number(val);
+        if (!Number.isFinite(n) || n < 3 || n > 60) {
+          const err = new Error('certRenewBeforeDays must be between 3 and 60');
+          err.statusCode = 400;
+          throw err;
+        }
+        cleanVal = Math.round(n);
+      } else if (key === 'logRetentionDays') {
+        const n = typeof val === 'boolean' || val === null || val === '' ? Number.NaN : Number(val);
+        if (!Number.isFinite(n) || n < 1 || n > 30) {
+          const err = new Error('logRetentionDays must be between 1 and 30');
+          err.statusCode = 400;
+          throw err;
+        }
+        cleanVal = Math.round(n);
+      } else if (key === 'baseUrl' || key === 'openluckyPublicUrl' || key === 'headplanePublicUrl') {
+        const str = String(val ?? '').trim().replace(/\/+$/, '');
+        if (!isValidHttpUrl(str, { allowEmpty: true })) {
+          const err = new Error(`${key} must be an empty string or a valid http:// or https:// URL`);
+          err.statusCode = 400;
+          throw err;
+        }
+        cleanVal = str;
+      } else if (key === 'siteName') {
+        cleanVal = String(val ?? '')
+          .replace(/[\r\n\x00-\x1f\x7f]+/g, ' ')
+          .trim()
+          .slice(0, 80) || DEFAULT_SETTINGS.siteName;
+      } else if (key === 'customDirectDomains') {
+        if (!Array.isArray(val)) {
+          const err = new Error('customDirectDomains must be an array of domain strings');
+          err.statusCode = 400;
+          throw err;
+        }
+        const sanitized = [];
+        for (const rawItem of val) {
+          const d = String(rawItem ?? '').trim().toLowerCase();
+          if (!d) continue;
+          if (!SAFE_DIRECT_DOMAIN_RE.test(d)) {
+            const err = new Error(`Invalid domain in customDirectDomains: ${d.slice(0, 64)}`);
+            err.statusCode = 400;
+            throw err;
+          }
+          sanitized.push(d);
+        }
+        cleanVal = sanitized;
       }
       upsert.run(key, JSON.stringify(cleanVal));
     }

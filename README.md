@@ -1,40 +1,63 @@
 # HomeNet Hub
 
 > 零外部依赖的 Node.js 24 + 原生 SQLite 自托管 HomeLab 网络基础设施控制平面。  
-> 基于 **Apple HIG Liquid Glass × Google Material 3 Expressive** 明暗双主题 Bento 卡片设计语言，统一管理 **VPS 节点与 Clash Verge 订阅流量引擎**、**Tailscale / Headscale 私有组网** 与 **OpenLucky 反向代理及 SSL 证书**。
+> 基于 **Apple HIG Liquid Glass × Google Material 3 Expressive** 明暗双主题 Bento 卡片设计语言，统一管理 **VPS 节点与 Clash Verge 订阅流量引擎**、**Tailscale / Headscale 私有组网**、**OpenLucky 反向代理与 ModSecurity WAF 联动**、**SSL 证书自动续订守护**、**Proxmox VE (PVE) 虚拟机/容器与零依赖安全 VNC 控制台** 以及 **统一异常与安全日志中心**。
 
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B%20(Zero%20Deps)-339933)](#快速开始5-分钟部署)
 [![SQLite](https://img.shields.io/badge/Database-node%3Asqlite%20WAL-003B57)](#核心特性)
+[![Security](https://img.shields.io/badge/Security-Hardened%20CSP%20%26%20CSRF-0A84FF)](#安全加固与红队防线清单)
 [![License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
 ---
 
 ## 核心特性
 
-### 1. VPS 节点与 Clash Verge 订阅流量引擎
+### 1. 全链路交互式双拓扑升级
+- **总览三通道空间分支架构拓扑**：采用 Apple × Ubiquiti UniFi × Cloudflare Zero Trust 风格 SVG 渲染，将家庭网络按**反代入口平面（浏览器 → OpenLucky 网关 → 服务分组胶囊）**、**代理出口平面（客户端 → Clash 订阅与 VPS 区域卫星卡，含延迟与月度配额进度条）**、**私有组网平面（客户端 → Headscale 协调中心 → Tailnet 核心节点）**三大通道清晰分流；自动按 `tailscaleIp` 绘制**跨平面云边桥接连线**并智能排布避免交叉，支持按平面聚焦、悬停全链路聚光灯（Hover Spotlight）、点击直达视图与动效暂停/恢复。
+- **Headscale 角色分区与子网卫星气泡拓扑**：以 Headscale 协调中心 / DERP Core 与同心雷达环为枢纽，按设备角色自动分区排布——**左侧子网路由网关**、**右侧云端 VPS 节点（在线节点间自动渲染 `P2P WG` 直连弧线）**、**底部个人工作站与移动终端**；携带子网路由或 Exit Node 的节点向外延伸渲染**子网卫星气泡**（已审批实线绿标 `LAN <CIDR>` / `Exit Node`、待审批虚线橙标「待审」），支持按在线/路由筛选与点击定位节点卡片。
+
+### 2. VPS 节点与 Clash Verge 订阅流量引擎
 - **多协议节点纳管与一键导入**：支持 `VLESS (Reality / WS / TLS)`、`Hysteria2`、`Trojan`、`VMess` 节点管理；支持直接粘贴 `vless://`、`trojan://`、`hysteria2://`、`hy2://`、`vmess://` 链接或 Clash YAML 代理片段自动解析入库。
 - **双凭据分发模式**：支持节点静态凭据（`node_static`）与按订阅独立 UUID 分发（`per_subscription`），同时支持按节点绑定 `3x-ui`、`xray-stats`、`webhook` 或 `manual` 流量同步适配器。
 - **标准 Clash Verge / Mihomo 响应头**：动态下发 YAML 订阅并注入 `Subscription-Userinfo`、`Profile-Update-Interval`、`Profile-Web-Page-Url`、`X-Device-Limit`、`X-Active-Devices` 与 `Content-Disposition` 响应头，客户端自动展示已用/总流量、到期时间与设备槽位状态。
-- **单订阅设备数上限与在线设备踢出**：支持为每个订阅独立设置同时允许登录/使用设备数上限（`maxDevices`，`0` 为不限制），配合全局可调的活跃判定窗口（`deviceWindowHours`，默认 24 小时，填 `0` 为持久绑定）；订阅拉取端对所有节点即时执行设备指纹门控，绑定 `3x-ui` 适配器节点时还会自动同步 `limitIp` 实现数据面并发限制；控制台支持实时查看活跃/历史设备列表、来源 IP 与客户端类型，并支持一键踢出单台设备或清空全部设备。
+- **单订阅设备数上限与在线设备踢出**：支持为每个订阅独立设置同时允许登录/使用设备数上限（`maxDevices`，`0` 为不限制），配合全局可调的活跃判定窗口（`deviceWindowHours`，默认 24 小时，填 `0` 为持久绑定）；订阅拉取端对所有节点即时执行设备指纹门控，绑定 `3x-ui` 适配器节点时自动同步 `limitIp` 实现数据面并发限制；控制台支持查看活跃/历史设备列表、来源 IP 与客户端类型，并支持一键踢出单台设备或清空全部设备。
 - **超额自动熔断与隔离分享页**：支持按流量上限或到期时间自动熔断（返回 `403` 阻断或 `200` 占位提示 YAML）；提供完全隔离的 `/share/:token` 访客状态页（展示剩余流量、允许设备数与活跃数、一键唤起 Clash Verge、下载 YAML、二维码扫码，零管理台暴露）。
-- **周期性 TCP 延迟探测与月度重置**：内置无依赖 `node:net` TCP RTT 探测与按 `resetDay` 自动清零节点月度流量。
+- **周期性 TCP 延迟探测与月度重置**：内置无依赖 `node:net` TCP RTT 探测（离线自动写入统一异常日志）与按 `resetDay` 自动清零节点月度流量。
 
-### 2. Tailscale / Headscale 私有组网管理
+### 3. Tailscale / Headscale 私有组网管理与身份识别
 - **跨版本兼容（Headscale v0.23 ~ v0.29+）**：统一读取用户、设备节点与 Pre-Auth Key 状态，兼容不同版本的路由字段格式。
+- **自定义名与原始设备主机名对照**：卡片与详情抽屉同时清晰呈现 Headscale 自定义显示名（`givenName`，支持按 RFC 1123 MagicDNS 规范 `[a-z0-9-]` 校验重命名）与设备原始主机名（`name`），彻底杜绝重命名后无法对应物理机/虚拟机的问题。
+- **全量 IP 清单与 VPS 跨模块安全关联**：后端自动通过 `tailscaleIp` 对已纳管 VPS 执行白名单只读关联（绝不暴露 VPS 密钥），为每台设备聚合展示完整 `allIps` 清单——涵盖 **Tailscale IPv4 / IPv6（含多虚拟 IP）**、**关联 VPS 公网 IP / 公网域名** 与 **子网网段（CIDR，标注已批/待审）**，支持一键复制与角色图标智能识别。
 - **子网路由与出口节点审批**：可视化识别待审批路由（`pendingRoutes`）与 Exit Node（`0.0.0.0/0`、`::/0`），支持一键审批、节点重命名与移除。
 - **Pre-Auth Key 安全签发**：签发可复用/临时密钥并自动生成 Linux、macOS、Windows、Docker、Subnet Router 与 Exit Node 接入命令；列表接口严格脱敏，明文密钥仅在创建瞬间返回一次且绝不写入审计日志。
 
-### 3. OpenLucky 反代与 SSL 证书管理
-- **分组导航与双端路由 Bento 卡片**：按服务分组色标 Chips 与场景筛选（双端互通 / 仅内网 / 仅公网 / 经 WAF·SSO / 已停用）聚合展示 `default`（外网）与 `home`（内网）规则，支持缺失端一键预填补全与**可视化双端流向配置抽屉**。
+### 4. OpenLucky 多表维护、WAF 零中断联动与 SSL 6 小时自动续订守护
+- **Lucky 风格公网 / 内网多表维护**：支持 **公网/内网双表并行（`dual-tables`，默认）**、仅公网（`wan-only`）、仅内网（`lan-only`）、双端配对（`paired`）与分组卡片（`cards`）五种视图模式，以及平铺 / 按服务分组 / 按宿主机分组视图切换，兼顾高频运维效率与可视化双端流向编辑抽屉。
+- **WAF（ModSecurity + OWASP CRS）每规则零中断联动开关**：每条反代规则可一键开启或关闭边缘 WAF 防护，无需挂载 `docker.sock`：
+  - **开启 WAF**：先校验域名与真实上游（禁止注入字符与 WAF 自环）→ 先通过受控 `WAF_SYNC_URL` 写入 WAF 路由 → 再写前备份并切换 OpenLucky 规则指向 WAF 上游（避免切流瞬间 HTTP 421/502）。
+  - **关闭 WAF**：从只读 `WAF_ROUTES_FILE`（或经校验的 `fallbackTarget`）反查真实后端 → 先写前备份并将 OpenLucky 规则切回直连上游 → 再通知 WAF 移除域名路由，实现双向零中断。
 - **外网认证绕过头自动清理**：为外网（`default`）监听创建规则时默认置空可配置的 `OPENLUCKY_LAN_AUTH_HEADER`，防止内网免登头被外网请求伪造。
-- **写前强制自动备份快照**：在执行新增/修改/删除反代规则或触发 SSL 证书续签前，强制调用 OpenLucky 导出完整配置快照落盘至 `DATA_DIR/backups/openlucky/`，**备份失败立即中止写操作**，并自动滚动保留最近 30 份快照。
-- **SSL 证书环形倒计时与双向反查**：72px SVG 环形倒计时仪按剩余天数自动分级预警，点击「已绑定服务」可一键反向筛选关联反代规则，支持手动一键续签。
+- **写前强制自动备份快照**：在执行新增/修改/删除反代规则、切换 WAF、修改证书续签开关或触发 SSL 续签前，强制导出 OpenLucky 全量配置快照落盘至 `DATA_DIR/backups/openlucky/`，**备份失败立即中止写操作**，自动滚动保留最近 30 份快照。
+- **SSL 证书 6 小时自动续订守护与环形倒计时**：后台调度器每 **6 小时**自动巡检证书到期天数，对开启 `autoRenew` 且剩余天数 `<= certRenewBeforeDays`（默认 15 天，可在 `3~60` 天内配置）的证书自动先备份再触发续签，并内置单证书 **12 小时冷却期**防止触发 ACME 速率限制；前端配备 SVG 环形倒计时仪、单证书自动续签开关、全局守护策略配置与双向关联规则反查。
 
-### 4. Apple × Google 明暗双主题、OIDC 一键登录与极致轻量化
-- **高质感明暗双主题与物理弹簧动效**：默认 Apple Porcelain 亮色瓷白卡片风格，顶栏一键无缝切换 Apple Graphite 暗夜曜石模式；配备浮动毛玻璃侧边栏、弹性滑块分段器、SVG 环形进度仪、极光流体登录页与零遮挡顶部灵动胶囊通知。
-- **零外部 npm 依赖**：后端完全基于 Node.js 原生模块（`node:http`、`node:sqlite`、`node:crypto`、`node:net`、`fetch`），前端采用无打包原生 ES Modules，容器镜像仅基于 `node:24-alpine`。
-- **多模式安全鉴权**：支持首次启动 Web 注册/环境变量初始化的本地管理员（`scrypt` 随机加盐 + 防爆破 IP 限速）、**OIDC / OAuth2 PKCE (S256)** 单点登录、静态 `ADMIN_TOKEN` 以及严格限定源 IP 的 `ForwardAuth` 可信反代头。
-- **统一总览与审计追踪**：聚合全链路架构拓扑、24 小时 / 7 天流量趋势、跨模块实时告警与操作审计日志，支持脱敏配置导出。
+### 5. Proxmox VE (PVE) 虚拟机/容器管理、多主机配置与零依赖安全 VNC 控制台
+- **多 PVE 节点/集群可视化纳管**：支持在 Web 控制台内直接添加、编辑、启停、删除多台 Proxmox VE 主机并持久化至 SQLite `pve_hosts` 表，支持一键连通性与 Token 权限测试；兼容单主机环境变量（`PVE_URL`）引导回退与平滑编辑物化；支持聚合查看全部集群或按主机切换视图，并将节点内存高水位（`>= 90%`）、存储池离线与近期失败任务自动汇总至总览告警中心。
+- **QEMU 虚拟机 & LXC 容器全生命周期运维**：支持卡片网格 / 紧凑列表双视图、宿主机 CPU/内存/存储池与 RRD 趋势图、实例硬件详情解析（磁盘、网卡 MAC/网桥、PCI 直通 `hostpci`）、QEMU Guest Agent IP 识别与 `PVE_VM_IP_HINTS` 静态回退展示；支持电源控制（开机、优雅关机、重启、强制断电、硬件重置、挂起、恢复）以及快照管理（创建含可选内存状态 `vmstate`、回滚、删除）。
+- **核心节点保护锁（Protected VMID Lock）**：支持按主机独立配置受保护 `VMID` 列表（`PVE_PROTECTED_VMIDS` 或 Web UI 维护，如软路由、核心控制面节点）。对受保护实例执行关机、强制断电、重启、硬件重置、挂起或快照回滚等破坏性操作时，后端强制校验二次解锁标记（`forceProtected=true`）与**精确实例名匹配（`confirmVmName`）**，未通过即返回 `403 protected_vm_locked`，彻底防止误操作断网。
+- **零依赖安全 WebSocket VNC 控制台**：前端内置纯 ES Module RFB 3.8 HTML5 Canvas 客户端（`public/js/vnc-client.js`，支持 Raw / CopyRect / Zlib 原生 `DecompressionStream` / DesktopSize、纯 JS FIPS 46-3 DES 认证及键鼠/`Ctrl+Alt+Del` 透传），严格满足 `script-src 'self'` CSP；后端由原生 `node:tls`/`node:net` 代理（`server/vnc-proxy.mjs`）完成同源升级、防 CSWSH 劫持、30 秒一次性令牌会话绑定与 15 分钟空闲超时断开，**API Token、VNC Ticket 与内网 PVE 地址全程驻留服务端，绝不下发至浏览器**。
+- **细粒度 ACL 探测与作用域 TLS 隔离**：自动查询 `/api2/json/access/permissions` 识别 Token 是否具备 `VM.PowerMgmt`、`VM.Snapshot`、`VM.Console` 等能力并动态控制前端按钮；自签名证书兼容开关（`PVE_TLS_INSECURE` / 主机级 `tlsInsecure`）仅作用于对应 PVE 连接的独立 `https.Agent` / `tls.connect`，绝不污染全局 `NODE_TLS_REJECT_UNAUTHORIZED`。
+
+### 6. 统一异常与安全日志中心（`security_events`）
+- **跨模块异常与攻击统一汇聚**：自动聚合 **WAF 攻击拦截（ModSecurity CRS 403/400/429）**、**OpenLucky 反代 4xx/5xx 报错**、**登录暴破（429）与认证失败**、**VPS 定时探针离线**、**订阅设备/配额风控拦截** 及 **SSL 证书续签失败**；查询路径中的 `token`、`password`、`secret`、`api_key` 等敏感参数自动脱敏为 `[redacted]`。
+- **分级留存铁律（7 天滚动 + 攻击/标星永久留存）**：
+  - 普通异常日志与操作审计按 `logRetentionDays`（默认 **7 天**，支持 `1~30` 天调节）随启动与每 60 秒后台巡检自动滚动清理，也可在页面点击「立即清理过期」触发。
+  - **网络攻击、登录暴破事件（`retention_tier = 'permanent'`）以及管理员手动标星事件（`pinned = 1`）永久留存**，数据库清理语句严格排除，永不自动删除。
+- **侧边栏实时命中计数与悬停 Tip**：侧边栏「异常与安全日志」实时显示近 24 小时异常命中徽章（存在攻击拦截自动切换红标警示），鼠标悬停或键盘聚焦即弹出浮动 Tip，展示攻击拦截 / 反代异常 / 节点与登录细分计数及永久归档总数。
+
+### 7. Apple × Google 明暗双主题、OIDC 单点登录与零依赖轻量化
+- **高质感明暗双主题与物理弹簧动效**：默认 Apple Porcelain 亮色瓷白卡片风格，顶栏一键无缝切换 Apple Graphite 暗夜曜石模式（通过独立静态脚本 `/js/theme-init.js` 实现首屏零闪烁且满足严格 CSP）；配备浮动毛玻璃侧边栏、弹性滑块分段器、SVG 环形进度仪、Spotlight 命令面板（`Ctrl+K`）与顶部灵动胶囊通知。
+- **零外部 npm 依赖**：后端完全基于 Node.js 原生模块（`node:http`、`node:sqlite`、`node:crypto`、`node:net`、`fetch`），前端采用无打包原生 ES Modules，容器镜像基于 `node:24-alpine` 非 root 运行。
+- **多模式安全鉴权**：支持首次启动 Web 注册 / 环境变量初始化的本地管理员（`scrypt` 随机加盐 + 防爆破 IP 限速）、**OIDC / OAuth2 PKCE (S256)** 单点登录、静态 `ADMIN_TOKEN` 以及严格限定源 IP 的 `ForwardAuth` 可信反代头。
 
 ---
 
@@ -43,48 +66,59 @@
 ```mermaid
 flowchart TB
   subgraph Clients["客户端与访问入口"]
-    AdminUI["管理员浏览器 (SPA 控制台)"]
+    AdminUI["管理员浏览器 (明暗双主题 SPA 控制台)"]
     GuestUI["订阅访客浏览器 (/share/:token 隔离页)"]
     ClashClient["Clash Verge / Mihomo 客户端 (/sub/:token)"]
     WebhookSrc["外部流量采集脚本 (/api/webhook/usage)"]
   end
 
-  subgraph Core["HomeNet Hub (Node.js 24 零依赖服务)"]
-    Router["HTTP 路由与静态资源层 (server/index.mjs)"]
-    Auth["鉴权中心 (scrypt / Session / OIDC PKCE / Token / ForwardAuth)"]
-    SubEngine["Clash YAML 生成与熔断引擎 (clash-builder.mjs)"]
-    Scheduler["后台调度器 (TCP 探针 / 过期与熔断 / 月度重置)"]
-    SQLite[("原生 SQLite 数据库 (WAL 模式)")]
-    BackupStore[("本地快照目录 (backups/openlucky)")]
+  subgraph Core["HomeNet Hub (Node.js 24 零依赖控制平面)"]
+    Guard["安全入口闸门 (路径穿越/点文件/CSRF 同源/严格 CSP)"]
+    Auth["鉴权中心 (scrypt / Session / OIDC PKCE & id_token 校验 / Token / ForwardAuth)"]
+    SubEngine["Clash YAML 构建、设备门控与熔断引擎 (clash-builder.mjs)"]
+    VncProxy["零依赖 VNC WebSocket 代理 (vnc-proxy.mjs / CSWSH & 30s 单次令牌)"]
+    Scheduler["后台调度器 (60s 维护与日志清理 / 5m 异常汇聚 / TCP 探针 / 6h SSL 续订守护)"]
+    SQLite[("原生 SQLite WAL (含 security_events / subscription_devices / pve_hosts)")]
+    BackupStore[("本地快照目录 (backups/openlucky, 保留 30 份)")]
   end
 
   subgraph Integrations["外部基础设施集成"]
     OIDC["OIDC 身份提供商 (如 Authentik)"]
     Headscale["Headscale 控制平面 (v0.23 - v0.29+)"]
     OpenLucky["OpenLucky 反代网关 (v0.1.0)"]
+    WAF["边缘 WAF (ModSecurity + OWASP CRS / 受控 Sync Hook / 只读 routes.json)"]
+    PVE["Proxmox VE 多主机集群 (API Token / 作用域 TLS / vncwebsocket)"]
     VPSNodes["VPS 代理节点 (TCP 探针 / 3x-ui / Xray Stats / Webhook)"]
   end
 
-  AdminUI --> Router
-  GuestUI --> Router
-  ClashClient --> Router
-  WebhookSrc --> Router
+  AdminUI --> Guard
+  AdminUI <-->|同源 WSS + Session Cookie + 单次令牌| VncProxy
+  GuestUI --> Guard
+  ClashClient --> Guard
+  WebhookSrc --> Guard
 
-  Router --> Auth
-  Router --> SubEngine
+  Guard --> Auth
+  Guard --> SubEngine
   Auth <--> OIDC
   Auth <--> SQLite
   SubEngine <--> SQLite
+  VncProxy <--> SQLite
   Scheduler <--> SQLite
   Scheduler -.->|TCP RTT 探测| VPSNodes
+  Scheduler -.->|6h 证书自动续订巡检| OpenLucky
+  Scheduler -.->|5m 异常与攻击日志汇聚| WAF
+  Scheduler -.->|5m 访问异常日志汇聚| OpenLucky
 
-  Router <-->|Bearer API Key| Headscale
-  Router -->|写前强制导出快照| BackupStore
-  Router <-->|Session Cookie + X-OpenLucky| OpenLucky
-  Router <-->|节点适配器| VPSNodes
+  Guard <-->|Bearer API Key| Headscale
+  Guard -->|写前强制导出快照| BackupStore
+  Guard <-->|Session Cookie + X-OpenLucky| OpenLucky
+  Guard <-->|受控 HTTP Hook + 只读路由表 (无 docker.sock)| WAF
+  Guard <-->|PVEAPIToken + 核心节点保护锁| PVE
+  VncProxy <-->|PVEAPIToken + vncTicket (原生 TLS/Net)| PVE
+  Guard <-->|节点适配器| VPSNodes
 ```
 
-更多前后端模块化设计、SQLite 表结构与安全边界详解，请参阅 [系统架构与安全设计文档](docs/ARCHITECTURE.md)。
+更多前后端模块化设计、SQLite 表结构、WAF 无 `docker.sock` 联动架构与安全边界详解，请参阅 [系统架构与安全设计文档](docs/ARCHITECTURE.md)。
 
 ---
 
@@ -126,7 +160,7 @@ curl http://127.0.0.1:8787/healthz
 
 ```bash
 cp .env.example .env
-# 启动零依赖演示模式（自动注入安全 RFC 占位节点、订阅与模拟 Headscale/OpenLucky 后端）
+# 启动零依赖演示模式（自动注入安全 RFC 占位节点、订阅、攻击日志与模拟 Headscale/OpenLucky/WAF 后端）
 DEMO_MODE=true npm start
 ```
 
@@ -146,9 +180,9 @@ npm test
 
 ### 关于 `DEMO_MODE=true` 零依赖体验模式
 
-设置 `DEMO_MODE=true` 后，HomeNet Hub 无需连接真实的 Headscale、OpenLucky 或外部 VPS 即可开箱体验全部核心流程：
-- 自动使用 RFC 5737 保留测试网段（`192.0.2.0/24`、`198.51.100.0/24`、`203.0.113.0/24`）与 `example.com` 占位域名初始化演示 VPS 节点、订阅与 24 小时 / 7 天流量曲线。
-- Headscale 与 OpenLucky 适配器自动切换为可交互的内存模拟后端，支持创建 Pre-Auth Key、审批路由、增删反代规则、触发写前快照与模拟续签证书。
+设置 `DEMO_MODE=true` 后，HomeNet Hub 无需连接真实的 Headscale、OpenLucky、WAF、Proxmox VE 或外部 VPS 即可开箱体验全部核心流程：
+- 自动使用 RFC 5737 保留测试网段（`192.0.2.0/24`、`198.51.100.0/24`、`203.0.113.0/24`）与 `example.com` 占位域名初始化演示 VPS 节点、订阅、在线设备、24 小时 / 7 天流量曲线以及涵盖 10 天前永久归档攻击事件的演示安全日志。
+- Headscale、OpenLucky、WAF 与 Proxmox VE 适配器自动切换为可交互的内存模拟后端，支持创建 Pre-Auth Key、审批路由、增删反代规则、每规则一键开关 WAF、触发写前快照、模拟 SSL 自动续签，以及体验 PVE 虚拟机/容器电源与快照管理、受保护 VMID 二次解锁和原生 VNC 控制台握手。
 - **生产部署请务必将 `DEMO_MODE=false`**（默认值），避免使用演示数据。
 
 ---
@@ -171,14 +205,14 @@ HomeNet Hub 首次启动时若 `users` 表为空，支持以下两种管理员�
 
 HomeNet Hub 内置基于 **OIDC Discovery + Authorization Code + PKCE (`S256`)** 的单点登录实现，兼容 Authentik、Authelia、Keycloak、Pocket ID 等标准 OIDC 身份提供商。
 
-下面以 Authentik（示例域名 `auth.example.com`）与 HomeNet Hub（示例域名 `homenet.example.com`）为例：
+下面以 Authentik（示例域名 `sso.example.com`）与 HomeNet Hub（示例域名 `hub.example.com`）为例：
 
 1. **在 Authentik 中创建 OAuth2/OpenID Provider 与 Application**：
-   - 登录 `https://auth.example.com`，创建类型为 **OAuth2/OpenID Provider** 的提供者。
+   - 登录 `https://sso.example.com`，创建类型为 **OAuth2/OpenID Provider** 的提供者。
    - **Client type**：推荐 `Confidential`（同时使用 `Client Secret` + `PKCE S256`）。
    - **Redirect URIs / Origins**：添加严格回调地址：
      ```text
-     https://homenet.example.com/auth/oidc/callback
+     https://hub.example.com/auth/oidc/callback
      ```
    - **Scopes**：勾选 `openid`、`profile`、`email`。
    - 将该 Provider 绑定至 Application（假设 slug 为 `homenet-hub`），记录 **OpenID Configuration Issuer**、**Client ID** 与 **Client Secret**。
@@ -186,11 +220,11 @@ HomeNet Hub 内置基于 **OIDC Discovery + Authorization Code + PKCE (`S256`)**
 2. **在 HomeNet Hub 的 `.env` 中配置 OIDC 参数**：
 
 ```env
-BASE_URL=https://homenet.example.com
-OIDC_ISSUER=https://auth.example.com/application/o/homenet-hub/
+BASE_URL=https://hub.example.com
+OIDC_ISSUER=https://sso.example.com/application/o/homenet-hub/
 OIDC_CLIENT_ID=your-oidc-client-id
 OIDC_CLIENT_SECRET=your-oidc-client-secret
-OIDC_REDIRECT_URI=https://homenet.example.com/auth/oidc/callback
+OIDC_REDIRECT_URI=https://hub.example.com/auth/oidc/callback
 OIDC_PROVIDER_NAME=Authentik SSO
 OIDC_SCOPES=openid profile email
 # 强烈建议配置允许登录的用户白名单（匹配 preferred_username / email / sub，不区分大小写）
@@ -198,16 +232,16 @@ OIDC_ALLOWED_USERS=admin,admin@example.com
 ```
 
 3. **重启服务验证**：
-   - 访问 `https://homenet.example.com`，登录页将自动展示 **「使用 Authentik SSO 登录」** 按钮。
-   - 点击后将携带随机 `state`、`nonce` 及 `S256` 挑战码跳转至 `auth.example.com`，回调验签通过且命中 `OIDC_ALLOWED_USERS` 白名单后自动签发会话 Cookie。
+   - 访问 `https://hub.example.com`，登录页将自动展示 **「使用 Authentik SSO 登录」** 按钮。
+   - 点击后携带随机 `state`、`nonce` 及 `S256` 挑战码跳转至 `sso.example.com`；回调时服务端严格校验 `state`、`id_token` 的 `nonce` / `iss` / `aud` / `exp` / `nbf`、`next` 站内路径防 Open Redirect，并核对 `OIDC_ALLOWED_USERS` 白名单后签发会话 Cookie。
 
-> 提示：若使用反向代理（如 OpenLucky / Nginx / Caddy）在前方执行 ForwardAuth，也可显式同时配置 `TRUSTED_PROXY_HEADER` 与 `TRUSTED_PROXY_IPS`。仅当直连 TCP 来源 IP 命中 `TRUSTED_PROXY_IPS` 时才会信任对应请求头，避免请求头伪造风险。
+> 提示：若使用反向代理（如 OpenLucky / Nginx / Caddy）在前方执行 ForwardAuth，需显式同时配置 `TRUSTED_PROXY_HEADER` 与 `TRUSTED_PROXY_IPS`。仅当直连 TCP 来源 IP 命中 `TRUSTED_PROXY_IPS` 时才会信任对应请求头及 `X-Forwarded-For` / `X-Forwarded-Host`，杜绝源 IP 与身份头伪造。
 
 ---
 
-## Headscale 与 OpenLucky 接入说明
+## Headscale、OpenLucky、WAF 与 Proxmox VE (PVE) 接入说明
 
-### Headscale 接入（兼容 v0.23 ~ v0.29+）
+### Headscale 接入（兼容 v0.23 ~ v0.29.7）
 
 1. 在 Headscale 宿主机生成具备有效期的 API Key：
 
@@ -236,7 +270,7 @@ HEADSCALE_API_KEY_FILE=/run/secrets/headscale_api_key
 HEADPLANE_PUBLIC_URL=https://headplane.example.com
 ```
 
-4. 接入后即可在 **私有组网 Mesh** 页面查看节点在线状态、一键审批子网/出口路由、重命名或删除节点、签发 Pre-Auth Key 并复制各平台接入命令。
+4. 接入后即可在 **私有组网 Mesh** 页面查看角色分区拓扑与子网卫星气泡、自定义名与原始主机名对照、全量 IP 清单（Tailscale IPv4/IPv6 + 关联 VPS 公网 IP/域名 + 子网网段）、一键审批路由并签发 Pre-Auth Key。
 
 ### OpenLucky 接入与写前强制备份机制
 
@@ -254,9 +288,91 @@ OPENLUCKY_LAN_AUTH_HEADER=X-Lan-Auth-Bypass
 ```
 
 2. **强制写前自动备份快照机制（铁律）**：
-   - HomeNet Hub 对 OpenLucky 执行**任何写操作**（新增反代规则 `POST /api/openlucky/web`、修改规则 `PUT /api/openlucky/web/:id`、删除规则 `DELETE /api/openlucky/web/:id`、触发证书续签 `POST /api/openlucky/certificates/:id/renew`）之前，都会先调用 OpenLucky 的 `POST /api/v1/backup/export` 导出全量配置快照并写入 `DATA_DIR/backups/openlucky/backup-<timestamp>-<reason>.json`。
-   - **若导出或磁盘写入失败，本次写操作会立即中止并报错，绝不盲改线上网关配置。**
+   - HomeNet Hub 对 OpenLucky 执行**任何写操作**（新增/修改/删除反代规则、切换 WAF 上游、修改证书自动续签开关、触发手动或 6 小时定时证书续签）之前，均会先调用 `POST /api/v1/backup/export` 导出全量配置快照并写入 `DATA_DIR/backups/openlucky/backup-<timestamp>-<reason>.json`（权限 `0600`）。
+   - **若导出或磁盘写入失败，本次写操作立即中止并报错，绝不盲改线上网关配置。**
    - 本地快照目录自动滚动保留最近 **30 份**备份，也可随时在控制台点击手动导出快照用于紧急回滚。
+
+### ModSecurity WAF 零中断联动接入（无 `docker.sock` 受控架构）
+
+为了遵守容器最小权限原则，HomeNet Hub **严禁挂载宿主机 `/var/run/docker.sock`**，而是通过「只读路由映射文件 + 受控宿主机同步 Hook」与边缘 ModSecurity + OWASP CRS WAF 协同：
+
+```env
+# WAF 健康检查接口与状态外链
+WAF_HEALTH_URL=http://127.0.0.1:25700/healthz
+WAF_PUBLIC_URL=http://127.0.0.1:25700/
+# 只读挂载的 WAF 路由映射 JSON 文件：{ "cn": { "app.example.com": "http://10.0.0.10:8080" }, "home": { ... } }
+WAF_ROUTES_FILE=/etc/waf/routes.json
+# OpenLucky 指向 WAF 的本地入口地址（外网 default 与内网 home 各自隔离）
+WAF_DEFAULT_UPSTREAM=http://127.0.0.1:25810
+WAF_HOME_UPSTREAM=http://127.0.0.1:25811
+# 可选：宿主机侧受控 WAF 路由同步 Hook（接收 POST upsert/remove 与 GET /logs，Bearer 鉴权）
+WAF_SYNC_URL=http://127.0.0.1:25799/sync
+WAF_SYNC_TOKEN=change-me-waf-sync-token
+```
+
+- **动态全量开关模式（配置 `WAF_SYNC_URL`）**：支持对任意 OpenLucky 反代规则一键开启/关闭 WAF，后端按零中断顺序调用受控同步 Hook（`Authorization: Bearer <WAF_SYNC_TOKEN>`）并校验域名与真实上游，杜绝 Nginx 配置注入与 WAF 自环；同时后台每 5 分钟通过同源 `GET /logs?hours=24` 拉取 WAF 拦截日志并永久归档至 `security_events`。
+- **只读降级模式（仅配置 `WAF_ROUTES_FILE`）**：未配置 `WAF_SYNC_URL` 时，仍可在控制台识别已接入 WAF 的规则并展示真实后端，且仅允许对 `WAF_ROUTES_FILE` 中已预先登记的域名执行安全切换（`readonly-existing`）。
+
+### Proxmox VE (PVE) 多主机与安全 VNC 控制台接入
+
+HomeNet Hub 支持 **Web UI 多主机动态配置（持久化至 SQLite `pve_hosts` 表）** 与 **环境变量单主机引导** 两种接入方式，无需开放 PVE 管理端口到公网：
+
+1. **在 Proxmox VE 宿主机创建最小权限 API Token（推荐开启 Privilege Separation）**：
+
+```bash
+# 1) 创建专用只读/运维最小权限角色（按需裁剪，若仅监控可只授予 Sys.Audit,VM.Audit,Datastore.Audit）
+pveum role add HomeNetHub -privs "Sys.Audit,VM.Audit,VM.PowerMgmt,VM.Snapshot,VM.Console,Datastore.Audit"
+# 2) 为指定用户创建独立 API Token（记录返回的一次性 Secret）
+pveum user token add user@pam homenet --privsep 1
+# 3) 将角色授予该 Token
+pveum aclmod / -token 'user@pam!homenet' -role HomeNetHub
+```
+
+2. **方式 A：在 Web 控制台管理多台 PVE 主机（推荐）**：
+   - 登录控制台进入 **虚拟机 PVE** 视图，点击「管理 PVE 主机」即可新增多台独立 PVE 节点/集群，逐台配置 `URL`、`API Token`、`自签名 TLS 开关`、`外链地址`、`受保护 VMID 列表` 与 `静态 IP 提示映射`，保存前支持一键连通性与权限探测。
+   - 列表与接口仅展示脱敏 Token 掩码（如 `user@pam!homenet=****`），编辑主机时留空 Token 字段将自动保留原有密钥。
+
+3. **方式 B：通过 `.env` 与只读密钥文件引导默认主机**：
+
+```bash
+mkdir -p ./secrets
+printf '%s' 'user@pam!homenet=your-generated-pve-token-secret' > ./secrets/pve_api_token
+chmod 600 ./secrets/pve_api_token
+```
+
+在 `.env` 中配置（生产环境优先使用 `PVE_API_TOKEN_FILE`，并在 `compose.yaml` 中挂载 `./secrets/pve_api_token:/run/secrets/pve_api_token:ro`）：
+
+```env
+PVE_URL=https://10.0.0.10:8006
+PVE_API_TOKEN_FILE=/run/secrets/pve_api_token
+# 仅内网自签名证书场景设为 true（作用域严格限定于 PVE 专用连接）
+PVE_TLS_INSECURE=false
+# 可选：PVE 原生控制台快捷外链
+PVE_PUBLIC_URL=https://pve.example.com
+# 核心节点保护锁：对列表中的 VMID 执行关机/断电/重启/重置/挂起/回滚需二次输入精确实例名解锁
+PVE_PROTECTED_VMIDS=100,101
+# 可选：QEMU Guest Agent 不可用时的静态 IP 显示提示
+PVE_VM_IP_HINTS=100=10.0.0.2,101=10.0.0.11
+```
+
+> 提示：当数据库 `pve_hosts` 表尚为空时，系统自动以虚拟节点 `env_default` 载入上述环境变量；一旦通过 Web UI 编辑 `env_default` 或新增其他主机，配置将自动平滑物化至 `pve_hosts` 表。若需经反向代理使用原生 VNC 控制台，请确保反代针对 `/api/pve/vnc-ws/` 正常转发 HTTP `Upgrade` / `Connection` 头部。
+
+---
+
+## 安全加固与红队防线清单
+
+HomeNet Hub 默认按生产自托管暴露面完成红队安全加固，关键防线如下：
+
+| 安全维度 | 防护机制 | 核心实现 |
+| --- | --- | --- |
+| **同源 CSRF 防护** | 所有变更类请求（非 `GET/HEAD/OPTIONS`）强制核验 `Origin` / `Referer` 与允许同源集合匹配，拦截 `Origin: null` 与跨站伪造；仅豁免机对机 `POST /api/webhook/usage` 及非 Cookie 显式 Token 调用 | `verifyCsrfOrigin()` (`server/http-utils.mjs`) |
+| **严格 CSP 与零内联脚本** | HTML 页面强制 `script-src 'self'`、`connect-src 'self' ws: wss:`、`object-src 'none'`、`frame-src 'none'`、`frame-ancestors 'none'`、`base-uri 'self'`、`form-action 'self'`；首屏防闪烁主题逻辑抽离至 `/js/theme-init.js`；API 响应统一 `default-src 'none'` 并附带 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy`、`Permissions-Policy` | `HTML_CSP` / `API_CSP` / `SECURITY_HEADERS` (`server/http-utils.mjs`)、`public/js/theme-init.js` |
+| **VNC 代理防 CSWSH 劫持与凭据隔离** | WebSocket 升级（`/api/pve/vnc-ws/:token`）强制校验严格同源 `Origin`（拒绝缺失、`Origin: null` 与跨站源）、有效 `homenet_session` Cookie 与 30 秒一次性短时令牌（仅限浏览器会话 Cookie 签发，恒定时间绑定当前会话并在升级瞬间销毁防重放）；15 分钟空闲超时自动断流；`PVE_API_TOKEN`、`vncTicket` 与内网 `PVE_URL` 绝不下发浏览器 | `VncProxyManager` (`server/vnc-proxy.mjs`)、`routes/pve.mjs` |
+| **PVE 核心节点保护锁与作用域 TLS 隔离** | 对 `protectedVmids` 内实例执行 `shutdown`/`stop`/`reboot`/`reset`/`suspend` 或快照 `rollback` 时，强制校验 `forceProtected=true` 且 `confirmVmName` 精确匹配实例名（失败返 `403 protected_vm_locked`）；`tlsInsecure` 严格限定于单台 PVE 主机的专用 `https.Agent`/`tls.connect`，绝不修改全局 `NODE_TLS_REJECT_UNAUTHORIZED` | `_assertProtectedLock()`、`PveAdapter` (`server/adapters/pve.mjs`)、`VncProxyManager` |
+| **OIDC Open Redirect 与 `id_token` 校验** | `sanitizeNextPath()` 在登录发起与回调跳转双向阻断 `//evil.com`、`/\evil.com`、`/%5cevil.com`、外链与控制字符；`handleOidcCallback()` 严格校验 `state`、`id_token` 格式与 `nonce`、`iss`、`aud`、`exp`、`nbf`（±60s 偏移）及 Discovery 端点 URL 合法性 | `sanitizeNextPath()`、`AuthManager` (`server/auth.mjs`) |
+| **路径穿越、双斜杠与点文件拦截** | 入口层拦截 `\0`、`%00`、`\`、`%5c`、`..`、`%2e%2e`，解析前折叠多斜杠防 `//api/*` 绕过，`/api/` 闸门大小写不敏感；静态资源拒绝一切 `.` 开头点文件/隐藏目录并经 `fs.realpathSync()` 阻断符号链接逃逸 | `hasForbiddenRawPath()` (`server/index.mjs`)、`serveStaticFile()` (`server/http-utils.mjs`) |
+| **`TRUSTED_PROXY_IPS` 防伪造** | 仅当 TCP 直连对端 IP 精确命中 `TRUSTED_PROXY_IPS` 白名单时，才采信 `X-Forwarded-For`、`X-Real-IP`、`X-Forwarded-Host` 及 `TRUSTED_PROXY_HEADER`，防止伪造源 IP 绕过登录限速或伪造 ForwardAuth 身份 | `isTrustedProxyIp()`、`getClientIp()` (`server/http-utils.mjs`)、`authenticateRequest()` (`server/auth.mjs`) |
+| **抗枚举、原型污染与注入防护** | 未知用户名登录执行恒定时间 `scrypt` 占位校验防时序枚举；登录防爆破（15 分钟 10 次失败返 `429` 并永久记入 `security_events`）；JSON/Cookie 解析剔除 `__proto__`/`constructor`/`prototype`；WAF 上游禁止 Nginx 特殊字符、内嵌凭据与自环；未登录时 `/api/auth/status` 隐藏外部链接地址 | `routes/auth.mjs`、`readJsonBody()`、`WafAdapter` |
 
 ---
 
@@ -271,7 +387,7 @@ Content-Type: text/yaml; charset=utf-8
 Profile-Update-Interval: 12
 Content-Disposition: attachment; filename="homenet-sub.yaml"; filename*=UTF-8''%E4%B8%BB%E5%8A%9B%E8%AE%BE%E5%A4%87%E8%AE%A2%E9%98%85.yaml
 Subscription-Userinfo: upload=13421772800; download=90409061580; total=536870912000; expire=1806537600
-Profile-Web-Page-Url: https://homenet.example.com/share/<token>
+Profile-Web-Page-Url: https://hub.example.com/share/<token>
 Cache-Control: no-store, no-cache, must-revalidate
 X-Subscription-Status: active
 X-Device-Limit: 3
@@ -285,7 +401,7 @@ X-Active-Devices: 1
 当订阅已用流量（`uploadBytes + downloadBytes`）达到或超过 `quotaBytes`（且全局设置 `autoCircuitBreak` 为开启状态），或达到 `expireAt` 时：
 - 订阅状态自动切换为 `exhausted` 或 `expired`，并记录审计日志；
 - 若关联 VPS 节点配置了 `3x-ui` 或 `webhook` 适配器，系统将同步尽力推送禁用对应客户端 UUID 的通知；
-- 若订阅设置了 `maxDevices > 0` 且在全局 `deviceWindowHours` 活跃窗口内（默认 `24` 小时，`0` 表示持久绑定）已占满设备槽位，新设备拉取 `/sub/:token` 时将触发设备数门控（`device_limit`）；管理员可在控制台订阅详情抽屉的「在线设备」标签页随时调整上限或一键踢出闲置设备，绑定 `3x-ui` 适配器节点时也会同步更新 `limitIp`；
+- 若订阅设置了 `maxDevices > 0` 且在全局 `deviceWindowHours` 活跃窗口内（默认 `24` 小时，`0` 表示持久绑定）已占满设备槽位，新设备拉取 `/sub/:token` 时将触发设备数门控（`device_limit`）并写入统一异常日志中心；管理员可在控制台订阅详情抽屉的「在线设备」标签页随时调整上限或一键踢出闲置设备，绑定 `3x-ui` 适配器节点时也会同步更新 `limitIp`；
 - 客户端再次拉取 `/sub/:token` 时，根据全局设置 `blockedSubBehavior`（或请求参数 `?fallback=notice`）执行两种策略之一：
   - **`reject`（默认）**：返回 `HTTP 403` JSON 错误并保留 `Subscription-Userinfo` 响应头，直接阻断拉取。
   - **`notice`**：返回 `HTTP 200` 的占位提示 YAML（节点名称展示熔断/过期原因与用量，所有流量回退 `DIRECT`），避免客户端拉取失败时保留旧节点缓存。
@@ -298,7 +414,7 @@ VPS 上的统计脚本、Xray 采集器或定时任务可通过 `POST /api/webho
 - 流量字段支持字节（`uploadBytes` / `downloadBytes`）或兆字节（`uploadMb` / `downloadMb`）。
 
 ```bash
-curl -X POST "https://homenet.example.com/api/webhook/usage" \
+curl -X POST "https://hub.example.com/api/webhook/usage" \
   -H "Content-Type: application/json" \
   -H "X-Webhook-Secret: change-me-webhook-secret" \
   -d '{
@@ -333,8 +449,8 @@ curl -X POST "https://homenet.example.com/api/webhook/usage" \
 | `HOST` | `0.0.0.0` | 否 | HTTP 服务监听地址 |
 | `PORT` | `8787` | 否 | HTTP 服务监听端口 |
 | `DATA_DIR` | `./data` | 否 | SQLite 数据库（`homenet-hub.sqlite`）与 OpenLucky 快照存储根目录 |
-| `BASE_URL` | `http://127.0.0.1:8787` | 推荐 | 站点对外访问基础 URL，用于生成订阅链接、`/share/:token` 与 OIDC 默认回调地址 |
-| `DEMO_MODE` | `false` | 否 | 设为 `true` 时自动写入 RFC 占位演示数据并启用 Headscale / OpenLucky 交互式模拟后端 |
+| `BASE_URL` | `http://127.0.0.1:8787` | 推荐 | 站点对外访问基础 URL，用于生成订阅链接、`/share/:token`、CSRF 同源白名单与 OIDC 默认回调地址 |
+| `DEMO_MODE` | `false` | 否 | 设为 `true` 时自动写入 RFC 占位演示数据并启用 Headscale / OpenLucky / WAF 交互式模拟后端 |
 | `SESSION_TTL_HOURS` | `168` | 否 | 管理员登录会话 Cookie 有效期（小时，最小为 `1`，默认 7 天） |
 | `ADMIN_USERNAME` | `admin`（未设置） | 否 | 首次启动自动初始化的管理员用户名（需与 `ADMIN_PASSWORD` 同时设置；留空则使用 Web 注册页） |
 | `ADMIN_PASSWORD` | `change-me-strong-password`（未设置） | 否 | 首次启动自动初始化的管理员密码（至少 8 位；仅在 `users` 表为空时生效） |
@@ -347,7 +463,7 @@ curl -X POST "https://homenet.example.com/api/webhook/usage" \
 | `OIDC_SCOPES` | `openid profile email` | 否 | OIDC 授权申请的 Scope 列表（空格分隔） |
 | `OIDC_ALLOWED_USERS` | 空（示例 `admin,admin@example.com`） | 推荐 | 逗号分隔的 OIDC 允许用户白名单（匹配 `preferred_username`、`email` 或 `sub`；留空允许所有已认证用户） |
 | `TRUSTED_PROXY_HEADER` | 空（示例 `X-Forwarded-User`） | 否 | ForwardAuth 用户名请求头（必须与 `TRUSTED_PROXY_IPS` 同时显式配置才生效） |
-| `TRUSTED_PROXY_IPS` | 空（示例 `127.0.0.1,::1,10.0.0.10`） | 否 | 允许传递 ForwardAuth 头及 `X-Forwarded-For` 的直连反向代理 IP 白名单（逗号分隔） |
+| `TRUSTED_PROXY_IPS` | 空（示例 `127.0.0.1,::1,10.0.0.10`） | 否 | 允许传递 ForwardAuth 头、`X-Forwarded-For`、`X-Real-IP` 与 `X-Forwarded-Host` 的直连反向代理 IP 白名单（逗号分隔） |
 | `WEBHOOK_SECRET` | `change-me-webhook-secret` | 推荐 | `POST /api/webhook/usage` 接口的 `X-Webhook-Secret` 校验密钥；未设置时接口拒绝所有请求 |
 | `PROBE_INTERVAL_MIN` | `15` | 否 | 后台自动 TCP 延迟探测周期（分钟，设为 `0` 关闭定时探测；`DEMO_MODE=true` 下不执行真实外网探测） |
 | `HEADSCALE_URL` | 空（示例 `http://10.0.0.10:8080`） | 否 | Headscale API 访问地址；留空时 Headscale 模块回退至模拟展示模式 |
@@ -358,10 +474,24 @@ curl -X POST "https://homenet.example.com/api/webhook/usage" \
 | `OPENLUCKY_URL` | 空（示例 `http://10.0.0.10:16601`） | 否 | OpenLucky 后台 API 地址；留空时 OpenLucky 模块回退至模拟展示模式 |
 | `OPENLUCKY_USERNAME` | 空（示例 `admin`） | 否 | OpenLucky 管理员登录用户名 |
 | `OPENLUCKY_PASSWORD` | 空（示例 `change-me-openlucky-password`） | 否 | OpenLucky 管理员登录密码 |
-| `OPENLUCKY_PUBLIC_URL` | 空（示例 `https://proxy.example.com`） | 否 | 可选 OpenLucky 原生控制台外链地址，配置后将在顶部导航栏展示快捷入口 |
+| `OPENLUCKY_PUBLIC_URL` | 空（示例 `https://proxy.example.com`） | 否 | 可选 OpenLucky 原生控制台外链地址，配置后将在命令面板与设置页展示快捷入口 |
 | `OPENLUCKY_LAN_AUTH_HEADER` | `X-Lan-Auth-Bypass` | 否 | 创建外网（`default`）反代规则并启用头清理时，自动置空的请求头名称 |
+| `WAF_HEALTH_URL` | 空（示例 `http://127.0.0.1:25700/healthz`） | 否 | 边缘 WAF（ModSecurity + OWASP CRS）健康检查接口地址 |
+| `WAF_PUBLIC_URL` | 空（示例 `http://127.0.0.1:25700/`） | 否 | 可选 WAF 状态/管理面板外链地址 |
+| `WAF_ROUTES_FILE` | 空（示例 `/etc/waf/routes.json`） | 否 | 只读 WAF 路由映射 JSON 文件路径（用于反查经 WAF 规则的真实后端，禁止容器写盘或挂载 `docker.sock`） |
+| `WAF_DEFAULT_UPSTREAM` | `http://127.0.0.1:25810` | 否 | 公网监听（`default`）启用 WAF 时 OpenLucky 指向的 WAF 入口上游地址 |
+| `WAF_HOME_UPSTREAM` | `http://127.0.0.1:25811` | 否 | 内网监听（`home`）启用 WAF 时 OpenLucky 指向的 WAF 入口上游地址 |
+| `WAF_SYNC_URL` | 空（示例 `http://127.0.0.1:25799/sync`） | 否 | 可选宿主机侧受控 WAF 路由同步 Hook 地址；配置后支持任意规则零中断动态开关 WAF 及拉取 `/logs` 攻击日志 |
+| `WAF_SYNC_TOKEN` | 空（示例 `change-me-waf-sync-token`） | 推荐（启用 Sync 时） | 调用 `WAF_SYNC_URL` 与拉取 `/logs` 时通过 `Authorization: Bearer` 传递的鉴权令牌 |
+| `PVE_URL` | 空（示例 `https://10.0.0.10:8006`） | 否 | 可选单主机引导模式的 Proxmox VE API 地址（也可直接在 Web 控制台配置多台 PVE 主机；均未配置时回退至交互演示模式） |
+| `PVE_API_TOKEN` | 空（格式 `USER@REALM!TOKENID=SECRET`） | 否 | Proxmox VE API Token（生产环境优先推荐使用 `PVE_API_TOKEN_FILE`） |
+| `PVE_API_TOKEN_FILE` | 空（示例 `/run/secrets/pve_api_token`） | 否 | 存放 Proxmox VE API Token 的只读文件路径，优先级高于 `PVE_API_TOKEN` |
+| `PVE_TLS_INSECURE` | `false` | 否 | 仅对 PVE 自签名证书场景设为 `true`（作用域严格限定于 PVE 专用 TLS 连接，绝不影响全局证书校验） |
+| `PVE_PUBLIC_URL` | 空（示例 `https://pve.example.com`） | 否 | 可选 Proxmox VE 原生 Web 控制台外链地址 |
+| `PVE_PROTECTED_VMIDS` | 空（示例 `100,101`） | 否 | 逗号分隔的受保护 VMID 列表，防误触关机/断电/重启/重置/挂起/快照回滚（操作需二次输入精确实例名解锁） |
+| `PVE_VM_IP_HINTS` | 空（示例 `100=10.0.0.2,101=10.0.0.11`） | 否 | 可选静态 IP 显示提示映射（`VMID=IP`，逗号分隔），当 QEMU Guest Agent 不可用时作为展示兜底 |
 
-> 附注：后端还支持内部调试开关 `ENABLE_SCHEDULER`（默认 `true`），可在单元测试中设为 `false` 以禁用后台定时器。
+> 附注：后端还支持内部调试开关 `ENABLE_SCHEDULER`（默认 `true`，单元测试可设为 `false` 禁用后台定时器）及 `OIDC_ENABLED` 显式开关。
 
 ---
 
@@ -369,7 +499,7 @@ curl -X POST "https://homenet.example.com/api/webhook/usage" \
 
 - **开源协议**：本项目基于 [MIT License](LICENSE) 开源，允许自由使用、修改与分发。
 - **安全与合规声明**：
-  1. 本项目定位为个人 HomeLab / 自托管网络基础设施的可视化控制平面，用于合法合规的个人服务器运维、内网组网与反向代理管理。请严格遵守所在国家与地区的法律法规。
-  2. 生产部署时请务必通过 HTTPS 暴露服务，使用强随机密钥替换所有默认占位值（`WEBHOOK_SECRET`、`ADMIN_TOKEN`、管理员密码等），并做好 `DATA_DIR`（含 SQLite 数据库与 OpenLucky 快照）的权限隔离与定期异地备份。
+  1. 本项目定位为个人 HomeLab / 自托管网络基础设施的可视化控制平面，用于合法合规的个人服务器运维、内网组网、边缘 WAF 联动与反向代理管理。请严格遵守所在国家与地区的法律法规。
+  2. 生产部署时请务必通过 HTTPS 暴露服务，使用强随机密钥替换所有默认占位值（`WEBHOOK_SECRET`、`WAF_SYNC_TOKEN`、`ADMIN_TOKEN`、管理员密码等），坚持**不挂载 `docker.sock`** 的最小权限原则，并做好 `DATA_DIR`（含 SQLite 数据库与 OpenLucky 快照）的权限隔离与定期异地备份。
   3. 切勿将 `.env`、`*.sqlite`、`data/`、`secrets/` 或真实证书/私钥文件提交至任何公共代码仓库。
   4. 如发现潜在安全漏洞，请勿在公开 Issue 中直接披露可利用细节，建议通过私有安全渠道联系维护者协同修复。

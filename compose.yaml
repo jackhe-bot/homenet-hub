@@ -36,6 +36,23 @@ services:
       # OPENLUCKY_USERNAME: "${OPENLUCKY_USERNAME:-admin}"
       # OPENLUCKY_PASSWORD: "${OPENLUCKY_PASSWORD:-change-me-openlucky-password}"
       # OPENLUCKY_PUBLIC_URL: "${OPENLUCKY_PUBLIC_URL:-https://proxy.example.com}"
+      # Optional WAF integration (ModSecurity + OWASP CRS)
+      # WAF_HEALTH_URL: "${WAF_HEALTH_URL:-http://127.0.0.1:25700/healthz}"
+      # WAF_PUBLIC_URL: "${WAF_PUBLIC_URL:-http://127.0.0.1:25700/}"
+      # WAF_ROUTES_FILE: "${WAF_ROUTES_FILE:-/run/waf/routes.json}"
+      # WAF_DEFAULT_UPSTREAM: "${WAF_DEFAULT_UPSTREAM:-http://127.0.0.1:25810}"
+      # WAF_HOME_UPSTREAM: "${WAF_HOME_UPSTREAM:-http://127.0.0.1:25811}"
+      # WAF_SYNC_URL: "${WAF_SYNC_URL:-http://127.0.0.1:25799/sync}"
+      # WAF_SYNC_TOKEN: "${WAF_SYNC_TOKEN:-change-me-waf-sync-token}"
+      # Optional Proxmox VE (PVE) integration (or configure multiple hosts in Web UI)
+      # PVE_URL: "${PVE_URL:-https://10.0.0.10:8006}"
+      # PVE_API_TOKEN_FILE: "/run/secrets/pve_api_token"
+      # PVE_TLS_INSECURE: "${PVE_TLS_INSECURE:-false}"
+      # PVE_PUBLIC_URL: "${PVE_PUBLIC_URL:-https://pve.example.com}"
+      # PVE_PROTECTED_VMIDS: "${PVE_PROTECTED_VMIDS:-100,101}"
+      # PVE_VM_IP_HINTS: "${PVE_VM_IP_HINTS:-100=10.0.0.2,101=10.0.0.11}"
     volumes:
       - ./data:/app/data
       # - ./secrets/headscale_api_key:/run/secrets/headscale_api_key:ro
+      # - ./secrets/pve_api_token:/run/secrets/pve_api_token:ro
+      # - ./waf/routes.json:/run/waf/routes.json:ro

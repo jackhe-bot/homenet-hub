@@ -7,14 +7,24 @@ import { HubDatabase } from './db.mjs';
 import { AuthManager } from './auth.mjs';
 import { HeadscaleAdapter } from './adapters/headscale.mjs';
 import { OpenLuckyAdapter } from './adapters/openlucky.mjs';
+import { WafAdapter } from './adapters/waf.mjs';
+import { PveAdapter } from './adapters/pve.mjs';
+import { VncProxyManager } from './vnc-proxy.mjs';
 import { HubScheduler } from './scheduler.mjs';
-import { sendError, sendText, serveStaticFile } from './http-utils.mjs';
+import {
+  sendError,
+  sendText,
+  serveStaticFile,
+  verifyCsrfOrigin,
+} from './http-utils.mjs';
 
 import { handleAuthRoutes } from './routes/auth.mjs';
 import { handleOverviewRoutes } from './routes/overview.mjs';
 import { handleVpsSubRoutes } from './routes/vps-sub.mjs';
 import { handleMeshRoutes } from './routes/mesh.mjs';
 import { handleOpenLuckyRoutes } from './routes/openlucky.mjs';
+import { handleLogsRoutes } from './routes/logs.mjs';
+import { handlePveRoutes } from './routes/pve.mjs';
 
 const PUBLIC_API_PREFIXES = [
   '/healthz',
@@ -27,10 +37,27 @@ const PUBLIC_API_PREFIXES = [
 ];
 
 function isPublicPath(pathname) {
+  const lower = pathname.toLowerCase();
   for (const prefix of PUBLIC_API_PREFIXES) {
-    if (pathname === prefix || pathname.startsWith(prefix)) {
+    if (lower === prefix || lower.startsWith(prefix)) {
       return true;
     }
+  }
+  return false;
+}
+
+function hasForbiddenRawPath(rawUrlPath) {
+  const raw = String(rawUrlPath || '');
+  if (!raw) return false;
+  if (
+    raw.includes('\0') ||
+    raw.includes('\\') ||
+    /%00/i.test(raw) ||
+    /%5c/i.test(raw) ||
+    /(?:^|\/|%2f)\.\.(?:$|\/|%2f)/i.test(raw) ||
+    /%2e%2e/i.test(raw)
+  ) {
+    return true;
   }
   return false;
 }
@@ -41,14 +68,50 @@ export function createApp(configOverrides = {}) {
   const auth = new AuthManager(config, db);
   const headscale = new HeadscaleAdapter(config);
   const openlucky = new OpenLuckyAdapter(config);
-  const scheduler = new HubScheduler(config, db);
+  const waf = new WafAdapter(config);
+  const pve = new PveAdapter(config, db);
+  const vncProxy = new VncProxyManager(config);
+  const scheduler = new HubScheduler(config, db, { openlucky, waf, pve });
   const startedAt = Date.now();
 
   const server = http.createServer(async (req, res) => {
     try {
-      const host = req.headers.host || `${config.host}:${config.port}`;
-      const url = new URL(req.url || '/', `http://${host}`);
-      const pathname = url.pathname;
+      const rawUrl = String(req.url || '/');
+      const qIdx = rawUrl.indexOf('?');
+      const rawPathPart = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
+
+      // Early block for null bytes, backslashes, and encoded directory traversal
+      if (hasForbiddenRawPath(rawPathPart)) {
+        return sendError(res, 403, 'Forbidden path');
+      }
+
+      // Collapse repeated slashes BEFORE URL parsing so `//api/overview` cannot be parsed as protocol-relative host `api`
+      const collapsedPath = rawPathPart.replace(/\/{2,}/g, '/');
+      const normalizedRawUrl =
+        (collapsedPath.startsWith('/') ? collapsedPath : `/${collapsedPath}`) +
+        (qIdx === -1 ? '' : rawUrl.slice(qIdx));
+
+      let url;
+      try {
+        url = new URL(normalizedRawUrl, 'http://localhost');
+      } catch {
+        return sendError(res, 400, 'Malformed request URL');
+      }
+      if (url.origin !== 'http://localhost') {
+        return sendError(res, 400, 'Invalid request target');
+      }
+
+      const pathname = url.pathname.replace(/\/{2,}/g, '/');
+      const lowerPath = pathname.toLowerCase();
+
+      // CSRF Origin/Referer protection for mutating browser requests (exempt machine webhook)
+      if (lowerPath !== '/api/webhook/usage') {
+        const csrfCheck = verifyCsrfOrigin(req, config, db.getSettings());
+        if (!csrfCheck.ok) {
+          return sendError(res, 403, csrfCheck.reason || 'Cross-origin request forbidden');
+        }
+      }
+
       const user = auth.authenticateRequest(req);
 
       const ctx = {
@@ -61,6 +124,10 @@ export function createApp(configOverrides = {}) {
         auth,
         headscale,
         openlucky,
+        waf,
+        pve,
+        vncProxy,
+        scheduler,
         user,
         startedAt,
       };
@@ -87,8 +154,8 @@ export function createApp(configOverrides = {}) {
         if (handled !== false) return;
       }
 
-      // 3. Protected API gate
-      if (pathname.startsWith('/api/')) {
+      // 3. Protected API gate (case-insensitive /api/ guard prevents /API/* bypasses)
+      if (lowerPath === '/api' || lowerPath.startsWith('/api/')) {
         if (!user && !isPublicPath(pathname)) {
           return sendError(res, 401, 'Authentication required', {
             setupRequired: auth.isSetupRequired(),
@@ -120,6 +187,16 @@ export function createApp(configOverrides = {}) {
           if (handled !== false) return;
         }
 
+        if (pathname.startsWith('/api/logs/')) {
+          const handled = await handleLogsRoutes(ctx);
+          if (handled !== false) return;
+        }
+
+        if (pathname.startsWith('/api/pve/')) {
+          const handled = await handlePveRoutes(ctx);
+          if (handled !== false) return;
+        }
+
         return sendError(res, 404, `API endpoint not found: ${req.method} ${pathname}`);
       }
 
@@ -145,14 +222,18 @@ export function createApp(configOverrides = {}) {
           );
         }
 
-        // Decode safely and block path traversal
+        // Decode safely and block path traversal / dotfiles
         let decodedPath;
         try {
           decodedPath = decodeURIComponent(pathname);
         } catch {
           return sendError(res, 400, 'Malformed request path');
         }
-        if (decodedPath.includes('\0') || decodedPath.includes('..')) {
+        if (
+          decodedPath.includes('\0') ||
+          decodedPath.includes('..') ||
+          decodedPath.includes('\\')
+        ) {
           return sendError(res, 403, 'Forbidden path');
         }
         if (serveStaticFile(res, config.publicDir, decodedPath)) return;
@@ -161,13 +242,24 @@ export function createApp(configOverrides = {}) {
       return sendError(res, 404, 'Not found');
     } catch (err) {
       const status = Number(err?.statusCode || 500);
-      const message = err?.message || 'Internal server error';
+      const message =
+        status >= 500 && !err?.statusCode
+          ? 'Internal server error'
+          : err?.errorCode || err?.message || 'Internal server error';
+      const extra = {
+        ...(err?.extra || {}),
+        ...(err?.errorCode && err?.message ? { message: err.message } : {}),
+      };
       if (!res.headersSent) {
-        sendError(res, status, message);
+        sendError(res, status, message, extra);
       } else {
         res.end();
       }
     }
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    vncProxy.handleUpgrade(req, socket, head, { auth, pve, config, db });
   });
 
   return {
@@ -177,6 +269,9 @@ export function createApp(configOverrides = {}) {
     auth,
     headscale,
     openlucky,
+    waf,
+    pve,
+    vncProxy,
     scheduler,
     start() {
       scheduler.start();
@@ -192,6 +287,7 @@ export function createApp(configOverrides = {}) {
     },
     stop() {
       scheduler.stop();
+      vncProxy.stop();
       return new Promise((resolve) => {
         server.close(() => {
           db.close();

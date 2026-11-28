@@ -13,6 +13,7 @@ import {
   getClientIp,
   readJsonBody,
   resolveBaseUrl,
+  safeDecodeURIComponent,
   sendError,
   sendJson,
   sendText,
@@ -185,7 +186,7 @@ export async function handleVpsSubRoutes(ctx) {
   // GET /sub/:token
   const subPullMatch = pathname.match(/^\/sub\/([^/]+)$/);
   if (method === 'GET' && subPullMatch) {
-    const token = decodeURIComponent(subPullMatch[1]);
+    const token = safeDecodeURIComponent(subPullMatch[1]);
     let sub = db.getSubscriptionByToken(token);
     if (!sub) {
       return sendError(res, 404, 'Subscription not found');
@@ -200,7 +201,26 @@ export async function handleVpsSubRoutes(ctx) {
       sub = db.recordSubscriptionPull(sub.id);
       const headers = buildSubscriptionHeaders(sub, settings, baseUrl);
       const reason = getBlockedReason(sub);
-      if (fallbackParam === 'notice' || settings.blockedSubBehavior === 'notice') {
+      const clientIp = getClientIp(req, config.trustedProxy?.ips || []);
+      const isNotice = fallbackParam === 'notice' || settings.blockedSubBehavior === 'notice';
+      db.recordSecurityEvent({
+        category: 'sub_limit',
+        source: 'sub',
+        severity: 'warn',
+        host: sub.name || sub.id,
+        listener: 'default',
+        method: 'GET',
+        path: '/sub/[redacted]',
+        statusCode: isNotice ? 200 : 403,
+        clientIp,
+        title:
+          sub.status === 'exhausted'
+            ? `订阅配额超限拦截: ${sub.name}`
+            : `非活跃订阅拉取拦截: ${sub.name} (${sub.status})`,
+        detail: `订阅「${sub.name}」因状态 ${sub.status} (${reason}) 拒绝下发有效节点`,
+        retentionTier: 'standard',
+      });
+      if (isNotice) {
         const noticeYaml = buildNoticeClashYaml(sub, settings, reason);
         return sendText(res, 200, noticeYaml, 'text/yaml; charset=utf-8', headers);
       }
@@ -217,12 +237,27 @@ export async function handleVpsSubRoutes(ctx) {
     const deviceCheck = db.recordOrCheckSubscriptionDevice(sub.id, deviceInfo);
 
     if (!deviceCheck.allowed) {
+      const isNotice = fallbackParam === 'notice' || settings.blockedSubBehavior === 'notice';
+      db.recordSecurityEvent({
+        category: 'sub_limit',
+        source: 'sub',
+        severity: 'warn',
+        host: sub.name || sub.id,
+        listener: 'default',
+        method: 'GET',
+        path: '/sub/[redacted]',
+        statusCode: isNotice ? 200 : 403,
+        clientIp: deviceInfo.ip || '',
+        title: `订阅设备并发超限拦截: ${sub.name} (${deviceCheck.activeCount}/${deviceCheck.maxDevices})`,
+        detail: `订阅「${sub.name}」活跃设备已达上限 (${deviceCheck.activeCount}/${deviceCheck.maxDevices})，已拒绝 ${deviceInfo.clientApp || 'Unknown'} 拉取请求`,
+        retentionTier: 'standard',
+      });
       const blockedHeaders = buildSubscriptionHeaders(sub, settings, baseUrl, {
         status: 'device_limit',
         activeDevices: deviceCheck.activeCount,
         maxDevices: deviceCheck.maxDevices,
       });
-      if (fallbackParam === 'notice' || settings.blockedSubBehavior === 'notice') {
+      if (isNotice) {
         const noticeYaml = buildNoticeClashYaml(sub, settings, 'device_limit', {
           reason: 'device_limit',
           activeDevices: deviceCheck.activeCount,
@@ -257,7 +292,7 @@ export async function handleVpsSubRoutes(ctx) {
   // GET /api/share/:token (public sanitized share card)
   const shareMatch = pathname.match(/^\/api\/share\/([^/]+)$/);
   if (method === 'GET' && shareMatch) {
-    const token = decodeURIComponent(shareMatch[1]);
+    const token = safeDecodeURIComponent(shareMatch[1]);
     let sub = db.getSubscriptionByToken(token);
     if (!sub) {
       return sendError(res, 404, 'Subscription not found');
@@ -447,6 +482,23 @@ export async function handleVpsSubRoutes(ctx) {
           latencyMs: probe.reachable ? probe.latencyMs : 0,
           lastProbedAt: new Date().toISOString(),
         });
+        if (!probe.reachable) {
+          db.recordSecurityEvent({
+            category: 'vps_offline',
+            source: 'vps',
+            severity: 'danger',
+            host: host || node.name,
+            listener: node.network || 'tcp',
+            method: 'PROBE',
+            path: `${node.protocol || 'tcp'}://${host || node.name}:${node.port}`,
+            statusCode: 0,
+            clientIp: node.publicIp || '',
+            durationMs: probe.latencyMs || 0,
+            title: `VPS 节点探针掉线: ${node.name}`,
+            detail: `批量探针检测 ${host}:${node.port} 不可达 (${probe.error || 'timeout'})`,
+            retentionTier: 'standard',
+          });
+        }
         return {
           id: node.id,
           name: node.name,
@@ -470,7 +522,7 @@ export async function handleVpsSubRoutes(ctx) {
 
   const nodeTrafficMatch = pathname.match(/^\/api\/vps\/nodes\/([^/]+)\/traffic$/);
   if (method === 'POST' && nodeTrafficMatch) {
-    const id = decodeURIComponent(nodeTrafficMatch[1]);
+    const id = safeDecodeURIComponent(nodeTrafficMatch[1]);
     const existing = db.getNode(id);
     if (!existing) return sendError(res, 404, 'VPS node not found');
 
@@ -507,7 +559,7 @@ export async function handleVpsSubRoutes(ctx) {
 
   const nodeProbeMatch = pathname.match(/^\/api\/vps\/nodes\/([^/]+)\/probe$/);
   if (method === 'POST' && nodeProbeMatch) {
-    const id = decodeURIComponent(nodeProbeMatch[1]);
+    const id = safeDecodeURIComponent(nodeProbeMatch[1]);
     const existing = db.getNode(id);
     if (!existing) return sendError(res, 404, 'VPS node not found');
 
@@ -518,6 +570,23 @@ export async function handleVpsSubRoutes(ctx) {
       latencyMs: probe.reachable ? probe.latencyMs : 0,
       lastProbedAt: new Date().toISOString(),
     });
+    if (!probe.reachable) {
+      db.recordSecurityEvent({
+        category: 'vps_offline',
+        source: 'vps',
+        severity: 'danger',
+        host: host || existing.name,
+        listener: existing.network || 'tcp',
+        method: 'PROBE',
+        path: `${existing.protocol || 'tcp'}://${host || existing.name}:${existing.port}`,
+        statusCode: 0,
+        clientIp: existing.publicIp || '',
+        durationMs: probe.latencyMs || 0,
+        title: `VPS 节点探针掉线: ${existing.name}`,
+        detail: `TCP 探针检测 ${host}:${existing.port} 不可达 (${probe.error || 'timeout'})`,
+        retentionTier: 'standard',
+      });
+    }
     return sendJson(res, 200, {
       node,
       latencyMs: probe.latencyMs,
@@ -528,7 +597,7 @@ export async function handleVpsSubRoutes(ctx) {
 
   const nodeIdMatch = pathname.match(/^\/api\/vps\/nodes\/([^/]+)$/);
   if (nodeIdMatch) {
-    const id = decodeURIComponent(nodeIdMatch[1]);
+    const id = safeDecodeURIComponent(nodeIdMatch[1]);
     if (method === 'PATCH') {
       const body = await readJsonBody(req);
       const node = db.updateNode(id, body);
@@ -582,7 +651,7 @@ export async function handleVpsSubRoutes(ctx) {
 
   const subActionMatch = pathname.match(/^\/api\/subscriptions\/([^/]+)\/(consume|reset|rotate-token|yaml)$/);
   if (subActionMatch) {
-    const id = decodeURIComponent(subActionMatch[1]);
+    const id = safeDecodeURIComponent(subActionMatch[1]);
     const action = subActionMatch[2];
     const existing = db.getSubscription(id);
     if (!existing) return sendError(res, 404, 'Subscription not found');
@@ -657,7 +726,7 @@ export async function handleVpsSubRoutes(ctx) {
 
   const subDevicesClearMatch = pathname.match(/^\/api\/subscriptions\/([^/]+)\/devices\/clear$/);
   if (method === 'POST' && subDevicesClearMatch) {
-    const id = decodeURIComponent(subDevicesClearMatch[1]);
+    const id = safeDecodeURIComponent(subDevicesClearMatch[1]);
     const existing = db.getSubscription(id);
     if (!existing) return sendError(res, 404, 'Subscription not found');
     const removed = db.clearSubscriptionDevices(id);
@@ -674,8 +743,8 @@ export async function handleVpsSubRoutes(ctx) {
 
   const subDeviceItemMatch = pathname.match(/^\/api\/subscriptions\/([^/]+)\/devices\/([^/]+)$/);
   if (method === 'DELETE' && subDeviceItemMatch) {
-    const id = decodeURIComponent(subDeviceItemMatch[1]);
-    const deviceId = decodeURIComponent(subDeviceItemMatch[2]);
+    const id = safeDecodeURIComponent(subDeviceItemMatch[1]);
+    const deviceId = safeDecodeURIComponent(subDeviceItemMatch[2]);
     const existing = db.getSubscription(id);
     if (!existing) return sendError(res, 404, 'Subscription not found');
     const removed = db.removeSubscriptionDevice(id, deviceId);
@@ -694,7 +763,7 @@ export async function handleVpsSubRoutes(ctx) {
 
   const subDevicesListMatch = pathname.match(/^\/api\/subscriptions\/([^/]+)\/devices$/);
   if (method === 'GET' && subDevicesListMatch) {
-    const id = decodeURIComponent(subDevicesListMatch[1]);
+    const id = safeDecodeURIComponent(subDevicesListMatch[1]);
     const existing = db.getSubscription(id);
     if (!existing) return sendError(res, 404, 'Subscription not found');
     const settings = db.getSettings();
@@ -710,7 +779,7 @@ export async function handleVpsSubRoutes(ctx) {
 
   const subIdMatch = pathname.match(/^\/api\/subscriptions\/([^/]+)$/);
   if (subIdMatch) {
-    const id = decodeURIComponent(subIdMatch[1]);
+    const id = safeDecodeURIComponent(subIdMatch[1]);
     if (method === 'PATCH') {
       const prev = db.getSubscription(id);
       if (!prev) return sendError(res, 404, 'Subscription not found');

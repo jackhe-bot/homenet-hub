@@ -3,6 +3,8 @@ import {
   appendSetCookie,
   getClientIp,
   isSecureRequest,
+  isTrustedProxyIp,
+  isValidHttpUrl,
   normalizeIp,
   parseCookies,
   resolveBaseUrl,
@@ -15,6 +17,37 @@ export const SESSION_COOKIE_NAME = 'homenet_session';
 const OIDC_TX_COOKIE_NAME = 'homenet_oidc_tx';
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const RATE_LIMIT_MAX_ATTEMPTS = 10;
+
+/**
+ * Strictly sanitize local redirect target (`next` param) to prevent Open Redirect.
+ * Rejects protocol-relative URLs (`//evil.com`), backslash tricks (`/\evil.com`, `/%5cevil.com`),
+ * absolute URLs (`https://evil.com`), and control characters.
+ */
+export function sanitizeNextPath(rawNext) {
+  if (typeof rawNext !== 'string') return '/';
+  const trimmed = rawNext.trim();
+  if (!trimmed || !trimmed.startsWith('/')) return '/';
+  if (/[\x00-\x1f\x7f\\]/.test(trimmed)) return '/';
+  if (trimmed.startsWith('//')) return '/';
+  if (/^\/[\\/]|^\/%2f|^\/%5c/i.test(trimmed)) return '/';
+  try {
+    const decoded = decodeURIComponent(trimmed);
+    if (/[\x00-\x1f\x7f\\]/.test(decoded) || decoded.startsWith('//')) {
+      return '/';
+    }
+  } catch {
+    return '/';
+  }
+  try {
+    const parsed = new URL(trimmed, 'http://homenet.local');
+    if (parsed.origin !== 'http://homenet.local' || !parsed.pathname.startsWith('/')) {
+      return '/';
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return '/';
+  }
+}
 
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -199,7 +232,7 @@ export class AuthManager {
     const { header, ips } = this.config.trustedProxy;
     if (header && ips.length > 0) {
       const directIp = normalizeIp(req.socket?.remoteAddress || '');
-      if (ips.includes(directIp)) {
+      if (isTrustedProxyIp(directIp, ips)) {
         const forwardedUser = String(req.headers[header] || '').trim();
         if (forwardedUser) {
           return {
@@ -262,8 +295,14 @@ export class AuthManager {
       throw new Error(`OIDC discovery failed with HTTP ${res.status}`);
     }
     const doc = await res.json();
-    if (!doc.authorization_endpoint || !doc.token_endpoint) {
-      throw new Error('OIDC discovery document missing required endpoints');
+    if (
+      !doc.authorization_endpoint ||
+      !doc.token_endpoint ||
+      !isValidHttpUrl(doc.authorization_endpoint, { allowEmpty: false }) ||
+      !isValidHttpUrl(doc.token_endpoint, { allowEmpty: false }) ||
+      (doc.userinfo_endpoint && !isValidHttpUrl(doc.userinfo_endpoint, { allowEmpty: false }))
+    ) {
+      throw new Error('OIDC discovery document missing or invalid endpoints');
     }
     this._oidcDiscoveryCache = doc;
     this._oidcDiscoveryFetchedAt = now;
@@ -297,9 +336,7 @@ export class AuthManager {
         .update(codeVerifier)
         .digest('base64url');
 
-      const rawNext = reqUrl.searchParams.get('next') || '/';
-      const nextPath =
-        rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/';
+      const nextPath = sanitizeNextPath(reqUrl.searchParams.get('next') || '/');
 
       const txCookieVal = this._signTxPayload({
         state,
@@ -421,21 +458,81 @@ export class AuthManager {
         }
       }
 
-      if (tokenData.id_token && typeof tokenData.id_token === 'string') {
+      if (tokenData.id_token !== undefined) {
+        if (typeof tokenData.id_token !== 'string') {
+          const err = new Error('Malformed OIDC id_token');
+          err.statusCode = 401;
+          throw err;
+        }
         const segments = tokenData.id_token.split('.');
-        if (segments.length >= 2) {
-          try {
-            const idClaims = JSON.parse(
-              Buffer.from(segments[1], 'base64url').toString('utf8')
-            );
-            if (idClaims.nonce && !safeEqualString(String(idClaims.nonce), tx.nonce)) {
-              throw new Error('OIDC nonce mismatch');
-            }
-            claims = { ...idClaims, ...claims };
-          } catch (nonceErr) {
-            if (nonceErr.message === 'OIDC nonce mismatch') throw nonceErr;
+        if (segments.length !== 3 || !segments[1]) {
+          const err = new Error('Malformed OIDC id_token structure');
+          err.statusCode = 401;
+          throw err;
+        }
+        let idClaims;
+        try {
+          idClaims = JSON.parse(Buffer.from(segments[1], 'base64url').toString('utf8'));
+        } catch {
+          const err = new Error('Malformed OIDC id_token payload');
+          err.statusCode = 401;
+          throw err;
+        }
+        if (!idClaims || typeof idClaims !== 'object') {
+          const err = new Error('Invalid OIDC id_token claims');
+          err.statusCode = 401;
+          throw err;
+        }
+
+        // Strict nonce validation
+        if (typeof idClaims.nonce !== 'string' || !safeEqualString(idClaims.nonce, tx.nonce)) {
+          const err = new Error('OIDC nonce mismatch');
+          err.statusCode = 401;
+          throw err;
+        }
+
+        // Strict issuer validation
+        const expectedIss = String(discovery.issuer || this.config.oidc.issuer || '')
+          .trim()
+          .replace(/\/+$/, '');
+        const tokenIss = String(idClaims.iss || '')
+          .trim()
+          .replace(/\/+$/, '');
+        if (!expectedIss || !tokenIss || tokenIss !== expectedIss) {
+          const err = new Error('OIDC id_token issuer mismatch');
+          err.statusCode = 401;
+          throw err;
+        }
+
+        // Strict audience validation
+        const expectedAud = this.config.oidc.clientId;
+        const audValid = Array.isArray(idClaims.aud)
+          ? idClaims.aud.map(String).includes(expectedAud)
+          : String(idClaims.aud || '') === expectedAud;
+        if (!audValid) {
+          const err = new Error('OIDC id_token audience mismatch');
+          err.statusCode = 401;
+          throw err;
+        }
+
+        // Strict expiration (exp) and not-before (nbf) validation (60s clock skew)
+        const nowSec = Math.floor(Date.now() / 1000);
+        const expNum = Number(idClaims.exp);
+        if (!Number.isFinite(expNum) || expNum <= nowSec - 60) {
+          const err = new Error('OIDC id_token expired');
+          err.statusCode = 401;
+          throw err;
+        }
+        if (idClaims.nbf !== undefined) {
+          const nbfNum = Number(idClaims.nbf);
+          if (!Number.isFinite(nbfNum) || nbfNum > nowSec + 60) {
+            const err = new Error('OIDC id_token not yet valid');
+            err.statusCode = 401;
+            throw err;
           }
         }
+
+        claims = { ...idClaims, ...claims };
       }
 
       const username = String(
@@ -483,7 +580,7 @@ export class AuthManager {
         status: 'ok',
       });
 
-      return sendRedirect(res, tx.next || '/', 302);
+      return sendRedirect(res, sanitizeNextPath(tx.next), 302);
     } catch (err) {
       this.db.addAudit({
         actor: 'anonymous',
@@ -493,7 +590,8 @@ export class AuthManager {
         detail: err.message,
         status: 'error',
       });
-      return sendError(res, 502, `OIDC callback failed: ${err.message}`);
+      const status = err?.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 502;
+      return sendError(res, status, `OIDC callback failed: ${err.message}`);
     }
   }
 }

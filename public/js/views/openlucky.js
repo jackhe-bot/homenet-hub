@@ -1,7 +1,9 @@
-import { apiGet, apiPost, apiPut, apiDelete } from '../api.js';
+import { apiGet, apiPost, apiPatch, apiPut, apiDelete } from '../api.js';
 import { store } from '../state.js';
 import {
   esc,
+  safeUrl,
+  safeHttpsDomainUrl,
   fmtBytes,
   fmtDate,
   fmtRelative,
@@ -22,7 +24,29 @@ import {
 import { animateCountUps, staggerReveal } from '../effects.js';
 
 /* ============================================================================
- * Inline SVG Icons (Crisp 1.8px stroke, Apple Home × Cloudflare × Vercel feel)
+ * Storage Keys & Constants
+ * ============================================================================ */
+const STORAGE_VIEW_KEY = 'homenet.openlucky.viewMode';
+const STORAGE_GROUPBY_KEY = 'homenet.openlucky.groupBy';
+const VALID_VIEW_MODES = ['dual-tables', 'wan-only', 'lan-only', 'paired', 'cards'];
+const VALID_GROUP_BYS = ['flat', 'group', 'host'];
+
+function loadPref(key, allowed, fallback) {
+  try {
+    const val = window.localStorage?.getItem(key);
+    if (val && allowed.includes(val)) return val;
+  } catch {}
+  return fallback;
+}
+
+function savePref(key, val) {
+  try {
+    window.localStorage?.setItem(key, String(val));
+  } catch {}
+}
+
+/* ============================================================================
+ * Inline SVG Icons (Crisp 1.8px stroke, Apple HIG × Cloudflare feel)
  * ============================================================================ */
 const ICONS = {
   search:
@@ -34,7 +58,7 @@ const ICONS = {
   check:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
   extLink:
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M10 14L20 4"/><path d="M20 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4"/></svg>',
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M10 14L20 4"/><path d="M20 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4"/></svg>',
   more:
     '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg>',
   refresh:
@@ -42,7 +66,7 @@ const ICONS = {
   shield:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
   lock:
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
   archive:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7z"/><path d="M2 4h20v3H2z"/><line x1="10" y1="12" x2="14" y2="12"/></svg>',
   globe:
@@ -59,19 +83,55 @@ const ICONS = {
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><polyline points="12 12 20 7.5"/><polyline points="12 12 12 21"/><polyline points="12 12 4 7.5"/></svg>',
   link:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11.2 4.7"/><path d="M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 1 0 7.07 7.07l1.6-1.6"/></svg>',
-  close:
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+  chevronDown:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
+  server:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7.5" cy="7" r="0.9" fill="currentColor"/><circle cx="7.5" cy="17" r="0.9" fill="currentColor"/></svg>',
   grid:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="3" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8"/></svg>',
   list:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="8" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="20" y2="12"/><line x1="8" y1="18" x2="20" y2="18"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></svg>',
-  sliders:
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="9" cy="7" r="2.2" fill="var(--bg-surface)"/><circle cx="15" cy="17" r="2.2" fill="var(--bg-surface)"/></svg>',
+  layers:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6.5" rx="2"/><rect x="3" y="13.5" width="18" height="6.5" rx="2"/></svg>',
+  home:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>',
 };
 
+const AUTO_PALETTE = [
+  { color: '#007AFF', bg: 'rgba(0, 122, 255, 0.13)', border: 'rgba(0, 122, 255, 0.28)' },
+  { color: '#5856D6', bg: 'rgba(88, 86, 214, 0.13)', border: 'rgba(88, 86, 214, 0.28)' },
+  { color: '#0EA5E9', bg: 'rgba(14, 165, 233, 0.13)', border: 'rgba(14, 165, 233, 0.28)' },
+  { color: '#10B981', bg: 'rgba(16, 185, 129, 0.13)', border: 'rgba(16, 185, 129, 0.28)' },
+  { color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.14)', border: 'rgba(245, 158, 11, 0.30)' },
+  { color: '#EC4899', bg: 'rgba(236, 72, 153, 0.13)', border: 'rgba(236, 72, 153, 0.28)' },
+  { color: '#8B5CF6', bg: 'rgba(139, 92, 246, 0.13)', border: 'rgba(139, 92, 246, 0.28)' },
+  { color: '#14B8A6', bg: 'rgba(20, 184, 166, 0.13)', border: 'rgba(20, 184, 166, 0.28)' },
+];
+
 /* ============================================================================
- * Domain, Certificate, Security & Group Semantics Helpers
+ * Domain, URL Hostname, Certificate, Security & Visual Semantics Helpers
  * ============================================================================ */
+function hashString(str) {
+  let h = 2166136261;
+  const s = String(str || '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function getAutoStyle(seed) {
+  const idx = hashString(seed) % AUTO_PALETTE.length;
+  const p = AUTO_PALETTE[idx];
+  const icons = [ICONS.globe, ICONS.cube, ICONS.activity, ICONS.folder, ICONS.sparkles, ICONS.shield];
+  return {
+    key: `auto-${idx}`,
+    ...p,
+    icon: icons[idx % icons.length],
+  };
+}
+
 function certTone(daysLeft) {
   const d = Number(daysLeft);
   if (!Number.isFinite(d)) return 'neutral';
@@ -134,21 +194,123 @@ function normalizeListener(rule) {
   return 'default';
 }
 
-function cleanServiceTitle(pair) {
-  const raw = pair?.defaultRule?.name || pair?.homeRule?.name || pair?.domain || '未命名服务';
-  const cleaned = String(raw)
+function stripListenerSuffix(name) {
+  return String(name || '')
     .replace(/\s*[\(\[（【]?\s*(external|ext|wan|public|default|lan|home|internal|公网|外网|内网)\s*[\)\]）】]?\s*$/i, '')
     .replace(/\s*[-–—·]\s*(external|wan|lan|home|公网|内网)\s*$/i, '')
     .trim();
+}
+
+function parseDisplayName(rawName, fallbackDomain = '') {
+  const stripped = stripListenerSuffix(rawName);
+  if (stripped) {
+    const bracketMatch = stripped.match(/^\[([A-Za-z0-9\u4e00-\u9fa5]{1,6})\]\s+(.+)$/);
+    if (bracketMatch) {
+      return { prefix: bracketMatch[1], title: bracketMatch[2].trim() };
+    }
+    const slashMatch = stripped.match(/^([A-Z0-9]{2,4})\s*\/\s*(.+)$/);
+    if (slashMatch) {
+      return { prefix: slashMatch[1], title: slashMatch[2].trim() };
+    }
+    const sepMatch = stripped.match(/^([A-Z]{2,4})\s+[|·-]\s+(.+)$/);
+    if (sepMatch) {
+      return { prefix: sepMatch[1], title: sepMatch[2].trim() };
+    }
+    return { prefix: '', title: stripped };
+  }
+  const host = String(fallbackDomain || '').split('.')[0];
+  return {
+    prefix: '',
+    title: host ? host.charAt(0).toUpperCase() + host.slice(1) : '未命名服务',
+  };
+}
+
+function cleanServiceTitle(pair) {
+  const raw = pair?.defaultRule?.name || pair?.homeRule?.name || pair?.domain || '未命名服务';
+  const cleaned = stripListenerSuffix(raw);
   if (cleaned) return cleaned;
   const host = String(pair?.domain || '').split('.')[0];
   return host ? host.charAt(0).toUpperCase() + host.slice(1) : '未命名服务';
 }
 
+function parseTargetUrl(target) {
+  const raw = String(target || '').trim();
+  if (!raw) return null;
+  try {
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`;
+    const u = new URL(withScheme);
+    const hostname = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const hostDisplay = u.hostname.includes(':') && !u.hostname.startsWith('[') ? `[${u.hostname}]` : u.hostname;
+    const hostPort = u.port ? `${hostDisplay}:${u.port}` : hostDisplay;
+    const pathname = u.pathname && u.pathname !== '/' ? u.pathname : '';
+    return {
+      raw,
+      isHttps: u.protocol.toLowerCase() === 'https:',
+      hostname,
+      port: u.port || '',
+      hostPort,
+      pathname,
+      compact: `${hostPort}${pathname}`,
+    };
+  } catch {
+    const noProto = raw.replace(/^https?:\/\//i, '');
+    const hostPart = noProto.split(/[/:?#]/)[0].toLowerCase();
+    return {
+      raw,
+      isHttps: /^https:\/\//i.test(raw),
+      hostname: hostPart || '',
+      port: '',
+      hostPort: noProto,
+      pathname: '',
+      compact: noProto,
+    };
+  }
+}
+
+function normalizeTargetCompare(target) {
+  return String(target || '').trim().toLowerCase().replace(/\/+$/, '');
+}
+
 function shortTarget(target) {
-  const s = String(target || '').trim();
-  if (!s) return '—';
-  return s.replace(/^http:\/\//i, '');
+  const p = parseTargetUrl(target);
+  return p ? p.compact : '—';
+}
+
+function extractTargetHost(target) {
+  const p = parseTargetUrl(target);
+  return p?.hostname || '__unassigned_host__';
+}
+
+function compareHostKeys(a, b) {
+  if (a === b) return 0;
+  if (a === '__unassigned_host__') return 1;
+  if (b === '__unassigned_host__') return -1;
+  const ipv4Re = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+  const ma = String(a).match(ipv4Re);
+  const mb = String(b).match(ipv4Re);
+  if (ma && mb) {
+    for (let i = 1; i <= 4; i++) {
+      const diff = Number(ma[i]) - Number(mb[i]);
+      if (diff !== 0) return diff;
+    }
+    return 0;
+  }
+  if (ma && !mb) return -1;
+  if (!ma && mb) return 1;
+  return String(a).localeCompare(String(b));
+}
+
+function compareTargetUrls(a, b) {
+  const pa = parseTargetUrl(a);
+  const pb = parseTargetUrl(b);
+  if (!pa && !pb) return 0;
+  if (!pa) return 1;
+  if (!pb) return -1;
+  const hostCmp = compareHostKeys(pa.hostname, pb.hostname);
+  if (hostCmp !== 0) return hostCmp;
+  const portDiff = (Number(pa.port) || 0) - (Number(pb.port) || 0);
+  if (portDiff !== 0) return portDiff;
+  return pa.compact.localeCompare(pb.compact);
 }
 
 function shortCertLabel(certName) {
@@ -157,20 +319,76 @@ function shortCertLabel(certName) {
   return s.replace(/\s*\(wildcard\)\s*/i, '').trim();
 }
 
+function getEffectiveUpstream(rule) {
+  if (!rule) return '';
+  if (rule.viaWaf && rule.wafRealUpstream) return String(rule.wafRealUpstream);
+  return String(rule.target || '');
+}
+
+function formatWafModeMeta(waf) {
+  const status = String(waf?.status || 'unconfigured').toLowerCase();
+  const mode = String(waf?.mode || '').toLowerCase();
+  const rawWafMode = String(waf?.wafMode || '').toLowerCase();
+
+  const isErr = status === 'error';
+  const isUnconfigured = status === 'unconfigured' || mode === 'unconfigured';
+  const isDemo = !isErr && (mode === 'demo' || status === 'demo');
+
+  let modeLabel = '运行中';
+  let shortMode = 'Active';
+  if (rawWafMode === 'blocking') {
+    modeLabel = 'Blocking 拦截模式';
+    shortMode = 'Blocking';
+  } else if (rawWafMode === 'detection') {
+    modeLabel = 'Detection 仅检测';
+    shortMode = 'Detection';
+  } else if (isDemo) {
+    modeLabel = 'Demo 演示模式';
+    shortMode = 'Demo';
+  } else if (isUnconfigured) {
+    modeLabel = '未配置 WAF';
+    shortMode = '未配置';
+  } else if (isErr) {
+    modeLabel = 'WAF 连接异常';
+    shortMode = '异常';
+  }
+
+  const tone = isErr
+    ? 'danger'
+    : isUnconfigured
+      ? 'neutral'
+      : isDemo
+        ? 'warn'
+        : rawWafMode === 'detection'
+          ? 'info'
+          : 'ok';
+
+  const statusBadge = isErr
+    ? '异常'
+    : isUnconfigured
+      ? '未配置'
+      : isDemo
+        ? `DEMO · ${shortMode}`
+        : shortMode;
+
+  return { modeLabel, shortMode, statusBadge, tone, isErr, isDemo, isUnconfigured };
+}
+
 function getRuleSecurity(rule) {
-  if (!rule) return { sanitize: false, waf: false, sso: false, any: false };
+  if (!rule) return { sanitize: false, viaWaf: false, waf: false, sso: false, any: false };
   const opts = rule.options && typeof rule.options === 'object' ? rule.options : {};
   const sanitize = Boolean(rule.sanitizeLanAuthHeader);
-  const waf = Boolean(opts.waf || opts.waf_enabled || opts.coraza || rule.waf);
+  const viaWaf = Boolean(rule.viaWaf);
+  const waf = viaWaf || Boolean(opts.waf || opts.waf_enabled || opts.coraza || rule.waf);
   const sso = Boolean(opts.sso || opts.sso_enabled || opts.forward_auth || opts.oidc || rule.sso);
-  return { sanitize, waf, sso, any: sanitize || waf || sso };
+  return { sanitize, viaWaf, waf, sso, any: sanitize || waf || sso };
 }
 
 function isPairProtected(pair) {
   return getRuleSecurity(pair?.defaultRule).any || getRuleSecurity(pair?.homeRule).any;
 }
 
-function getGroupStyle(groupName) {
+function getGroupStyle(groupName, fallbackSeed = '') {
   const s = String(groupName || '').toLowerCase();
   if (/(基础|网络|core|network|gateway|proxy|infra|dns|edge)/.test(s)) {
     return {
@@ -217,6 +435,13 @@ function getGroupStyle(groupName) {
       icon: ICONS.activity,
     };
   }
+  const isNeutralLabel = !s || s === 'default' || s === '默认分组' || s === '未分组';
+  if (fallbackSeed) {
+    return getAutoStyle(fallbackSeed);
+  }
+  if (!isNeutralLabel) {
+    return getAutoStyle(groupName);
+  }
   return {
     key: 'other',
     color: '#94A3B8',
@@ -237,6 +462,7 @@ function formatBackupReason(reason) {
   if (r.startsWith('update-web')) return { label: '更新路由前', tone: 'info' };
   if (r.startsWith('delete-web')) return { label: '删除路由前', tone: 'danger' };
   if (r.startsWith('renew-cert')) return { label: '证书续签前', tone: 'warn' };
+  if (r.startsWith('update-cert')) return { label: '更新证书前', tone: 'accent' };
   return { label: reason || '写前自动备份', tone: 'neutral' };
 }
 
@@ -290,17 +516,30 @@ export async function renderView(containerEl, ctx = {}) {
   let isComposing = false;
   let segCleanup = null;
   const togglingRuleIds = new Set();
+  const togglingWafRuleIds = new Set();
+  const togglingCertIds = new Set();
 
   const state = {
-    activeTab: ctx?.tab === 'certs' ? 'certs' : ctx?.tab === 'ddns' ? 'ddns' : 'rules',
-    viewMode: 'cards', // cards | list
+    activeTab: ['rules', 'waf', 'certs', 'ddns'].includes(ctx?.tab) ? ctx.tab : 'rules',
+    viewMode: loadPref(STORAGE_VIEW_KEY, VALID_VIEW_MODES, 'dual-tables'),
+    groupBy: loadPref(STORAGE_GROUPBY_KEY, VALID_GROUP_BYS, 'flat'),
+    sortKey: 'domain', // domain | target | status | certDays
+    sortDir: 'asc', // asc | desc
     data: null,
     search: '',
-    groupFilter: 'all',
-    scenarioFilter: 'all', // all | dual | lan-only | wan-only | protected | disabled
-    certFilter: '', // certificateId for reverse lookup from SSL cert wall
+    groupFilter: 'all', // all | <groupId> | __ungrouped__
+    scenarioFilter: 'all', // all | enabled | disabled | protected | single-side | split
+    certFilter: '',
     highlightCertId: '',
+    selectedRuleIds: new Set(),
+    collapsedTables: new Set(), // 'default' | 'home'
+    collapsedSections: new Set(), // `${scope}:${bucketKey}`
+    batchBusy: false,
+    batchProgress: '',
     renewingCertIds: new Set(),
+    certPolicySaving: false,
+    certChecking: false,
+    lastAutoRenewResult: null,
     backingUp: false,
     loading: true,
     error: null,
@@ -316,37 +555,65 @@ export async function renderView(containerEl, ctx = {}) {
   /* --------------------------------------------------------------------------
    * Data Derivations
    * -------------------------------------------------------------------------- */
+  function getSortedGroups() {
+    const groups = Array.isArray(state.data?.groups) ? state.data.groups : [];
+    return [...groups].sort((a, b) => (a.position || 0) - (b.position || 0));
+  }
+
+  function getGroupMap() {
+    return new Map(getSortedGroups().map((g) => [String(g.id), g.name]));
+  }
+
   function getCertMap() {
     const certs = Array.isArray(state.data?.certificates) ? state.data.certificates : [];
     return new Map(certs.map((c) => [String(c.id), c]));
   }
 
-  function getGroupMap() {
-    const groups = Array.isArray(state.data?.groups) ? state.data.groups : [];
-    return new Map(groups.map((g) => [String(g.id), g.name]));
+  function getWebRules() {
+    return Array.isArray(state.data?.webRules) ? state.data.webRules : [];
+  }
+
+  function getWafData() {
+    return state.data?.waf && typeof state.data.waf === 'object' ? state.data.waf : {};
+  }
+
+  function getCertPolicy() {
+    const raw = state.data?.certPolicy && typeof state.data.certPolicy === 'object' ? state.data.certPolicy : {};
+    const days = Number(raw.certRenewBeforeDays);
+    return {
+      certAutoRenewEnabled: raw.certAutoRenewEnabled !== false,
+      certRenewBeforeDays: Number.isFinite(days) ? Math.min(60, Math.max(3, Math.round(days))) : 15,
+    };
+  }
+
+  function resolveRuleGroup(rule, groupMap) {
+    const rawGid = String(rule?.groupId || rule?.group_id || '');
+    if (rawGid && groupMap.has(rawGid)) {
+      return { id: rawGid, name: groupMap.get(rawGid), ungrouped: false };
+    }
+    return { id: '__ungrouped__', name: '未分组', ungrouped: true };
   }
 
   function computePairedDomains() {
-    if (Array.isArray(state.data?.pairedDomains) && state.data.pairedDomains.length > 0) {
-      return state.data.pairedDomains;
-    }
-    const rules = Array.isArray(state.data?.webRules) ? state.data.webRules : [];
+    const rules = getWebRules();
     const certMap = getCertMap();
     const groupMap = getGroupMap();
     const map = new Map();
 
     for (const r of rules) {
-      const domain = String(r.domain || r.host || r.name || 'unknown').toLowerCase();
+      const domain = String(r.domain || r.host || r.name || 'unknown').trim().toLowerCase();
       if (!map.has(domain)) {
-        const cert = certMap.get(String(r.certificateId || ''));
+        const grp = resolveRuleGroup(r, groupMap);
+        const cert = certMap.get(String(r.certificateId || r.certificate_id || ''));
         map.set(domain, {
           domain,
-          groupId: r.groupId ?? '',
-          groupName: r.groupName || groupMap.get(String(r.groupId || '')) || '默认分组',
+          groupId: grp.ungrouped ? '' : grp.id,
+          groupName: grp.name,
+          ungrouped: grp.ungrouped,
           defaultRule: null,
           homeRule: null,
           allEnabled: true,
-          certificateId: r.certificateId || '',
+          certificateId: r.certificateId || r.certificate_id || '',
           certName: cert?.name || '',
           certDaysLeft: cert?.daysLeft ?? null,
         });
@@ -356,55 +623,120 @@ export async function renderView(containerEl, ctx = {}) {
       if (lst === 'home') entry.homeRule = r;
       else entry.defaultRule = r;
       if (!r.enabled) entry.allEnabled = false;
-      if (!entry.certificateId && r.certificateId) {
-        const cert = certMap.get(String(r.certificateId));
-        entry.certificateId = r.certificateId;
+      const cid = r.certificateId || r.certificate_id || '';
+      if (!entry.certificateId && cid) {
+        const cert = certMap.get(String(cid));
+        entry.certificateId = cid;
         entry.certName = cert?.name || '';
         entry.certDaysLeft = cert?.daysLeft ?? null;
       }
+      if (entry.ungrouped) {
+        const grp = resolveRuleGroup(r, groupMap);
+        if (!grp.ungrouped) {
+          entry.groupId = grp.id;
+          entry.groupName = grp.name;
+          entry.ungrouped = false;
+        }
+      }
     }
+
     return Array.from(map.values()).sort((a, b) => a.domain.localeCompare(b.domain));
+  }
+
+  function getPairMap(pairs) {
+    return new Map(pairs.map((p) => [p.domain, p]));
   }
 
   function computeMetrics(pairs) {
     const d = state.data || {};
     const certs = Array.isArray(d.certificates) ? d.certificates : [];
     const backups = Array.isArray(d.backups) ? d.backups : [];
-    const rules = Array.isArray(d.webRules) ? d.webRules : [];
+    const rules = getWebRules();
+    const waf = getWafData();
+    const wafRoutes = Array.isArray(waf.routes) ? waf.routes : [];
 
     let dualCount = 0;
     let lanOnlyCount = 0;
     let wanOnlyCount = 0;
-    let disabledCount = 0;
-    let protectedServicesCount = 0;
+    let splitPairsCount = 0;
+    let disabledRulesCount = 0;
+    let enabledRulesCount = 0;
+    let protectedRulesCount = 0;
+    let singleSideRulesCount = 0;
+    let splitRulesCount = 0;
 
     let wanTotal = 0;
+    let wanEnabled = 0;
+    let lanTotal = 0;
+    let lanEnabled = 0;
     let wanProtected = 0;
     let sanitizeCount = 0;
     let wafCount = 0;
+    let wafWanCount = 0;
+    let wafLanCount = 0;
     let ssoCount = 0;
+
+    const pairMap = getPairMap(pairs);
 
     for (const p of pairs) {
       const hasDef = Boolean(p.defaultRule);
       const hasHome = Boolean(p.homeRule);
-      if (hasDef && hasHome) dualCount += 1;
-      else if (hasHome) lanOnlyCount += 1;
-      else if (hasDef) wanOnlyCount += 1;
-
-      if ((p.defaultRule && !p.defaultRule.enabled) || (p.homeRule && !p.homeRule.enabled)) {
-        disabledCount += 1;
+      if (hasDef && hasHome) {
+        dualCount += 1;
+        if (
+          normalizeTargetCompare(getEffectiveUpstream(p.defaultRule)) !==
+          normalizeTargetCompare(getEffectiveUpstream(p.homeRule))
+        ) {
+          splitPairsCount += 1;
+        }
+      } else if (hasHome) {
+        lanOnlyCount += 1;
+      } else if (hasDef) {
+        wanOnlyCount += 1;
       }
-      if (isPairProtected(p)) protectedServicesCount += 1;
+    }
 
-      if (p.defaultRule) {
+    for (const r of rules) {
+      const lst = normalizeListener(r);
+      const dom = String(r.domain || r.host || r.name || '').trim().toLowerCase();
+      const pair = pairMap.get(dom);
+      const isDual = Boolean(pair?.defaultRule && pair?.homeRule);
+      const isSplit =
+        isDual &&
+        normalizeTargetCompare(getEffectiveUpstream(pair.defaultRule)) !==
+          normalizeTargetCompare(getEffectiveUpstream(pair.homeRule));
+
+      if (r.enabled) enabledRulesCount += 1;
+      else disabledRulesCount += 1;
+
+      if (!isDual) singleSideRulesCount += 1;
+      if (isSplit) splitRulesCount += 1;
+
+      const sec = getRuleSecurity(r);
+      if (sec.any) protectedRulesCount += 1;
+      if (sec.viaWaf) {
+        wafCount += 1;
+        if (lst === 'home') wafLanCount += 1;
+        else wafWanCount += 1;
+      }
+
+      if (lst === 'home') {
+        lanTotal += 1;
+        if (r.enabled) lanEnabled += 1;
+      } else {
         wanTotal += 1;
-        const sec = getRuleSecurity(p.defaultRule);
+        if (r.enabled) wanEnabled += 1;
         if (sec.any) wanProtected += 1;
         if (sec.sanitize) sanitizeCount += 1;
-        if (sec.waf) wafCount += 1;
         if (sec.sso) ssoCount += 1;
       }
     }
+
+    const reportedWafCount = Number(waf.protectedCount);
+    const wafProtectedCount =
+      Number.isFinite(reportedWafCount) && reportedWafCount >= 0
+        ? reportedWafCount
+        : Math.max(wafRoutes.length, wafCount);
 
     const daysNums = certs.map((c) => Number(c.daysLeft)).filter((v) => Number.isFinite(v));
     const minDays = daysNums.length ? Math.min(...daysNums) : null;
@@ -413,15 +745,25 @@ export async function renderView(containerEl, ctx = {}) {
     return {
       servicesTotal: pairs.length,
       rulesTotal: rules.length,
+      wanTotal,
+      wanEnabled,
+      lanTotal,
+      lanEnabled,
       dualCount,
       lanOnlyCount,
       wanOnlyCount,
-      disabledCount,
-      protectedServicesCount,
-      wanTotal,
+      splitPairsCount,
+      enabledRulesCount,
+      disabledRulesCount,
+      protectedRulesCount,
+      singleSideRulesCount,
+      splitRulesCount,
       wanProtected,
       sanitizeCount,
       wafCount,
+      wafWanCount,
+      wafLanCount,
+      wafProtectedCount,
       ssoCount,
       certsTotal: certs.length,
       minDays,
@@ -431,27 +773,98 @@ export async function renderView(containerEl, ctx = {}) {
     };
   }
 
+  function ruleMatchesFilters(rule, pairMap, groupMap, certMap) {
+    const grp = resolveRuleGroup(rule, groupMap);
+    if (state.groupFilter !== 'all') {
+      if (state.groupFilter === '__ungrouped__' && !grp.ungrouped) return false;
+      if (state.groupFilter !== '__ungrouped__' && grp.id !== String(state.groupFilter)) return false;
+    }
+
+    const cid = String(rule.certificateId || rule.certificate_id || '');
+    if (state.certFilter && cid !== String(state.certFilter)) return false;
+
+    const dom = String(rule.domain || rule.host || rule.name || '').trim().toLowerCase();
+    const pair = pairMap.get(dom);
+    const isDual = Boolean(pair?.defaultRule && pair?.homeRule);
+    const isSplit =
+      isDual &&
+      normalizeTargetCompare(getEffectiveUpstream(pair.defaultRule)) !==
+        normalizeTargetCompare(getEffectiveUpstream(pair.homeRule));
+    const sec = getRuleSecurity(rule);
+
+    if (state.scenarioFilter === 'enabled' && !rule.enabled) return false;
+    if (state.scenarioFilter === 'disabled' && rule.enabled) return false;
+    if (state.scenarioFilter === 'protected' && !sec.any) return false;
+    if (state.scenarioFilter === 'single-side' && isDual) return false;
+    if (state.scenarioFilter === 'split' && !isSplit) return false;
+
+    const q = state.search.trim().toLowerCase();
+    if (!q) return true;
+
+    const cert = certMap.get(cid);
+    const lst = normalizeListener(rule);
+    const hay = [
+      rule.name,
+      dom,
+      rule.target,
+      rule.wafRealUpstream,
+      grp.name,
+      cert?.name,
+      lst === 'home' ? 'home lan 内网' : 'default wan 公网',
+      sec.waf ? 'waf 防护' : '',
+      sec.sso ? 'sso' : '',
+      sec.sanitize ? '清洗头 sanitize' : '',
+      isSplit ? '分流 异于公网 split' : '',
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return hay.includes(q);
+  }
+
+  function filterRulesByListener(side) {
+    const rules = getWebRules();
+    const pairs = computePairedDomains();
+    const pairMap = getPairMap(pairs);
+    const groupMap = getGroupMap();
+    const certMap = getCertMap();
+    return rules.filter((r) => normalizeListener(r) === side && ruleMatchesFilters(r, pairMap, groupMap, certMap));
+  }
+
   function filterPairs(pairs) {
     const q = state.search.trim().toLowerCase();
+    const groupMap = getGroupMap();
     return pairs.filter((p) => {
-      if (state.groupFilter !== 'all' && String(p.groupId || '') !== String(state.groupFilter)) {
-        return false;
+      if (state.groupFilter !== 'all') {
+        const isUngrouped = p.ungrouped || !p.groupId || !groupMap.has(String(p.groupId));
+        if (state.groupFilter === '__ungrouped__' && !isUngrouped) return false;
+        if (state.groupFilter !== '__ungrouped__' && String(p.groupId || '') !== String(state.groupFilter)) {
+          return false;
+        }
       }
       if (state.certFilter && String(p.certificateId || '') !== String(state.certFilter)) {
         return false;
       }
+
       const hasDef = Boolean(p.defaultRule);
       const hasHome = Boolean(p.homeRule);
+      const anyEnabled = Boolean(p.defaultRule?.enabled || p.homeRule?.enabled);
       const anyDisabled = (p.defaultRule && !p.defaultRule.enabled) || (p.homeRule && !p.homeRule.enabled);
+      const isDual = hasDef && hasHome;
+      const isSplit =
+        isDual &&
+        normalizeTargetCompare(getEffectiveUpstream(p.defaultRule)) !==
+          normalizeTargetCompare(getEffectiveUpstream(p.homeRule));
 
-      if (state.scenarioFilter === 'dual' && !(hasDef && hasHome)) return false;
-      if (state.scenarioFilter === 'lan-only' && !(hasHome && !hasDef)) return false;
-      if (state.scenarioFilter === 'wan-only' && !(hasDef && !hasHome)) return false;
-      if (state.scenarioFilter === 'protected' && !isPairProtected(p)) return false;
+      if (state.scenarioFilter === 'enabled' && !anyEnabled) return false;
       if (state.scenarioFilter === 'disabled' && !anyDisabled) return false;
+      if (state.scenarioFilter === 'protected' && !isPairProtected(p)) return false;
+      if (state.scenarioFilter === 'single-side' && isDual) return false;
+      if (state.scenarioFilter === 'split' && !isSplit) return false;
 
       if (!q) return true;
       const defSec = getRuleSecurity(p.defaultRule);
+      const homeSec = getRuleSecurity(p.homeRule);
       const hay = [
         cleanServiceTitle(p),
         p.domain,
@@ -459,17 +872,199 @@ export async function renderView(containerEl, ctx = {}) {
         p.certName,
         p.defaultRule?.name,
         p.defaultRule?.target,
+        p.defaultRule?.wafRealUpstream,
         p.homeRule?.name,
         p.homeRule?.target,
-        defSec.waf ? 'waf' : '',
+        p.homeRule?.wafRealUpstream,
+        defSec.waf || homeSec.waf ? 'waf 防护' : '',
         defSec.sso ? 'sso' : '',
         defSec.sanitize ? '清洗头 sanitize' : '',
+        isSplit ? '分流 split' : '',
       ]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
       return hay.includes(q);
     });
+  }
+
+  function sortRuleList(rules, certMap) {
+    const dir = state.sortDir === 'desc' ? -1 : 1;
+    return [...rules].sort((a, b) => {
+      if (state.sortKey === 'target') {
+        const cmp = compareTargetUrls(getEffectiveUpstream(a), getEffectiveUpstream(b));
+        if (cmp !== 0) return cmp * dir;
+      } else if (state.sortKey === 'status') {
+        const sa = a.enabled ? 1 : 0;
+        const sb = b.enabled ? 1 : 0;
+        if (sa !== sb) return (sa - sb) * dir;
+      } else if (state.sortKey === 'certDays') {
+        const ca = certMap.get(String(a.certificateId || a.certificate_id || ''));
+        const cb = certMap.get(String(b.certificateId || b.certificate_id || ''));
+        const da = Number.isFinite(Number(ca?.daysLeft)) ? Number(ca.daysLeft) : null;
+        const db = Number.isFinite(Number(cb?.daysLeft)) ? Number(cb.daysLeft) : null;
+        if (da === null && db !== null) return 1;
+        if (da !== null && db === null) return -1;
+        if (da !== null && db !== null && da !== db) return (da - db) * dir;
+      }
+      return String(a.domain || '').localeCompare(String(b.domain || '')) * (state.sortKey === 'domain' ? dir : 1);
+    });
+  }
+
+  function sortPairList(pairs) {
+    const dir = state.sortDir === 'desc' ? -1 : 1;
+    return [...pairs].sort((a, b) => {
+      if (state.sortKey === 'target') {
+        const cmp = compareTargetUrls(
+          getEffectiveUpstream(a.defaultRule) || getEffectiveUpstream(a.homeRule),
+          getEffectiveUpstream(b.defaultRule) || getEffectiveUpstream(b.homeRule)
+        );
+        if (cmp !== 0) return cmp * dir;
+      } else if (state.sortKey === 'status') {
+        const rank = (p) => {
+          const present = [p.defaultRule, p.homeRule].filter(Boolean);
+          const on = present.filter((r) => r.enabled).length;
+          return on === 0 ? 0 : on < present.length ? 1 : 2;
+        };
+        const diff = rank(a) - rank(b);
+        if (diff !== 0) return diff * dir;
+      } else if (state.sortKey === 'certDays') {
+        const da = Number.isFinite(Number(a.certDaysLeft)) ? Number(a.certDaysLeft) : null;
+        const db = Number.isFinite(Number(b.certDaysLeft)) ? Number(b.certDaysLeft) : null;
+        if (da === null && db !== null) return 1;
+        if (da !== null && db === null) return -1;
+        if (da !== null && db !== null && da !== db) return (da - db) * dir;
+      }
+      return String(a.domain || '').localeCompare(String(b.domain || '')) * (state.sortKey === 'domain' ? dir : 1);
+    });
+  }
+
+  function bucketRules(rules, mode, certMap) {
+    const sorted = sortRuleList(rules, certMap);
+    const groupMap = getGroupMap();
+    const sortedGroups = getSortedGroups();
+
+    if (mode === 'group') {
+      const buckets = new Map();
+      for (const g of sortedGroups) {
+        const st = getGroupStyle(g.name);
+        buckets.set(String(g.id), {
+          key: String(g.id),
+          label: g.name,
+          color: st.color,
+          isHost: false,
+          items: [],
+        });
+      }
+      const ungroupedItems = [];
+      for (const r of sorted) {
+        const grp = resolveRuleGroup(r, groupMap);
+        if (!grp.ungrouped && buckets.has(grp.id)) {
+          buckets.get(grp.id).items.push(r);
+        } else {
+          ungroupedItems.push(r);
+        }
+      }
+      const result = Array.from(buckets.values()).filter((b) => b.items.length > 0);
+      if (ungroupedItems.length > 0) {
+        result.push({
+          key: '__ungrouped__',
+          label: '未分组',
+          color: '#94A3B8',
+          isHost: false,
+          items: ungroupedItems,
+        });
+      }
+      return result;
+    }
+
+    if (mode === 'host') {
+      const byHost = new Map();
+      for (const r of sorted) {
+        const host = extractTargetHost(getEffectiveUpstream(r));
+        if (!byHost.has(host)) byHost.set(host, []);
+        byHost.get(host).push(r);
+      }
+      return Array.from(byHost.entries())
+        .sort(([ha], [hb]) => compareHostKeys(ha, hb))
+        .map(([host, items]) => {
+          const isUnassigned = host === '__unassigned_host__';
+          const st = isUnassigned ? { color: '#94A3B8' } : getAutoStyle(host);
+          return {
+            key: host,
+            label: isUnassigned ? '未指定上游主机' : host,
+            color: st.color,
+            isHost: !isUnassigned,
+            items,
+          };
+        });
+    }
+
+    return [{ key: 'all', label: '', color: '', isHost: false, items: sorted }];
+  }
+
+  function bucketPairs(pairs, mode) {
+    const sorted = sortPairList(pairs);
+    const sortedGroups = getSortedGroups();
+    const groupMap = getGroupMap();
+
+    if (mode === 'group') {
+      const buckets = new Map();
+      for (const g of sortedGroups) {
+        const st = getGroupStyle(g.name);
+        buckets.set(String(g.id), {
+          key: String(g.id),
+          label: g.name,
+          color: st.color,
+          isHost: false,
+          items: [],
+        });
+      }
+      const ungroupedItems = [];
+      for (const p of sorted) {
+        const gid = String(p.groupId || '');
+        if (gid && groupMap.has(gid) && buckets.has(gid)) {
+          buckets.get(gid).items.push(p);
+        } else {
+          ungroupedItems.push(p);
+        }
+      }
+      const result = Array.from(buckets.values()).filter((b) => b.items.length > 0);
+      if (ungroupedItems.length > 0) {
+        result.push({
+          key: '__ungrouped__',
+          label: '未分组',
+          color: '#94A3B8',
+          isHost: false,
+          items: ungroupedItems,
+        });
+      }
+      return result;
+    }
+
+    if (mode === 'host') {
+      const byHost = new Map();
+      for (const p of sorted) {
+        const host = extractTargetHost(getEffectiveUpstream(p.defaultRule) || getEffectiveUpstream(p.homeRule));
+        if (!byHost.has(host)) byHost.set(host, []);
+        byHost.get(host).push(p);
+      }
+      return Array.from(byHost.entries())
+        .sort(([ha], [hb]) => compareHostKeys(ha, hb))
+        .map(([host, items]) => {
+          const isUnassigned = host === '__unassigned_host__';
+          const st = isUnassigned ? { color: '#94A3B8' } : getAutoStyle(host);
+          return {
+            key: host,
+            label: isUnassigned ? '未指定上游主机' : host,
+            color: st.color,
+            isHost: !isUnassigned,
+            items,
+          };
+        });
+    }
+
+    return [{ key: 'all', label: '', color: '', isHost: false, items: sorted }];
   }
 
   function countServicesByCert(pairs) {
@@ -480,6 +1075,13 @@ export async function renderView(containerEl, ctx = {}) {
       counts.set(cid, (counts.get(cid) || 0) + 1);
     }
     return counts;
+  }
+
+  function pruneSelectedIds() {
+    const validIds = new Set(getWebRules().map((r) => String(r.id)));
+    for (const id of [...state.selectedRuleIds]) {
+      if (!validIds.has(id)) state.selectedRuleIds.delete(id);
+    }
   }
 
   /* --------------------------------------------------------------------------
@@ -503,10 +1105,13 @@ export async function renderView(containerEl, ctx = {}) {
         certificates: [],
         ddns: [],
         backups: [],
+        waf: null,
+        certPolicy: { certAutoRenewEnabled: true, certRenewBeforeDays: 15 },
         summary: {},
       };
       state.loading = false;
       state.error = null;
+      pruneSelectedIds();
 
       if (!state.shellMounted) {
         renderShell();
@@ -543,12 +1148,12 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   /* --------------------------------------------------------------------------
-   * Shell Chrome Builders (Header, 4 Bento KPIs, Segmented Tabs, Dual Filter Bar)
+   * Shell Chrome Builders (Header, Compact 4 KPIs, Tabs, Unified Filter Bar)
    * -------------------------------------------------------------------------- */
   function buildHeaderHtml(m) {
     const d = state.data || {};
     const appState = store?.get ? store.get() : store;
-    const publicUrl = d.publicUrl || appState?.app?.openluckyPublicUrl || '';
+    const publicUrl = safeUrl(d.publicUrl || appState?.app?.openluckyPublicUrl || '');
 
     const isErr = d.status === 'error';
     const isDemo = !isErr && (d.mode === 'demo' || d.status === 'demo');
@@ -556,17 +1161,21 @@ export async function renderView(containerEl, ctx = {}) {
     const modeLabel = isErr ? '连接异常' : isDemo ? 'DEMO' : 'LIVE';
 
     return `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;">
-        <div style="display:flex;flex-direction:column;gap:4px;min-width:0;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
+        <div style="display:flex;flex-direction:column;gap:3px;min-width:0;">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            <h1 style="font-size:22px;font-weight:700;letter-spacing:-0.025em;color:var(--text-primary);margin:0;">反代与证书</h1>
+            <h1 style="font-size:21px;font-weight:700;letter-spacing:-0.025em;color:var(--text-primary);margin:0;">反代与证书</h1>
             <span class="badge badge-${dotTone}" style="display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-family:var(--font-mono);font-size:11px;font-weight:600;">
               <span class="pulse-dot ${dotTone} ping"></span>
               ${modeLabel}
             </span>
           </div>
           <div class="muted" style="font-size:12.5px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span><strong class="mono" style="color:var(--text-secondary);">${m.servicesTotal}</strong> 个服务 · <strong class="mono" style="color:var(--text-secondary);">${m.rulesTotal}</strong> 条规则</span>
+            <span>
+              公网 <strong class="mono" style="color:var(--ok-text);">${m.wanTotal}</strong> ·
+              内网 <strong class="mono" style="color:var(--accent-text);">${m.lanTotal}</strong> ·
+              共 <strong class="mono" style="color:var(--text-secondary);">${m.servicesTotal}</strong> 个域名 / <strong class="mono" style="color:var(--text-secondary);">${m.rulesTotal}</strong> 条规则
+            </span>
             ${d.message ? `<span class="text-danger">· ${esc(d.message)}</span>` : ''}
           </div>
         </div>
@@ -595,7 +1204,7 @@ export async function renderView(containerEl, ctx = {}) {
   function buildKpiGridHtml(m) {
     const certT = certTone(m.minDays);
     const certTextCls = certT === 'danger' ? 'text-danger' : certT === 'warn' ? 'text-warn' : certT === 'ok' ? 'text-ok' : '';
-    const isProtectedActive = state.activeTab === 'rules' && state.scenarioFilter === 'protected';
+    const wafMeta = formatWafModeMeta(getWafData());
     const isAllActive =
       state.activeTab === 'rules' &&
       state.groupFilter === 'all' &&
@@ -604,30 +1213,29 @@ export async function renderView(containerEl, ctx = {}) {
 
     return `
       <div class="bento-grid-4">
-        <!-- KPI 1: 服务覆盖 -->
-        <div class="bento-card bento-kpi interactive reveal-item ${isAllActive ? 'is-active' : ''}" role="button" tabindex="0" data-kpi-action="reset-all" title="点击查看全部反代服务">
+        <!-- KPI 1: 公/内网规则概览 -->
+        <div class="bento-card bento-kpi ol-kpi-card interactive reveal-item ${isAllActive ? 'is-active' : ''}" role="button" tabindex="0" data-kpi-action="reset-all" title="点击查看全部反代规则">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <span class="muted" style="font-size:12px;font-weight:500;">服务覆盖</span>
-            <span class="badge badge-neutral mono">${m.rulesTotal} 条规则</span>
+            <span class="muted" style="font-size:12px;font-weight:500;">公网 / 内网规则</span>
+            <span class="badge badge-neutral mono">${m.servicesTotal} 域名</span>
           </div>
-          <div style="display:flex;align-items:baseline;gap:6px;margin-top:4px;">
-            <span class="mono" data-countup="${m.servicesTotal}" style="font-size:28px;font-weight:700;letter-spacing:-0.03em;line-height:1.1;">${m.servicesTotal}</span>
-            <span class="muted" style="font-size:12px;">个聚合服务</span>
+          <div style="display:flex;align-items:baseline;gap:6px;">
+            <span class="mono" data-countup="${m.rulesTotal}" style="font-size:25px;font-weight:700;letter-spacing:-0.03em;line-height:1.1;">${m.rulesTotal}</span>
+            <span class="muted" style="font-size:12px;">条规则</span>
           </div>
           <div style="display:flex;align-items:center;gap:10px;margin-top:auto;font-size:11.5px;flex-wrap:wrap;">
-            <span style="display:inline-flex;align-items:center;gap:4px;color:var(--ok-text);"><i style="width:6px;height:6px;border-radius:50%;background:var(--ok);display:inline-block;"></i>双端 <strong class="mono">${m.dualCount}</strong></span>
-            <span style="display:inline-flex;align-items:center;gap:4px;color:var(--accent-text);"><i style="width:6px;height:6px;border-radius:50%;background:var(--accent);display:inline-block;"></i>仅内网 <strong class="mono">${m.lanOnlyCount}</strong></span>
-            <span style="display:inline-flex;align-items:center;gap:4px;color:var(--indigo-text);"><i style="width:6px;height:6px;border-radius:50%;background:var(--indigo);display:inline-block;"></i>仅公网 <strong class="mono">${m.wanOnlyCount}</strong></span>
+            <span style="display:inline-flex;align-items:center;gap:4px;color:var(--ok-text);"><i style="width:6px;height:6px;border-radius:50%;background:var(--ok);display:inline-block;"></i>公网 <strong class="mono">${m.wanEnabled}/${m.wanTotal}</strong></span>
+            <span style="display:inline-flex;align-items:center;gap:4px;color:var(--accent-text);"><i style="width:6px;height:6px;border-radius:50%;background:var(--accent);display:inline-block;"></i>内网 <strong class="mono">${m.lanEnabled}/${m.lanTotal}</strong></span>
           </div>
         </div>
 
         <!-- KPI 2: SSL 证书健康 -->
-        <div class="bento-card bento-kpi interactive reveal-item ${state.activeTab === 'certs' ? 'is-active' : ''}" role="button" tabindex="0" data-kpi-action="goto-certs" title="点击进入 SSL 证书墙">
+        <div class="bento-card bento-kpi ol-kpi-card interactive reveal-item ${state.activeTab === 'certs' ? 'is-active' : ''}" role="button" tabindex="0" data-kpi-action="goto-certs" title="点击进入 SSL 证书与自动续订">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;height:100%;">
-            <div style="display:flex;flex-direction:column;justify-content:space-between;min-width:0;flex:1;height:100%;">
+            <div style="display:flex;flex-direction:column;justify-content:space-between;min-width:0;flex:1;height:100%;gap:4px;">
               <span class="muted" style="font-size:12px;font-weight:500;">SSL 证书健康</span>
-              <div style="display:flex;align-items:baseline;gap:5px;margin-top:4px;">
-                <span class="mono ${certTextCls}" style="font-size:26px;font-weight:700;letter-spacing:-0.03em;line-height:1.1;">
+              <div style="display:flex;align-items:baseline;gap:5px;">
+                <span class="mono ${certTextCls}" style="font-size:24px;font-weight:700;letter-spacing:-0.03em;line-height:1.1;">
                   ${m.minDays !== null ? `${m.minDays}` : '—'}
                 </span>
                 <span class="muted" style="font-size:12px;">${m.minDays !== null ? '天最短剩余' : '无证书'}</span>
@@ -637,37 +1245,37 @@ export async function renderView(containerEl, ctx = {}) {
               </div>
             </div>
             <div style="flex-shrink:0;display:flex;align-items:center;">
-              ${renderRing(m.minDays, 54)}
+              ${renderRing(m.minDays, 48)}
             </div>
           </div>
         </div>
 
-        <!-- KPI 3: 安全防护覆盖 -->
-        <div class="bento-card bento-kpi interactive reveal-item ${isProtectedActive ? 'is-active' : ''}" role="button" tabindex="0" data-kpi-action="filter-protected" title="点击筛选经 WAF / SSO / 清洗头保护的服务">
+        <!-- KPI 3: 安全防护覆盖 (WAF 实连路由数 + 点击直达 WAF 防护 Tab) -->
+        <div class="bento-card bento-kpi ol-kpi-card interactive reveal-item ${state.activeTab === 'waf' ? 'is-active' : ''}" role="button" tabindex="0" data-kpi-action="goto-waf" title="点击进入 WAF 防护面板查看受保护路由">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <span class="muted" style="font-size:12px;font-weight:500;">安全防护覆盖</span>
-            ${badgeHtml(m.wanTotal > 0 ? `${Math.round((m.wanProtected / m.wanTotal) * 100)}% 公网` : '无公网入口', m.wanProtected === m.wanTotal && m.wanTotal > 0 ? 'ok' : 'accent')}
+            ${badgeHtml(wafMeta.statusBadge, wafMeta.tone)}
           </div>
-          <div style="display:flex;align-items:baseline;gap:6px;margin-top:4px;">
-            <span class="mono" data-countup="${m.wanProtected}" style="font-size:28px;font-weight:700;letter-spacing:-0.03em;line-height:1.1;">${m.wanProtected}</span>
-            <span class="muted mono" style="font-size:13px;">/ ${m.wanTotal} 公网入口</span>
+          <div style="display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;">
+            <span class="mono" data-countup="${m.wafProtectedCount}" style="font-size:25px;font-weight:700;letter-spacing:-0.03em;line-height:1.1;">${m.wafProtectedCount}</span>
+            <span class="muted" style="font-size:12px;">条 WAF 防护 · ${esc(wafMeta.shortMode)}</span>
           </div>
           <div class="muted" style="font-size:11.5px;margin-top:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span>🛡 清洗头 <strong class="mono" style="color:var(--text-secondary);">${m.sanitizeCount}</strong></span>
-            <span>· WAF <strong class="mono" style="color:var(--text-secondary);">${m.wafCount}</strong></span>
-            <span>· SSO <strong class="mono" style="color:var(--text-secondary);">${m.ssoCount}</strong></span>
+            <span>🛡 公网 <strong class="mono" style="color:var(--ok-text);">${m.wafWanCount}</strong></span>
+            <span>· 内网 <strong class="mono" style="color:var(--accent-text);">${m.wafLanCount}</strong></span>
+            <span>· 清洗头 <strong class="mono" style="color:var(--text-secondary);">${m.sanitizeCount}</strong></span>
           </div>
         </div>
 
         <!-- KPI 4: 写前快照守护 -->
-        <div class="bento-card bento-kpi interactive reveal-item ${state.activeTab === 'ddns' ? 'is-active' : ''}" role="button" tabindex="0" data-kpi-action="goto-ddns" title="点击查看 DDNS 与备份快照">
+        <div class="bento-card bento-kpi ol-kpi-card interactive reveal-item ${state.activeTab === 'ddns' ? 'is-active' : ''}" role="button" tabindex="0" data-kpi-action="goto-ddns" title="点击查看 DDNS 与备份快照">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <span class="muted" style="font-size:12px;font-weight:500;">写前快照守护</span>
-            <button type="button" class="btn btn-tonal btn-sm" id="btn-kpi-backup" ${state.backingUp ? 'disabled' : ''} style="height:24px;padding:0 9px;font-size:11px;">
+            <button type="button" class="btn btn-tonal btn-sm" id="btn-kpi-backup" ${state.backingUp ? 'disabled' : ''} style="height:23px;padding:0 9px;font-size:11px;">
               ${state.backingUp ? '备份中…' : '立即备份'}
             </button>
           </div>
-          <div style="font-size:21px;font-weight:700;letter-spacing:-0.02em;line-height:1.25;margin-top:4px;color:var(--text-primary);">
+          <div style="font-size:19px;font-weight:700;letter-spacing:-0.02em;line-height:1.25;color:var(--text-primary);">
             ${m.latestBackup?.createdAt ? esc(fmtRelative(m.latestBackup.createdAt)) : '暂无快照'}
           </div>
           <div class="muted truncate" style="font-size:11.5px;margin-top:auto;" title="${esc(m.latestBackup?.filename || '')}">
@@ -684,10 +1292,13 @@ export async function renderView(containerEl, ctx = {}) {
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
         <div class="seg-control" id="ol-main-tabs" role="tablist">
           <button type="button" role="tab" aria-selected="${state.activeTab === 'rules'}" class="${state.activeTab === 'rules' ? 'active' : ''}" data-ol-tab="rules">
-            反向代理服务 <span class="mono" id="ol-tab-cnt-rules" style="opacity:0.72;margin-left:3px;">${m.servicesTotal}</span>
+            反向代理服务 <span class="mono" id="ol-tab-cnt-rules" style="opacity:0.72;margin-left:3px;">${m.rulesTotal}</span>
+          </button>
+          <button type="button" role="tab" aria-selected="${state.activeTab === 'waf'}" class="${state.activeTab === 'waf' ? 'active' : ''}" data-ol-tab="waf">
+            WAF 防护 <span class="mono" id="ol-tab-cnt-waf" style="opacity:0.72;margin-left:3px;">${m.wafProtectedCount}</span>
           </button>
           <button type="button" role="tab" aria-selected="${state.activeTab === 'certs'}" class="${state.activeTab === 'certs' ? 'active' : ''}" data-ol-tab="certs">
-            SSL 证书监控 <span class="mono" id="ol-tab-cnt-certs" style="opacity:0.72;margin-left:3px;">${m.certsTotal}</span>
+            SSL 证书与自动续订 <span class="mono" id="ol-tab-cnt-certs" style="opacity:0.72;margin-left:3px;">${m.certsTotal}</span>
           </button>
           <button type="button" role="tab" aria-selected="${state.activeTab === 'ddns'}" class="${state.activeTab === 'ddns' ? 'active' : ''}" data-ol-tab="ddns">
             DDNS 与备份快照 <span class="mono" id="ol-tab-cnt-ddns" style="opacity:0.72;margin-left:3px;">${ddnsCount} / ${m.backupsCount}</span>
@@ -702,19 +1313,24 @@ export async function renderView(containerEl, ctx = {}) {
     `;
   }
 
-  function buildGroupChipsHtml(pairs) {
-    const groups = Array.isArray(state.data?.groups) ? [...state.data.groups].sort((a, b) => (a.position || 0) - (b.position || 0)) : [];
+  function buildGroupChipsHtml() {
+    const groups = getSortedGroups();
+    const groupMap = getGroupMap();
+    const rules = getWebRules();
     const countByGroup = new Map();
-    for (const p of pairs) {
-      const gid = String(p.groupId || '');
-      countByGroup.set(gid, (countByGroup.get(gid) || 0) + 1);
+    let ungroupedCount = 0;
+
+    for (const r of rules) {
+      const grp = resolveRuleGroup(r, groupMap);
+      if (grp.ungrouped) ungroupedCount += 1;
+      else countByGroup.set(grp.id, (countByGroup.get(grp.id) || 0) + 1);
     }
 
     const chips = [
       `<button type="button" class="chip ${state.groupFilter === 'all' ? 'active' : ''}" data-group-chip="all">
         <span style="width:7px;height:7px;border-radius:50%;background:var(--accent);display:inline-block;"></span>
         <span>全部</span>
-        <span class="count mono">${pairs.length}</span>
+        <span class="count mono">${rules.length}</span>
       </button>`,
       ...groups.map((g) => {
         const st = getGroupStyle(g.name);
@@ -730,17 +1346,27 @@ export async function renderView(containerEl, ctx = {}) {
       }),
     ];
 
+    if (ungroupedCount > 0) {
+      chips.push(`
+        <button type="button" class="chip ${state.groupFilter === '__ungrouped__' ? 'active' : ''}" data-group-chip="__ungrouped__">
+          <span style="width:7px;height:7px;border-radius:50%;background:#94A3B8;display:inline-block;"></span>
+          <span>未分组</span>
+          <span class="count mono">${ungroupedCount}</span>
+        </button>
+      `);
+    }
+
     return chips.join('');
   }
 
   function buildScenarioChipsHtml(m) {
     const items = [
-      ['all', '全部', m.servicesTotal],
-      ['dual', '双端互通', m.dualCount],
-      ['lan-only', '仅内网', m.lanOnlyCount],
-      ['wan-only', '仅公网', m.wanOnlyCount],
-      ['protected', '经 WAF·SSO', m.protectedServicesCount],
-      ['disabled', '已停用', m.disabledCount],
+      ['all', '全部', m.rulesTotal],
+      ['enabled', '已启用', m.enabledRulesCount],
+      ['disabled', '已停用', m.disabledRulesCount],
+      ['protected', '经 WAF·SSO', m.protectedRulesCount],
+      ['single-side', '仅单端', m.singleSideRulesCount],
+      ['split', '内外分流', m.splitRulesCount],
     ];
     return items
       .map(
@@ -766,33 +1392,126 @@ export async function renderView(containerEl, ctx = {}) {
     `;
   }
 
+  function getCollapseAllState() {
+    if (state.viewMode === 'cards') return { show: false, allCollapsed: false };
+    const isGrouped = state.groupBy === 'group' || state.groupBy === 'host';
+    if (state.viewMode === 'dual-tables') {
+      if (!isGrouped) {
+        const allCollapsed = state.collapsedTables.has('default') && state.collapsedTables.has('home');
+        return { show: true, allCollapsed, label: allCollapsed ? '展开双表' : '折叠双表' };
+      }
+      const sectionKeys = collectCurrentSectionKeys();
+      const allCollapsed =
+        (state.collapsedTables.has('default') && state.collapsedTables.has('home')) ||
+        (sectionKeys.length > 0 && sectionKeys.every((k) => state.collapsedSections.has(k)));
+      return { show: true, allCollapsed, label: allCollapsed ? '全部展开' : '全部折叠' };
+    }
+    if (isGrouped) {
+      const sectionKeys = collectCurrentSectionKeys();
+      const allCollapsed = sectionKeys.length > 0 && sectionKeys.every((k) => state.collapsedSections.has(k));
+      return { show: sectionKeys.length > 0, allCollapsed, label: allCollapsed ? '全部展开' : '全部折叠' };
+    }
+    return { show: false, allCollapsed: false };
+  }
+
+  function collectCurrentSectionKeys() {
+    const certMap = getCertMap();
+    const keys = [];
+    if (state.groupBy !== 'group' && state.groupBy !== 'host') return keys;
+
+    if (state.viewMode === 'dual-tables' || state.viewMode === 'wan-only') {
+      const wanRules = filterRulesByListener('default');
+      for (const b of bucketRules(wanRules, state.groupBy, certMap)) {
+        keys.push(`default:${state.groupBy}:${b.key}`);
+      }
+    }
+    if (state.viewMode === 'dual-tables' || state.viewMode === 'lan-only') {
+      const lanRules = filterRulesByListener('home');
+      for (const b of bucketRules(lanRules, state.groupBy, certMap)) {
+        keys.push(`home:${state.groupBy}:${b.key}`);
+      }
+    }
+    if (state.viewMode === 'paired') {
+      const filtered = filterPairs(computePairedDomains());
+      for (const b of bucketPairs(filtered, state.groupBy)) {
+        keys.push(`paired:${state.groupBy}:${b.key}`);
+      }
+    }
+    return keys;
+  }
+
+  function buildCollapseBtnHtml() {
+    const info = getCollapseAllState();
+    if (!info.show) return '';
+    return `
+      <button type="button" class="btn btn-tonal btn-sm" id="btn-toggle-collapse-all" style="height:30px;padding:0 11px;font-size:12px;">
+        <span>${info.label}</span>
+      </button>
+    `;
+  }
+
   /* --------------------------------------------------------------------------
    * Mount Shell ONCE (Zero IME Disruption!)
    * -------------------------------------------------------------------------- */
   function renderShell() {
     const pairs = computePairedDomains();
     const m = computeMetrics(pairs);
+    const showGroupBy = state.viewMode !== 'cards';
 
     containerEl.innerHTML = `
-      <div class="ol-shell" style="display:flex;flex-direction:column;gap:18px;min-width:0;">
+      <div class="ol-shell" style="display:flex;flex-direction:column;gap:14px;min-width:0;">
         <header id="ol-header-wrap">${buildHeaderHtml(m)}</header>
 
         <section id="ol-kpi-wrap">${buildKpiGridHtml(m)}</section>
 
         <section id="ol-tabs-wrap">${buildTabsBarHtml(m)}</section>
 
-        <!-- Dual-layer Smart Filter Bar: Mounted ONCE, never re-creates #ol-search -->
-        <section id="ol-filter-bar" style="display:${state.activeTab === 'rules' ? 'flex' : 'none'};flex-direction:column;gap:10px;">
-          <div class="chip-row" id="ol-group-chips" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            ${buildGroupChipsHtml(pairs)}
+        <!-- Persistent Multi-Table Filter & View Control Bar (NEVER recreates #ol-search) -->
+        <section id="ol-filter-bar" class="ol-filter-bar" style="display:${state.activeTab === 'rules' ? 'flex' : 'none'};">
+          <!-- Row 1: Primary View Mode Switcher + Organization Mode + Collapse All -->
+          <div class="ol-toolbar-row">
+            <div class="seg-control ol-seg-compact" id="ol-view-mode-seg" aria-label="规则视图模式">
+              <button type="button" class="${state.viewMode === 'dual-tables' ? 'active' : ''}" data-ol-view="dual-tables" style="display:inline-flex;align-items:center;gap:5px;">
+                <span style="width:13px;height:13px;display:inline-flex;">${ICONS.layers}</span>
+                <span>公网 / 内网双表</span>
+              </button>
+              <button type="button" class="${state.viewMode === 'wan-only' ? 'active' : ''}" data-ol-view="wan-only">
+                <span>仅公网 (default)</span>
+              </button>
+              <button type="button" class="${state.viewMode === 'lan-only' ? 'active' : ''}" data-ol-view="lan-only">
+                <span>仅内网 (home)</span>
+              </button>
+              <button type="button" class="${state.viewMode === 'paired' ? 'active' : ''}" data-ol-view="paired">
+                <span>双端对照</span>
+              </button>
+              <button type="button" class="${state.viewMode === 'cards' ? 'active' : ''}" data-ol-view="cards" style="display:inline-flex;align-items:center;gap:5px;">
+                <span style="width:12px;height:12px;display:inline-flex;">${ICONS.grid}</span>
+                <span>卡片</span>
+              </button>
+            </div>
+
+            <div class="ol-toolbar-right" id="ol-org-controls" style="display:${showGroupBy ? 'flex' : 'none'};">
+              <div class="seg-control ol-seg-compact" id="ol-group-by-seg" aria-label="表内组织维度">
+                <button type="button" class="${state.groupBy === 'flat' ? 'active' : ''}" data-ol-groupby="flat">全部平铺</button>
+                <button type="button" class="${state.groupBy === 'group' ? 'active' : ''}" data-ol-groupby="group">按服务分组</button>
+                <button type="button" class="${state.groupBy === 'host' ? 'active' : ''}" data-ol-groupby="host">按上游主机 IP</button>
+              </div>
+              <div id="ol-collapse-btn-slot">${buildCollapseBtnHtml()}</div>
+            </div>
           </div>
 
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;min-width:240px;">
-              <div class="search-box" style="position:relative;width:270px;max-width:100%;">
+          <!-- Row 2: Group Chips -->
+          <div class="chip-row" id="ol-group-chips" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            ${buildGroupChipsHtml()}
+          </div>
+
+          <!-- Row 3: Search Box (IME-safe) + Scenario Chips + Cert Cross-filter -->
+          <div class="ol-toolbar-row">
+            <div class="ol-toolbar-left">
+              <div class="search-box" style="position:relative;width:290px;max-width:100%;">
                 ${ICONS.search}
                 <input id="ol-search" type="search" autocomplete="off" spellcheck="false"
-                  placeholder="搜索服务名、域名、上游 IP 或分组…" value="${esc(state.search)}" />
+                  placeholder="搜索规则名、域名、上游 IP 或分组…" value="${esc(state.search)}" />
               </div>
 
               <div class="chip-row" id="ol-scenario-chips" style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
@@ -803,28 +1522,21 @@ export async function renderView(containerEl, ctx = {}) {
                 ${buildCertFilterChipHtml()}
               </div>
             </div>
-
-            <div class="seg-control" id="ol-view-mode-seg" aria-label="视图切换">
-              <button type="button" class="${state.viewMode === 'cards' ? 'active' : ''}" data-ol-view="cards" style="display:inline-flex;align-items:center;gap:5px;">
-                <span style="width:13px;height:13px;display:inline-flex;">${ICONS.grid}</span>
-                <span>卡片</span>
-              </button>
-              <button type="button" class="${state.viewMode === 'list' ? 'active' : ''}" data-ol-view="list" style="display:inline-flex;align-items:center;gap:5px;">
-                <span style="width:13px;height:13px;display:inline-flex;">${ICONS.list}</span>
-                <span>紧凑列表</span>
-              </button>
-            </div>
           </div>
         </section>
 
-        <!-- Dynamic Stage (Only this container re-renders on search/filter/tab changes) -->
+        <!-- Dynamic Stage -->
         <main id="ol-stage"></main>
+
+        <!-- Floating Batch Action Capsule Slot -->
+        <div id="ol-batch-slot"></div>
       </div>
     `;
 
     state.shellMounted = true;
     bindShellEvents();
     renderStage();
+    renderBatchBar();
 
     try {
       if (!state.didInitialAnimate) {
@@ -854,6 +1566,8 @@ export async function renderView(containerEl, ctx = {}) {
     const groupChips = containerEl.querySelector('#ol-group-chips');
     const scenarioChips = containerEl.querySelector('#ol-scenario-chips');
     const certSlot = containerEl.querySelector('#ol-cert-chip-slot');
+    const orgControls = containerEl.querySelector('#ol-org-controls');
+    const collapseSlot = containerEl.querySelector('#ol-collapse-btn-slot');
 
     if (headerWrap) headerWrap.innerHTML = buildHeaderHtml(m);
     if (kpiWrap) {
@@ -861,11 +1575,12 @@ export async function renderView(containerEl, ctx = {}) {
       kpiWrap.querySelectorAll('.reveal-item').forEach((el) => el.classList.add('revealed'));
     }
 
-    // Preserve #ol-main-tabs DOM node so the spring .seg-indicator slides smoothly!
     const cntRules = containerEl.querySelector('#ol-tab-cnt-rules');
+    const cntWaf = containerEl.querySelector('#ol-tab-cnt-waf');
     const cntCerts = containerEl.querySelector('#ol-tab-cnt-certs');
     const cntDdns = containerEl.querySelector('#ol-tab-cnt-ddns');
-    if (cntRules) cntRules.textContent = String(m.servicesTotal);
+    if (cntRules) cntRules.textContent = String(m.rulesTotal);
+    if (cntWaf) cntWaf.textContent = String(m.wafProtectedCount);
     if (cntCerts) cntCerts.textContent = String(m.certsTotal);
     if (cntDdns) cntDdns.textContent = `${ddnsCount} / ${m.backupsCount}`;
     containerEl.querySelectorAll('#ol-main-tabs [data-ol-tab]').forEach((btn) => {
@@ -875,12 +1590,17 @@ export async function renderView(containerEl, ctx = {}) {
     });
 
     if (filterBar) filterBar.style.display = state.activeTab === 'rules' ? 'flex' : 'none';
-    if (groupChips) groupChips.innerHTML = buildGroupChipsHtml(pairs);
+    if (orgControls) orgControls.style.display = state.viewMode !== 'cards' ? 'flex' : 'none';
+    if (groupChips) groupChips.innerHTML = buildGroupChipsHtml();
     if (scenarioChips) scenarioChips.innerHTML = buildScenarioChipsHtml(m);
     if (certSlot) certSlot.innerHTML = buildCertFilterChipHtml();
+    if (collapseSlot) collapseSlot.innerHTML = buildCollapseBtnHtml();
 
     containerEl.querySelectorAll('[data-ol-view]').forEach((btn) => {
       btn.classList.toggle('active', btn.getAttribute('data-ol-view') === state.viewMode);
+    });
+    containerEl.querySelectorAll('[data-ol-groupby]').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-ol-groupby') === state.groupBy);
     });
 
     try {
@@ -889,14 +1609,19 @@ export async function renderView(containerEl, ctx = {}) {
     } catch {}
   }
 
+  function refreshCollapseAllButton() {
+    const slot = containerEl.querySelector('#ol-collapse-btn-slot');
+    if (slot) slot.innerHTML = buildCollapseBtnHtml();
+  }
+
   function bindShellEvents() {
-    // Persistent search input with IME composition guard + 120ms debounce -> ONLY refreshes #ol-stage
     const searchInput = containerEl.querySelector('#ol-search');
     const scheduleStageRefresh = () => {
       if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
       searchDebounceTimer = setTimeout(() => {
         if (destroyed) return;
         renderStage();
+        refreshCollapseAllButton();
       }, 120);
     };
 
@@ -914,7 +1639,6 @@ export async function renderView(containerEl, ctx = {}) {
       scheduleStageRefresh();
     });
 
-    // Event delegation on shell chrome so updateShellChrome() never loses handlers
     containerEl.addEventListener('click', (e) => {
       const target = e.target;
 
@@ -935,7 +1659,6 @@ export async function renderView(containerEl, ctx = {}) {
         return;
       }
 
-      // KPI backup button (stopPropagation so it does not trigger KPI navigation)
       if (target.closest('#btn-kpi-backup')) {
         e.stopPropagation();
         triggerManualBackup();
@@ -955,6 +1678,8 @@ export async function renderView(containerEl, ctx = {}) {
           renderStage();
         } else if (action === 'goto-certs') {
           switchTab('certs');
+        } else if (action === 'goto-waf') {
+          switchTab('waf');
         } else if (action === 'filter-protected') {
           state.activeTab = 'rules';
           state.scenarioFilter = state.scenarioFilter === 'protected' ? 'all' : 'protected';
@@ -970,6 +1695,60 @@ export async function renderView(containerEl, ctx = {}) {
       const tabBtn = target.closest('[data-ol-tab]');
       if (tabBtn) {
         switchTab(tabBtn.getAttribute('data-ol-tab') || 'rules');
+        return;
+      }
+
+      // View mode toggle
+      const viewBtn = target.closest('[data-ol-view]');
+      if (viewBtn) {
+        const nextMode = viewBtn.getAttribute('data-ol-view') || 'dual-tables';
+        if (state.viewMode !== nextMode && VALID_VIEW_MODES.includes(nextMode)) {
+          state.viewMode = nextMode;
+          savePref(STORAGE_VIEW_KEY, nextMode);
+          updateShellChrome();
+          renderStage();
+          renderBatchBar();
+        }
+        return;
+      }
+
+      // In-table organization toggle (flat / group / host)
+      const groupByBtn = target.closest('[data-ol-groupby]');
+      if (groupByBtn) {
+        const nextGb = groupByBtn.getAttribute('data-ol-groupby') || 'flat';
+        if (state.groupBy !== nextGb && VALID_GROUP_BYS.includes(nextGb)) {
+          state.groupBy = nextGb;
+          savePref(STORAGE_GROUPBY_KEY, nextGb);
+          updateShellChrome();
+          renderStage();
+        }
+        return;
+      }
+
+      // Collapse / Expand all
+      if (target.closest('#btn-toggle-collapse-all')) {
+        const info = getCollapseAllState();
+        const isGrouped = state.groupBy === 'group' || state.groupBy === 'host';
+        if (state.viewMode === 'dual-tables' && !isGrouped) {
+          if (info.allCollapsed) {
+            state.collapsedTables.delete('default');
+            state.collapsedTables.delete('home');
+          } else {
+            state.collapsedTables.add('default');
+            state.collapsedTables.add('home');
+          }
+        } else {
+          const keys = collectCurrentSectionKeys();
+          if (info.allCollapsed) {
+            state.collapsedTables.delete('default');
+            state.collapsedTables.delete('home');
+            keys.forEach((k) => state.collapsedSections.delete(k));
+          } else {
+            keys.forEach((k) => state.collapsedSections.add(k));
+          }
+        }
+        refreshCollapseAllButton();
+        renderStage();
         return;
       }
 
@@ -991,7 +1770,7 @@ export async function renderView(containerEl, ctx = {}) {
         return;
       }
 
-      // Clear certificate cross-filter chip
+      // Clear certificate cross-filter
       if (target.closest('#btn-clear-cert-filter')) {
         state.certFilter = '';
         updateShellChrome();
@@ -999,20 +1778,23 @@ export async function renderView(containerEl, ctx = {}) {
         return;
       }
 
-      // View mode toggle (cards / list)
-      const viewBtn = target.closest('[data-ol-view]');
-      if (viewBtn) {
-        const nextMode = viewBtn.getAttribute('data-ol-view') || 'cards';
-        if (state.viewMode !== nextMode) {
-          state.viewMode = nextMode;
-          updateShellChrome();
-          renderStage();
-        }
+      // Batch bar actions
+      if (target.closest('#btn-batch-enable')) {
+        runBatchToggle(true);
+        return;
+      }
+      if (target.closest('#btn-batch-disable')) {
+        runBatchToggle(false);
+        return;
+      }
+      if (target.closest('#btn-batch-clear')) {
+        state.selectedRuleIds.clear();
+        renderStage();
+        renderBatchBar();
         return;
       }
     });
 
-    // Keyboard activation for clickable KPI cards
     containerEl.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' && e.key !== ' ') return;
       const kpiCard = e.target.closest?.('[data-kpi-action]');
@@ -1024,74 +1806,145 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   function switchTab(tab) {
-    state.activeTab = ['rules', 'certs', 'ddns'].includes(tab) ? tab : 'rules';
+    state.activeTab = ['rules', 'waf', 'certs', 'ddns'].includes(tab) ? tab : 'rules';
     updateShellChrome();
     renderStage();
+    renderBatchBar();
   }
 
   /* --------------------------------------------------------------------------
-   * Stage Rendering (Routes Bento Grid / Compact List / SSL Wall / DDNS & Snapshots)
+   * Shared Cell Renderers (Cert Pill, Target Link, Rule Popover, Pair Popover)
    * -------------------------------------------------------------------------- */
-  function renderRouteTrack(pair, side) {
-    const rule = side === 'home' ? pair.homeRule : pair.defaultRule;
-    const isHome = side === 'home';
+  function renderCertPillHtml(certId, certName, certDaysLeft) {
+    if (!certId && !certName) {
+      return `<span class="muted" style="font-size:11px;">未绑定</span>`;
+    }
+    const tone = certTone(certDaysLeft);
+    const daysText =
+      certDaysLeft !== null && certDaysLeft !== undefined ? `${certDaysLeft}天` : '有效';
+    const shortName = shortCertLabel(certName) || '已绑证书';
+    return `
+      <button type="button" class="badge badge-${tone} ol-cert-pill" data-jump-cert="${esc(certId || '')}"
+        title="点击跳转至 SSL 证书监控并高亮：${esc(certName || certId || '')}">
+        <span class="truncate">${esc(daysText)} · ${esc(shortName)}</span>
+      </button>
+    `;
+  }
 
-    if (!rule) {
+  function renderCompactTargetBtn(target, extraCls = '') {
+    const parsed = parseTargetUrl(target);
+    if (!parsed) return `<span class="muted mono" style="font-size:11.5px;">—</span>`;
+    return `
+      <button type="button" class="ol-target-line ${extraCls}" data-copy-target="${esc(parsed.raw)}"
+        title="点击复制上游地址：${esc(parsed.raw)}">
+        ${parsed.isHttps ? `<span class="ol-https-lock" title="HTTPS 上游">${ICONS.lock}</span>` : ''}
+        <span class="truncate">${esc(parsed.compact)}</span>
+      </button>
+    `;
+  }
+
+  function renderRuleTargetHtml(rule, extraCls = '') {
+    if (!rule) return `<span class="muted mono" style="font-size:11.5px;">—</span>`;
+    if (rule.viaWaf && rule.wafRealUpstream) {
+      const parsedReal = parseTargetUrl(rule.wafRealUpstream);
+      const displayHostPort = parsedReal ? parsedReal.compact : rule.wafRealUpstream;
+      const fullPathTip = `OpenLucky → WAF (${rule.target || ''}) → ${rule.wafRealUpstream}（点击复制真实后端地址）`;
       return `
-        <div class="route-track route-track-missing" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border-radius:12px;border:1px dashed var(--border-strong);background:transparent;">
-          <span class="muted" style="font-size:11.5px;display:inline-flex;align-items:center;gap:6px;">
-            <span style="width:6px;height:6px;border-radius:50%;background:var(--text-muted);opacity:0.45;"></span>
-            ${isHome ? '内网入口未配置' : '公网入口未配置'}
-          </span>
-          <button type="button" class="btn btn-ghost btn-sm" style="height:24px;padding:0 8px;font-size:11.5px;color:var(--accent-text);"
-            data-quick-complete-domain="${esc(pair.domain)}" data-quick-complete-side="${side}">
-            + 补充${isHome ? '内网' : '公网'}入口
-          </button>
-        </div>
+        <button type="button" class="ol-target-waf-btn ${extraCls}" data-copy-target="${esc(rule.wafRealUpstream)}"
+          title="${esc(fullPathTip)}">
+          <span class="ol-target-waf-tag">🛡 WAF</span>
+          <span class="ol-target-waf-arrow">→</span>
+          ${parsedReal?.isHttps ? `<span class="ol-https-lock" title="HTTPS 真实后端">${ICONS.lock}</span>` : ''}
+          <span class="truncate">${esc(displayHostPort)}</span>
+        </button>
       `;
     }
+    if (rule.viaWaf) {
+      const parsedWaf = parseTargetUrl(rule.target);
+      return `
+        <button type="button" class="ol-target-waf-btn ${extraCls}" data-copy-target="${esc(rule.target || '')}"
+          title="OpenLucky → WAF (${esc(rule.target || '')})（点击复制地址）">
+          <span class="ol-target-waf-tag">🛡 WAF</span>
+          <span class="ol-target-waf-arrow">→</span>
+          <span class="truncate">${esc(parsedWaf ? parsedWaf.compact : rule.target || '—')}</span>
+        </button>
+      `;
+    }
+    return renderCompactTargetBtn(rule.target, extraCls);
+  }
 
-    const sec = getRuleSecurity(rule);
-    const isSplit =
-      isHome &&
-      pair.defaultRule?.target &&
-      pair.homeRule?.target &&
-      pair.defaultRule.target !== pair.homeRule.target;
+  function renderWafToggleBtnHtml(rule, { compact = false } = {}) {
+    if (!rule?.id) return '';
+    const isOn = Boolean(rule.viaWaf);
+    const busy = togglingWafRuleIds.has(String(rule.id));
+    const title = isOn
+      ? `WAF 防护已开启${rule.wafRealUpstream ? `（真实后端：${rule.wafRealUpstream}）` : ''}，点击一键切回直连（写前自动备份）`
+      : 'WAF 未开启，点击一键零中断接入 WAF 防护（写前自动备份）';
+    return `
+      <button type="button"
+        class="ol-waf-pill ${isOn ? 'is-on' : 'is-off'} ${compact ? 'compact' : ''} ${busy ? 'is-busy' : ''}"
+        data-toggle-waf-rule="${esc(rule.id)}"
+        data-waf-next="${isOn ? '0' : '1'}"
+        ${busy ? 'disabled' : ''}
+        title="${esc(title)}">
+        ${busy ? '切换中…' : isOn ? '🛡 WAF 开' : 'WAF 关'}
+      </button>
+    `;
+  }
 
-    const tagBg = isHome ? 'var(--accent-dim)' : 'var(--ok-dim)';
-    const tagColor = isHome ? 'var(--accent-text)' : 'var(--ok-text)';
-    const tagBorder = isHome ? 'var(--accent-border)' : 'var(--ok-border)';
+  function renderSortButtonHtml(key, label) {
+    const active = state.sortKey === key;
+    const arrow = active ? (state.sortDir === 'asc' ? '↑' : '↓') : '⇅';
+    return `
+      <button type="button" class="ol-sort-btn ${active ? 'active' : ''}" data-ol-sort="${key}">
+        <span>${label}</span>
+        <span class="ol-sort-arrow">${arrow}</span>
+      </button>
+    `;
+  }
+
+  function renderRulePopoverHtml(rule, pair, side) {
+    const isHome = side === 'home';
+    const otherSide = isHome ? 'default' : 'home';
+    const otherExists = isHome ? Boolean(pair?.defaultRule) : Boolean(pair?.homeRule);
+    const domain = String(rule.domain || pair?.domain || '').toLowerCase();
 
     return `
-      <div class="route-track ${rule.enabled ? '' : 'is-off'}" data-track-rule-id="${esc(rule.id)}"
-        style="display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:9px 11px;border-radius:12px;border:1px solid var(--border-subtle);background:var(--bg-tonal);transition:opacity 160ms ease,border-color 160ms ease;${rule.enabled ? '' : 'opacity:0.58;'}">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;">
-            <span style="display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:600;background:${tagBg};color:${tagColor};border:1px solid ${tagBorder};">
-              ${isHome ? '内网 home' : '公网 default'}
-            </span>
-            ${!isHome && sec.sanitize ? '<span class="badge badge-neutral" style="font-size:10px;padding:1px 6px;" title="自动清洗外部伪造内网鉴权头">🛡 清洗头</span>' : ''}
-            ${!isHome && sec.sso ? '<span class="badge badge-accent" style="font-size:10px;padding:1px 6px;" title="已启用 SSO 身份认证">🔐 SSO</span>' : ''}
-            ${!isHome && sec.waf ? '<span class="badge badge-ok" style="font-size:10px;padding:1px 6px;" title="已启用 WAF 应用防火墙">🛡 WAF</span>' : ''}
-            ${isSplit ? '<span class="badge badge-warn" style="font-size:10px;padding:1px 6px;" title="公网与内网转发至不同上游地址">⇄ 内外分流</span>' : ''}
-          </div>
-          <label class="switch" title="${rule.enabled ? '已启用，点击停用' : '已停用，点击启用'}">
-            <input type="checkbox" data-toggle-rule="${esc(rule.id)}" ${rule.enabled ? 'checked' : ''} />
-            <span class="switch-thumb"></span>
-          </label>
-        </div>
-
-        <button type="button" class="mono truncate" data-copy-target="${esc(rule.target || '')}"
-          title="点击复制上游地址：${esc(rule.target || '')}"
-          style="text-align:left;font-size:11.5px;color:${rule.enabled ? 'var(--text-secondary)' : 'var(--text-muted)'};display:flex;align-items:center;gap:4px;padding:0;">
-          <span style="opacity:0.55;">→</span>
-          <span class="truncate">${esc(shortTarget(rule.target))}</span>
+      <div class="popover-wrap">
+        <button type="button" class="btn btn-ghost btn-icon btn-sm popover-trigger" data-popover-trigger
+          aria-haspopup="menu" aria-expanded="false" title="更多操作" style="width:27px;height:27px;padding:0;">
+          ${ICONS.more}
         </button>
+        <div class="popover-menu" data-popover-menu role="menu">
+          <button type="button" class="popover-item" data-menu-action="copy-url" data-domain="${esc(domain)}">
+            复制 HTTPS 访问地址
+          </button>
+          <button type="button" class="popover-item" data-menu-action="copy-target" data-target="${esc(getEffectiveUpstream(rule))}">
+            ${rule.viaWaf && rule.wafRealUpstream ? '复制真实后端地址' : '复制上游目标地址'}
+          </button>
+          <div class="popover-sep"></div>
+          ${
+            !otherExists
+              ? `<button type="button" class="popover-item" data-quick-complete-domain="${esc(domain)}" data-quick-complete-side="${otherSide}">
+                  + 补建${isHome ? '公网 (default)' : '内网 (home)'}对端
+                </button>`
+              : `<button type="button" class="popover-item" data-config-domain="${esc(domain)}">
+                  双端联动配置 (default + home)
+                </button>`
+          }
+          <button type="button" class="popover-item" data-menu-action="clone-rule" data-rule-id="${esc(rule.id)}">
+            克隆为新规则
+          </button>
+          <div class="popover-sep"></div>
+          <button type="button" class="popover-item danger" data-menu-action="delete-rule" data-rule-id="${esc(rule.id)}">
+            删除此${isHome ? '内网' : '公网'}规则
+          </button>
+        </div>
       </div>
     `;
   }
 
-  function renderPopoverMenuHtml(pair) {
+  function renderPairPopoverHtml(pair) {
     const hasDef = Boolean(pair.defaultRule);
     const hasHome = Boolean(pair.homeRule);
     const rulesCount = (hasDef ? 1 : 0) + (hasHome ? 1 : 0);
@@ -1101,7 +1954,7 @@ export async function renderView(containerEl, ctx = {}) {
     return `
       <div class="popover-wrap">
         <button type="button" class="btn btn-ghost btn-icon btn-sm popover-trigger" data-popover-trigger
-          aria-haspopup="menu" aria-expanded="false" title="更多操作" style="width:28px;height:28px;padding:0;">
+          aria-haspopup="menu" aria-expanded="false" title="更多操作" style="width:27px;height:27px;padding:0;">
           ${ICONS.more}
         </button>
         <div class="popover-menu" data-popover-menu role="menu">
@@ -1152,26 +2005,523 @@ export async function renderView(containerEl, ctx = {}) {
     `;
   }
 
-  function renderCertPillHtml(pair) {
-    if (!pair.certificateId && !pair.certName) {
-      return `<span class="badge badge-neutral" style="font-size:11px;">未绑定证书</span>`;
-    }
-    const tone = certTone(pair.certDaysLeft);
-    const daysText =
-      pair.certDaysLeft !== null && pair.certDaysLeft !== undefined ? `${pair.certDaysLeft}天` : '有效';
-    const shortName = shortCertLabel(pair.certName) || '已绑证书';
+  /* --------------------------------------------------------------------------
+   * Multi-Table Renderer (Public default Table & LAN home Table)
+   * -------------------------------------------------------------------------- */
+  function renderSingleRuleRowHtml(rule, side, pairMap, groupMap, certMap) {
+    const isHome = side === 'home';
+    const domain = String(rule.domain || rule.host || '').trim().toLowerCase();
+    const pair = pairMap.get(domain);
+    const { prefix, title } = parseDisplayName(rule.name, domain);
+    const grp = resolveRuleGroup(rule, groupMap);
+    const gStyle = getGroupStyle(grp.ungrouped ? '' : grp.name);
+    const cid = String(rule.certificateId || rule.certificate_id || '');
+    const cert = certMap.get(cid);
+    const sec = getRuleSecurity(rule);
+    const selected = state.selectedRuleIds.has(String(rule.id));
+
+    const hasSibling = isHome ? Boolean(pair?.defaultRule) : Boolean(pair?.homeRule);
+    const diffFromWan =
+      isHome &&
+      pair?.defaultRule &&
+      normalizeTargetCompare(getEffectiveUpstream(pair.defaultRule)) !==
+        normalizeTargetCompare(getEffectiveUpstream(rule));
+
+    const gridCls = isHome ? 'ol-rule-grid-lan' : 'ol-rule-grid-wan';
+
     return `
-      <button type="button" class="badge badge-${tone}" data-jump-cert="${esc(pair.certificateId || '')}"
-        title="点击跳转至 SSL 证书监控并高亮该证书"
-        style="cursor:pointer;max-width:170px;overflow:hidden;text-overflow:ellipsis;font-size:11px;">
-        <span>🔒 ${esc(daysText)} · ${esc(shortName)}</span>
-      </button>
+      <div class="ol-row ${gridCls} ${selected ? 'is-selected' : ''} ${rule.enabled ? '' : 'is-disabled'}"
+        data-rule-row-id="${esc(rule.id)}" data-rule-side="${side}">
+        <!-- Checkbox -->
+        <label class="ol-chk-wrap" title="勾选以批量启停">
+          <input type="checkbox" class="ol-chk" data-select-rule="${esc(rule.id)}" ${selected ? 'checked' : ''} />
+        </label>
+
+        <!-- Service Name & Domain -->
+        <div class="ol-cell-service">
+          <span class="pulse-dot ${rule.enabled ? 'ok' : 'muted'}" data-row-dot></span>
+          <div class="ol-service-lines">
+            <div class="ol-service-name-row">
+              ${prefix ? `<span class="ol-prefix-tag">${esc(prefix)}</span>` : ''}
+              <span class="ol-service-name truncate" title="${esc(rule.name || title)}">${esc(title)}</span>
+              ${!hasSibling ? `<span class="ol-solo-tag">${isHome ? '仅内网' : '仅公网'}</span>` : ''}
+            </div>
+            <div class="ol-domain-row">
+              <button type="button" class="ol-domain-copy truncate" data-copy-url="${esc(safeHttpsDomainUrl(domain) || `https://${domain}`)}"
+                title="点击复制 https://${esc(domain)}">${esc(domain)}</button>
+              ${
+                safeHttpsDomainUrl(domain)
+                  ? `<a class="ol-domain-ext" href="${esc(safeHttpsDomainUrl(domain))}" target="_blank" rel="noopener noreferrer"
+                      title="在新标签页打开 https://${esc(domain)}">${ICONS.extLink}</a>`
+                  : ''
+              }
+            </div>
+          </div>
+        </div>
+
+        <!-- Upstream Target (WAF real upstream perspective) -->
+        <div class="ol-cell-target">
+          ${renderRuleTargetHtml(rule)}
+          ${
+            diffFromWan
+              ? `<span class="ol-micro-badge warn" title="公网真实后端：${esc(getEffectiveUpstream(pair.defaultRule))} / 内网真实后端：${esc(getEffectiveUpstream(rule))}">⇄ 异于公网</span>`
+              : ''
+          }
+        </div>
+
+        <!-- Security & Independent WAF Toggle (Both Public & LAN tables) -->
+        ${
+          !isHome
+            ? `<div class="ol-cell-sec">
+                ${renderWafToggleBtnHtml(rule)}
+                ${sec.sanitize ? '<span class="ol-micro-badge neutral" title="自动清洗外部伪造内网鉴权头">🛡 清洗头</span>' : ''}
+                ${sec.sso ? '<span class="ol-micro-badge accent" title="已启用 SSO 身份认证">🔐 SSO</span>' : ''}
+              </div>`
+            : `<div class="ol-cell-sec">
+                ${renderWafToggleBtnHtml(rule)}
+              </div>`
+        }
+
+        <!-- Service Group -->
+        <div class="ol-cell-group" title="${esc(grp.name)}">
+          <span style="width:7px;height:7px;border-radius:50%;background:${gStyle.color};flex-shrink:0;"></span>
+          <span class="truncate">${esc(grp.name)}</span>
+        </div>
+
+        <!-- SSL Cert -->
+        <div class="ol-cell-cert">
+          ${renderCertPillHtml(cid, cert?.name || '', cert?.daysLeft ?? null)}
+        </div>
+
+        <!-- Toggle Switch -->
+        <div class="ol-cell-switch">
+          <label class="switch switch-sm" title="${rule.enabled ? '已启用，点击停用' : '已停用，点击启用'}">
+            <input type="checkbox" data-toggle-rule="${esc(rule.id)}" ${rule.enabled ? 'checked' : ''} />
+            <span class="switch-thumb"></span>
+          </label>
+        </div>
+
+        <!-- Actions -->
+        <div class="ol-cell-actions">
+          <button type="button" class="btn btn-tonal btn-sm ol-cfg-btn"
+            data-edit-rule-domain="${esc(domain)}" data-edit-rule-side="${side}">
+            编辑
+          </button>
+          ${renderRulePopoverHtml(rule, pair, side)}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderListenerTableCardHtml(side, allSideRules, filteredSideRules, pairMap, groupMap, certMap, collapsible = true) {
+    const isHome = side === 'home';
+    const isCollapsed = collapsible && state.collapsedTables.has(side);
+    const enabledCount = allSideRules.filter((r) => r.enabled).length;
+    const isFiltered = filteredSideRules.length !== allSideRules.length;
+    const gridCls = isHome ? 'ol-rule-grid-lan' : 'ol-rule-grid-wan';
+
+    const visibleIds = filteredSideRules.map((r) => String(r.id));
+    const selectedInTable = visibleIds.filter((id) => state.selectedRuleIds.has(id)).length;
+    const allChecked = visibleIds.length > 0 && selectedInTable === visibleIds.length;
+    const someChecked = selectedInTable > 0 && selectedInTable < visibleIds.length;
+
+    const buckets = bucketRules(filteredSideRules, state.groupBy, certMap);
+    const hasSubsections = state.groupBy === 'group' || state.groupBy === 'host';
+
+    const colHeaderHtml = `
+      <div class="ol-table-cols ${gridCls}">
+        <label class="ol-chk-wrap" title="全选当前表格规则">
+          <input type="checkbox" class="ol-chk" data-select-scope="table:${side}"
+            ${allChecked ? 'checked' : ''} data-indeterminate="${someChecked ? '1' : '0'}" />
+        </label>
+        <div>${renderSortButtonHtml('domain', '规则名 / 域名')}</div>
+        <div>${renderSortButtonHtml('target', '上游目标')}</div>
+        <div>${isHome ? 'WAF 防护' : '安全与 WAF'}</div>
+        <div>服务分组</div>
+        <div>${renderSortButtonHtml('certDays', 'SSL 证书')}</div>
+        <div class="ol-col-center">${renderSortButtonHtml('status', '启停')}</div>
+        <div class="ol-col-right">操作</div>
+      </div>
+    `;
+
+    let bodyContentHtml = '';
+    if (!filteredSideRules.length) {
+      bodyContentHtml = `
+        <div class="ol-table-empty">
+          ${
+            allSideRules.length === 0
+              ? `尚未配置${isHome ? '内网 (home)' : '公网 (default)'}反代规则`
+              : `当前筛选条件下无匹配的${isHome ? '内网' : '公网'}规则`
+          }
+        </div>
+      `;
+    } else if (!hasSubsections) {
+      bodyContentHtml = buckets[0].items
+        .map((r) => renderSingleRuleRowHtml(r, side, pairMap, groupMap, certMap))
+        .join('');
+    } else {
+      bodyContentHtml = buckets
+        .map((b) => {
+          const secKey = `${side}:${state.groupBy}:${b.key}`;
+          const secCollapsed = state.collapsedSections.has(secKey);
+          const secIds = b.items.map((r) => String(r.id));
+          const secSel = secIds.filter((id) => state.selectedRuleIds.has(id)).length;
+          const secAll = secIds.length > 0 && secSel === secIds.length;
+          const secSome = secSel > 0 && secSel < secIds.length;
+          const secOn = b.items.filter((r) => r.enabled).length;
+
+          return `
+            <div class="ol-subsec ${secCollapsed ? 'is-collapsed' : ''}" data-subsec-key="${esc(secKey)}">
+              <div class="ol-subsec-head" data-toggle-subsec="${esc(secKey)}" role="button" tabindex="0" aria-expanded="${!secCollapsed}">
+                <div class="ol-subsec-left">
+                  <label class="ol-chk-wrap" data-stop-toggle title="全选此分组规则">
+                    <input type="checkbox" class="ol-chk" data-select-scope="subsec:${esc(secKey)}"
+                      ${secAll ? 'checked' : ''} data-indeterminate="${secSome ? '1' : '0'}" />
+                  </label>
+                  <span class="ol-group-dot" style="background:${b.color};"></span>
+                  ${
+                    b.isHost
+                      ? `<button type="button" class="ol-group-host-btn" data-stop-toggle data-copy-target="${esc(b.label)}" title="点击复制主机 IP：${esc(b.label)}">
+                          <span style="width:13px;height:13px;display:inline-flex;opacity:0.75;">${ICONS.server}</span>
+                          <span>${esc(b.label)}</span>
+                        </button>`
+                      : `<span class="ol-subsec-title truncate">${esc(b.label)}</span>`
+                  }
+                  <span class="ol-group-meta">${secOn}/${b.items.length} 条</span>
+                </div>
+                <span class="ol-chevron">${ICONS.chevronDown}</span>
+              </div>
+              <div class="ol-subsec-rows">
+                ${b.items.map((r) => renderSingleRuleRowHtml(r, side, pairMap, groupMap, certMap)).join('')}
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    return `
+      <section class="ol-table-card ${isCollapsed ? 'is-collapsed' : ''}" data-table-side="${side}">
+        <div class="ol-table-head ${isHome ? 'tone-lan' : 'tone-wan'}"
+          ${collapsible ? `data-toggle-table="${side}" role="button" tabindex="0" aria-expanded="${!isCollapsed}"` : ''}>
+          <div class="ol-table-head-left">
+            <span class="ol-table-badge ${isHome ? 'lan' : 'wan'}">
+              <span style="width:14px;height:14px;display:inline-flex;">${isHome ? ICONS.home : ICONS.globe}</span>
+              <span>${isHome ? '内网反代规则' : '公网反代规则'}</span>
+              <span class="ol-table-listener-pill">${isHome ? 'home' : 'default'}</span>
+            </span>
+            <span class="ol-table-stats">
+              ${
+                isFiltered
+                  ? `命中 <strong style="color:var(--accent-text);">${filteredSideRules.length}</strong> / 共 ${allSideRules.length} 条（启用 ${enabledCount}）`
+                  : `启用 ${enabledCount} / ${allSideRules.length} 条`
+              }
+            </span>
+          </div>
+
+          <div class="ol-table-head-right" data-stop-toggle>
+            <button type="button" class="btn btn-tonal btn-sm" data-add-side-rule="${side}" style="height:28px;padding:0 10px;font-size:12px;">
+              ${ICONS.plus}
+              <span>新增${isHome ? '内网' : '公网'}规则</span>
+            </button>
+            ${collapsible ? `<button type="button" class="btn btn-ghost btn-icon btn-sm" data-toggle-table="${side}" title="${isCollapsed ? '展开表格' : '折叠表格'}" style="width:28px;height:28px;"><span class="ol-chevron">${ICONS.chevronDown}</span></button>` : ''}
+          </div>
+        </div>
+
+        <div class="ol-table-body">
+          ${filteredSideRules.length > 0 ? colHeaderHtml : ''}
+          ${bodyContentHtml}
+        </div>
+      </section>
+    `;
+  }
+
+  /* --------------------------------------------------------------------------
+   * Paired Comparison High-Density List Renderer (View Mode: paired)
+   * -------------------------------------------------------------------------- */
+  function renderPairedRowHtml(pair) {
+    const def = pair.defaultRule;
+    const home = pair.homeRule;
+    const rulesPresent = [def, home].filter(Boolean);
+    const ruleIds = rulesPresent.map((r) => String(r.id));
+    const enabledCount = rulesPresent.filter((r) => r.enabled).length;
+    const allOff = rulesPresent.length > 0 && enabledCount === 0;
+    const partialOn = enabledCount > 0 && enabledCount < rulesPresent.length;
+    const dotTone = allOff ? 'muted' : partialOn ? 'warn' : 'ok';
+
+    const selected = ruleIds.length > 0 && ruleIds.every((id) => state.selectedRuleIds.has(id));
+    const someSelected = !selected && ruleIds.some((id) => state.selectedRuleIds.has(id));
+
+    const { prefix, title } = parseDisplayName(def?.name || home?.name || '', pair.domain);
+    const defSec = getRuleSecurity(def);
+    const isSameTarget =
+      Boolean(def && home) &&
+      normalizeTargetCompare(getEffectiveUpstream(def)) === normalizeTargetCompare(getEffectiveUpstream(home));
+    const isSplitTarget = Boolean(def && home) && !isSameTarget;
+
+    return `
+      <div class="ol-row ol-paired-grid ${selected ? 'is-selected' : ''} ${allOff ? 'is-disabled' : ''}"
+        data-service-domain="${esc(pair.domain)}">
+        <label class="ol-chk-wrap" title="勾选此域名的全部规则">
+          <input type="checkbox" class="ol-chk" data-select-pair="${esc(pair.domain)}"
+            ${selected ? 'checked' : ''} data-indeterminate="${someSelected ? '1' : '0'}" />
+        </label>
+
+        <!-- Service & Domain -->
+        <div class="ol-cell-service">
+          <span class="pulse-dot ${dotTone}" data-card-dot></span>
+          <div class="ol-service-lines">
+            <div class="ol-service-name-row">
+              ${prefix ? `<span class="ol-prefix-tag">${esc(prefix)}</span>` : ''}
+              <span class="ol-service-name truncate" title="${esc(title)}">${esc(title)}</span>
+            </div>
+            <div class="ol-domain-row">
+              <button type="button" class="ol-domain-copy truncate" data-copy-url="${esc(safeHttpsDomainUrl(pair.domain) || `https://${pair.domain}`)}"
+                title="点击复制 https://${esc(pair.domain)}">${esc(pair.domain)}</button>
+              ${
+                safeHttpsDomainUrl(pair.domain)
+                  ? `<a class="ol-domain-ext" href="${esc(safeHttpsDomainUrl(pair.domain))}" target="_blank" rel="noopener noreferrer"
+                      title="在新标签页访问">${ICONS.extLink}</a>`
+                  : ''
+              }
+            </div>
+          </div>
+        </div>
+
+        <!-- Public Entry (default) -->
+        <div class="ol-cell-entry" ${def ? `data-entry-rule-id="${esc(def.id)}"` : ''}>
+          <span class="ol-entry-mobile-label wan">公网</span>
+          ${
+            def
+              ? `<label class="switch switch-sm" title="${def.enabled ? '公网已启用，点击停用' : '公网已停用，点击启用'}">
+                  <input type="checkbox" data-toggle-rule="${esc(def.id)}" ${def.enabled ? 'checked' : ''} />
+                  <span class="switch-thumb"></span>
+                </label>
+                <div class="ol-entry-body ${def.enabled ? '' : 'is-off'}" data-entry-body>
+                  ${renderRuleTargetHtml(def)}
+                  <div class="ol-entry-meta-row">
+                    ${renderWafToggleBtnHtml(def, { compact: true })}
+                    ${defSec.sanitize ? '<span class="ol-micro-badge neutral">清洗头</span>' : ''}
+                    ${defSec.sso ? '<span class="ol-micro-badge accent">SSO</span>' : ''}
+                  </div>
+                </div>`
+              : `<button type="button" class="ol-add-side-btn" data-quick-complete-domain="${esc(pair.domain)}" data-quick-complete-side="default">+ 补公网</button>`
+          }
+        </div>
+
+        <!-- LAN Entry (home) with Smart Deduplication & Independent WAF Toggle -->
+        <div class="ol-cell-entry" ${home ? `data-entry-rule-id="${esc(home.id)}"` : ''}>
+          <span class="ol-entry-mobile-label lan">内网</span>
+          ${
+            home
+              ? `<label class="switch switch-sm" title="${home.enabled ? '内网已启用，点击停用' : '内网已停用，点击启用'}">
+                  <input type="checkbox" data-toggle-rule="${esc(home.id)}" ${home.enabled ? 'checked' : ''} />
+                  <span class="switch-thumb"></span>
+                </label>
+                <div class="ol-entry-body ${home.enabled ? '' : 'is-off'}" data-entry-body>
+                  ${
+                    home.viaWaf
+                      ? renderRuleTargetHtml(home)
+                      : isSameTarget
+                        ? `<button type="button" class="ol-same-pill" data-copy-target="${esc(getEffectiveUpstream(home))}" title="与公网真实后端一致：${esc(getEffectiveUpstream(home))}（点击复制）">
+                            <span>${def?.viaWaf ? '直连 · 同真实后端' : '同公网目标'}</span>
+                          </button>`
+                        : isSplitTarget
+                          ? `<button type="button" class="ol-split-target" data-copy-target="${esc(getEffectiveUpstream(home))}" title="内外分流 · 内网目标：${esc(getEffectiveUpstream(home))}（点击复制）">
+                              <span>⇄</span>
+                              <span class="truncate">${esc(shortTarget(getEffectiveUpstream(home)))}</span>
+                            </button>`
+                          : renderRuleTargetHtml(home)
+                  }
+                  <div class="ol-entry-meta-row">
+                    ${renderWafToggleBtnHtml(home, { compact: true })}
+                  </div>
+                </div>`
+              : `<button type="button" class="ol-add-side-btn" data-quick-complete-domain="${esc(pair.domain)}" data-quick-complete-side="home">+ 补内网</button>`
+          }
+        </div>
+
+        <!-- Cert -->
+        <div class="ol-cell-cert">
+          ${renderCertPillHtml(pair.certificateId, pair.certName, pair.certDaysLeft)}
+        </div>
+
+        <!-- Actions -->
+        <div class="ol-cell-actions">
+          <button type="button" class="btn btn-tonal btn-sm ol-cfg-btn" data-config-domain="${esc(pair.domain)}">配置</button>
+          ${renderPairPopoverHtml(pair)}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPairedStageHtml(filteredPairs) {
+    const buckets = bucketPairs(filteredPairs, state.groupBy);
+
+    if (state.groupBy === 'flat') {
+      const allRuleIds = filteredPairs.flatMap((p) => [p.defaultRule, p.homeRule].filter(Boolean).map((r) => String(r.id)));
+      const selCount = allRuleIds.filter((id) => state.selectedRuleIds.has(id)).length;
+      const allChecked = allRuleIds.length > 0 && selCount === allRuleIds.length;
+      const someChecked = selCount > 0 && selCount < allRuleIds.length;
+
+      return `
+        <div class="ol-group-card">
+          <div class="ol-table-cols ol-paired-grid">
+            <label class="ol-chk-wrap" title="全选当前列表">
+              <input type="checkbox" class="ol-chk" data-select-scope="paired:all"
+                ${allChecked ? 'checked' : ''} data-indeterminate="${someChecked ? '1' : '0'}" />
+            </label>
+            <div>${renderSortButtonHtml('domain', '服务与域名')}</div>
+            <div>公网 default</div>
+            <div>内网 home</div>
+            <div>${renderSortButtonHtml('certDays', 'SSL 证书')}</div>
+            <div class="ol-col-right">${renderSortButtonHtml('status', '操作')}</div>
+          </div>
+          <div class="ol-group-body">
+            ${buckets[0].items.map(renderPairedRowHtml).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    const allRuleIds = filteredPairs.flatMap((p) => [p.defaultRule, p.homeRule].filter(Boolean).map((r) => String(r.id)));
+    const selCount = allRuleIds.filter((id) => state.selectedRuleIds.has(id)).length;
+    const allChecked = allRuleIds.length > 0 && selCount === allRuleIds.length;
+    const someChecked = selCount > 0 && selCount < allRuleIds.length;
+
+    return `
+      <div>
+        <div class="ol-col-guide ol-paired-grid">
+          <label class="ol-chk-wrap" title="全选全部服务">
+            <input type="checkbox" class="ol-chk" data-select-scope="paired:all"
+              ${allChecked ? 'checked' : ''} data-indeterminate="${someChecked ? '1' : '0'}" />
+          </label>
+          <div>服务与域名</div>
+          <div>公网 default</div>
+          <div>内网 home</div>
+          <div>SSL 证书</div>
+          <div class="ol-col-right">操作</div>
+        </div>
+        <div class="ol-groups-stack">
+          ${buckets
+            .map((b) => {
+              const secKey = `paired:${state.groupBy}:${b.key}`;
+              const collapsed = state.collapsedSections.has(secKey);
+              const ruleIds = b.items.flatMap((p) => [p.defaultRule, p.homeRule].filter(Boolean).map((r) => String(r.id)));
+              const bSel = ruleIds.filter((id) => state.selectedRuleIds.has(id)).length;
+              const bAll = ruleIds.length > 0 && bSel === ruleIds.length;
+              const bSome = bSel > 0 && bSel < ruleIds.length;
+
+              return `
+                <section class="ol-group-card ${collapsed ? 'is-collapsed' : ''}" data-subsec-key="${esc(secKey)}">
+                  <div class="ol-group-head" data-toggle-subsec="${esc(secKey)}" role="button" tabindex="0" aria-expanded="${!collapsed}">
+                    <div class="ol-group-head-left">
+                      <label class="ol-chk-wrap" data-stop-toggle title="全选此分组">
+                        <input type="checkbox" class="ol-chk" data-select-scope="subsec:${esc(secKey)}"
+                          ${bAll ? 'checked' : ''} data-indeterminate="${bSome ? '1' : '0'}" />
+                      </label>
+                      <span class="ol-group-dot" style="background:${b.color};"></span>
+                      ${
+                        b.isHost
+                          ? `<button type="button" class="ol-group-host-btn" data-stop-toggle data-copy-target="${esc(b.label)}" title="点击复制主机 IP：${esc(b.label)}">
+                              <span style="width:13px;height:13px;display:inline-flex;opacity:0.75;">${ICONS.server}</span>
+                              <span>${esc(b.label)}</span>
+                            </button>`
+                          : `<span class="ol-group-title truncate">${esc(b.label)}</span>`
+                      }
+                      <span class="ol-group-meta">${b.items.length} 服务 / ${ruleIds.length} 规则</span>
+                    </div>
+                    <div class="ol-group-head-right">
+                      <span class="ol-chevron">${ICONS.chevronDown}</span>
+                    </div>
+                  </div>
+                  <div class="ol-group-body">
+                    ${b.items.map(renderPairedRowHtml).join('')}
+                  </div>
+                </section>
+              `;
+            })
+            .join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  /* --------------------------------------------------------------------------
+   * Bento Cards Renderer (View Mode: cards — refined pastel auto-colors & dedup)
+   * -------------------------------------------------------------------------- */
+  function renderRouteTrack(pair, side) {
+    const rule = side === 'home' ? pair.homeRule : pair.defaultRule;
+    const isHome = side === 'home';
+
+    if (!rule) {
+      return `
+        <div class="route-track route-track-missing" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 11px;border-radius:12px;border:1px dashed var(--border-strong);background:transparent;">
+          <span class="muted" style="font-size:11.5px;display:inline-flex;align-items:center;gap:6px;">
+            <span style="width:6px;height:6px;border-radius:50%;background:var(--text-muted);opacity:0.45;"></span>
+            ${isHome ? '内网入口未配置' : '公网入口未配置'}
+          </span>
+          <button type="button" class="btn btn-ghost btn-sm" style="height:24px;padding:0 8px;font-size:11.5px;color:var(--accent-text);"
+            data-quick-complete-domain="${esc(pair.domain)}" data-quick-complete-side="${side}">
+            + 补充${isHome ? '内网' : '公网'}
+          </button>
+        </div>
+      `;
+    }
+
+    const sec = getRuleSecurity(rule);
+    const isSameTarget =
+      isHome &&
+      !rule.viaWaf &&
+      pair.defaultRule &&
+      pair.homeRule &&
+      normalizeTargetCompare(getEffectiveUpstream(pair.defaultRule)) ===
+        normalizeTargetCompare(getEffectiveUpstream(pair.homeRule));
+    const isSplit =
+      isHome &&
+      pair.defaultRule &&
+      pair.homeRule &&
+      normalizeTargetCompare(getEffectiveUpstream(pair.defaultRule)) !==
+        normalizeTargetCompare(getEffectiveUpstream(pair.homeRule));
+
+    const tagBg = isHome ? 'var(--accent-dim)' : 'var(--ok-dim)';
+    const tagColor = isHome ? 'var(--accent-text)' : 'var(--ok-text)';
+    const tagBorder = isHome ? 'var(--accent-border)' : 'var(--ok-border)';
+
+    return `
+      <div class="route-track ${rule.enabled ? '' : 'is-off'}" data-track-rule-id="${esc(rule.id)}"
+        style="display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:8px 11px;border-radius:12px;border:1px solid var(--border-subtle);background:var(--bg-tonal);transition:opacity 160ms ease,border-color 160ms ease;${rule.enabled ? '' : 'opacity:0.56;'}">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;">
+            <span style="display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:600;background:${tagBg};color:${tagColor};border:1px solid ${tagBorder};">
+              ${isHome ? '内网 home' : '公网 default'}
+            </span>
+            ${renderWafToggleBtnHtml(rule, { compact: true })}
+            ${!isHome && sec.sanitize ? '<span class="ol-micro-badge neutral">清洗头</span>' : ''}
+            ${!isHome && sec.sso ? '<span class="ol-micro-badge accent">SSO</span>' : ''}
+            ${isSplit ? '<span class="ol-micro-badge warn">⇄ 异于公网</span>' : ''}
+            ${isSameTarget ? `<span class="muted" style="font-size:11px;">${pair.defaultRule?.viaWaf ? '直连 · 同真实后端' : '同公网目标'}</span>` : ''}
+          </div>
+          <label class="switch switch-sm" title="${rule.enabled ? '已启用，点击停用' : '已停用，点击启用'}">
+            <input type="checkbox" data-toggle-rule="${esc(rule.id)}" ${rule.enabled ? 'checked' : ''} />
+            <span class="switch-thumb"></span>
+          </label>
+        </div>
+
+        ${
+          !isSameTarget
+            ? `<div style="display:flex;align-items:center;min-width:0;">
+                ${renderRuleTargetHtml(rule)}
+              </div>`
+            : ''
+        }
+      </div>
     `;
   }
 
   function renderServiceCardHtml(pair) {
-    const title = cleanServiceTitle(pair);
-    const gStyle = getGroupStyle(pair.groupName);
+    const { prefix, title } = parseDisplayName(pair.defaultRule?.name || pair.homeRule?.name || '', pair.domain);
+    const gStyle = getGroupStyle(pair.ungrouped ? '' : pair.groupName, pair.domain || title);
     const rulesPresent = [pair.defaultRule, pair.homeRule].filter(Boolean);
     const enabledCount = rulesPresent.filter((r) => r.enabled).length;
     const allOff = rulesPresent.length > 0 && enabledCount === 0;
@@ -1180,17 +2530,17 @@ export async function renderView(containerEl, ctx = {}) {
 
     return `
       <article class="bento-card reveal-item ${allOff ? 'is-disabled' : ''}" data-service-domain="${esc(pair.domain)}"
-        style="display:flex;flex-direction:column;gap:12px;padding:16px;${allOff ? 'opacity:0.74;' : ''}">
-        <!-- Card Header -->
+        style="display:flex;flex-direction:column;gap:11px;padding:15px;${allOff ? 'opacity:0.74;' : ''}">
         <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
-          <div style="display:flex;align-items:center;gap:11px;min-width:0;flex:1;">
-            <div class="icon-tile" style="width:40px;height:40px;border-radius:12px;display:grid;place-items:center;flex-shrink:0;background:${gStyle.bg};color:${gStyle.color};border:1px solid ${gStyle.border};">
-              <span style="width:19px;height:19px;display:inline-flex;">${gStyle.icon}</span>
+          <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+            <div class="icon-tile" style="width:38px;height:38px;border-radius:11px;display:grid;place-items:center;flex-shrink:0;background:${gStyle.bg};color:${gStyle.color};border:1px solid ${gStyle.border};">
+              <span style="width:18px;height:18px;display:inline-flex;">${gStyle.icon}</span>
             </div>
             <div style="min-width:0;flex:1;">
-              <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;min-width:0;">
                 <span class="pulse-dot ${dotTone}" data-card-dot></span>
-                <span class="truncate" style="font-size:14.5px;font-weight:650;color:var(--text-primary);" title="${esc(title)}">${esc(title)}</span>
+                ${prefix ? `<span class="ol-prefix-tag">${esc(prefix)}</span>` : ''}
+                <span class="truncate" style="font-size:14px;font-weight:650;color:var(--text-primary);" title="${esc(title)}">${esc(title)}</span>
               </div>
               <button type="button" class="mono truncate" data-copy-url="https://${esc(pair.domain)}"
                 title="点击复制 https://${esc(pair.domain)}"
@@ -1200,136 +2550,116 @@ export async function renderView(containerEl, ctx = {}) {
             </div>
           </div>
 
-          <div style="display:flex;align-items:center;gap:3px;flex-shrink:0;">
+          <div style="display:flex;align-items:center;gap:2px;flex-shrink:0;">
             <button type="button" class="btn btn-ghost btn-icon btn-sm" data-copy-btn data-copy-value="https://${esc(pair.domain)}"
               data-copy-label="已复制 https://${esc(pair.domain)}" title="复制 https://${esc(pair.domain)}"
-              style="width:28px;height:28px;padding:0;">
+              style="width:27px;height:27px;padding:0;">
               ${ICONS.copy}
             </button>
-            <a class="btn btn-ghost btn-icon btn-sm" href="https://${esc(pair.domain)}" target="_blank" rel="noopener noreferrer"
-              title="在新标签页访问 https://${esc(pair.domain)}" style="width:28px;height:28px;padding:0;">
-              ${ICONS.extLink}
-            </a>
+            ${
+              safeHttpsDomainUrl(pair.domain)
+                ? `<a class="btn btn-ghost btn-icon btn-sm" href="${esc(safeHttpsDomainUrl(pair.domain))}" target="_blank" rel="noopener noreferrer"
+                    title="在新标签页访问 https://${esc(pair.domain)}" style="width:27px;height:27px;padding:0;">
+                    ${ICONS.extLink}
+                  </a>`
+                : ''
+            }
           </div>
         </div>
 
-        <!-- Dual Listener Tracks -->
-        <div style="display:flex;flex-direction:column;gap:8px;flex:1;">
+        <div style="display:flex;flex-direction:column;gap:7px;flex:1;">
           ${renderRouteTrack(pair, 'default')}
           ${renderRouteTrack(pair, 'home')}
         </div>
 
-        <!-- Card Footer -->
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:10px;border-top:1px solid var(--border);">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:9px;border-top:1px solid var(--border);">
           <div style="min-width:0;overflow:hidden;">
-            ${renderCertPillHtml(pair)}
+            ${renderCertPillHtml(pair.certificateId, pair.certName, pair.certDaysLeft)}
           </div>
           <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
-            <button type="button" class="btn btn-tonal btn-sm" data-config-domain="${esc(pair.domain)}">
+            <button type="button" class="btn btn-tonal btn-sm ol-cfg-btn" data-config-domain="${esc(pair.domain)}">
               配置路由
             </button>
-            ${renderPopoverMenuHtml(pair)}
+            ${renderPairPopoverHtml(pair)}
           </div>
         </div>
       </article>
     `;
   }
 
-  function renderCompactListHtml(pairs) {
-    return `
-      <div class="bento-card" style="padding:0;overflow:visible;">
-        <div class="table-wrap" style="overflow-x:auto;overflow-y:visible;">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>服务与域名</th>
-                <th>公网入口 (default)</th>
-                <th>内网入口 (home)</th>
-                <th>SSL 证书</th>
-                <th style="text-align:right;">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${pairs
-                .map((p) => {
-                  const title = cleanServiceTitle(p);
-                  const gStyle = getGroupStyle(p.groupName);
-                  const def = p.defaultRule;
-                  const home = p.homeRule;
-                  const defSec = getRuleSecurity(def);
-                  return `
-                    <tr class="reveal-item">
-                      <td>
-                        <div style="display:flex;align-items:center;gap:10px;min-width:170px;">
-                          <div class="icon-tile" style="width:32px;height:32px;border-radius:9px;display:grid;place-items:center;flex-shrink:0;background:${gStyle.bg};color:${gStyle.color};border:1px solid ${gStyle.border};">
-                            <span style="width:15px;height:15px;display:inline-flex;">${gStyle.icon}</span>
-                          </div>
-                          <div style="min-width:0;">
-                            <div style="font-weight:600;font-size:13px;color:var(--text-primary);">${esc(title)}</div>
-                            <div class="mono muted" style="font-size:11.5px;">${esc(p.domain)}</div>
-                          </div>
-                        </div>
-                      </td>
-                      <td>
-                        ${
-                          def
-                            ? `<div style="display:flex;align-items:center;gap:8px;">
-                                <label class="switch">
-                                  <input type="checkbox" data-toggle-rule="${esc(def.id)}" ${def.enabled ? 'checked' : ''} />
-                                  <span class="switch-thumb"></span>
-                                </label>
-                                <div style="min-width:0;">
-                                  <div class="mono truncate" style="font-size:12px;max-width:190px;${def.enabled ? '' : 'opacity:0.5;'}">${esc(shortTarget(def.target))}</div>
-                                  <div style="display:flex;gap:4px;margin-top:2px;">
-                                    ${defSec.sanitize ? '<span class="muted" style="font-size:10px;">🛡清洗头</span>' : ''}
-                                    ${defSec.sso ? '<span class="text-accent" style="font-size:10px;">🔐SSO</span>' : ''}
-                                    ${defSec.waf ? '<span class="text-ok" style="font-size:10px;">🛡WAF</span>' : ''}
-                                  </div>
-                                </div>
-                              </div>`
-                            : `<button type="button" class="btn btn-ghost btn-sm" style="color:var(--accent);" data-quick-complete-domain="${esc(p.domain)}" data-quick-complete-side="default">+ 补充公网</button>`
-                        }
-                      </td>
-                      <td>
-                        ${
-                          home
-                            ? `<div style="display:flex;align-items:center;gap:8px;">
-                                <label class="switch">
-                                  <input type="checkbox" data-toggle-rule="${esc(home.id)}" ${home.enabled ? 'checked' : ''} />
-                                  <span class="switch-thumb"></span>
-                                </label>
-                                <div class="mono truncate" style="font-size:12px;max-width:190px;${home.enabled ? '' : 'opacity:0.5;'}">${esc(shortTarget(home.target))}</div>
-                              </div>`
-                            : `<button type="button" class="btn btn-ghost btn-sm" style="color:var(--accent);" data-quick-complete-domain="${esc(p.domain)}" data-quick-complete-side="home">+ 补充内网</button>`
-                        }
-                      </td>
-                      <td>${renderCertPillHtml(p)}</td>
-                      <td style="text-align:right;">
-                        <div style="display:inline-flex;align-items:center;gap:5px;">
-                          <button type="button" class="btn btn-ghost btn-icon btn-sm" data-copy-btn data-copy-value="https://${esc(p.domain)}" data-copy-label="已复制 https://${esc(p.domain)}" title="复制 HTTPS">${ICONS.copy}</button>
-                          <a class="btn btn-ghost btn-icon btn-sm" href="https://${esc(p.domain)}" target="_blank" rel="noopener noreferrer" title="访问">${ICONS.extLink}</a>
-                          <button type="button" class="btn btn-tonal btn-sm" data-config-domain="${esc(p.domain)}">配置路由</button>
-                          ${renderPopoverMenuHtml(p)}
-                        </div>
-                      </td>
-                    </tr>
-                  `;
-                })
-                .join('')}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    `;
-  }
-
+  /* --------------------------------------------------------------------------
+   * Main Rules Stage Dispatcher
+   * -------------------------------------------------------------------------- */
   function renderRulesStageHtml() {
+    const allRules = getWebRules();
     const allPairs = computePairedDomains();
-    const filtered = filterPairs(allPairs);
+    const pairMap = getPairMap(allPairs);
+    const groupMap = getGroupMap();
+    const certMap = getCertMap();
+    const hasActiveFilter =
+      Boolean(state.search.trim()) ||
+      state.groupFilter !== 'all' ||
+      state.scenarioFilter !== 'all' ||
+      Boolean(state.certFilter);
 
-    if (!filtered.length) {
-      const hasActiveFilter =
-        state.search.trim() || state.groupFilter !== 'all' || state.scenarioFilter !== 'all' || state.certFilter;
+    if (state.viewMode === 'dual-tables' || state.viewMode === 'wan-only' || state.viewMode === 'lan-only') {
+      const allWan = allRules.filter((r) => normalizeListener(r) === 'default');
+      const allLan = allRules.filter((r) => normalizeListener(r) === 'home');
+      const filteredWan = allWan.filter((r) => ruleMatchesFilters(r, pairMap, groupMap, certMap));
+      const filteredLan = allLan.filter((r) => ruleMatchesFilters(r, pairMap, groupMap, certMap));
+
+      const totalVisible =
+        state.viewMode === 'wan-only'
+          ? filteredWan.length
+          : state.viewMode === 'lan-only'
+            ? filteredLan.length
+            : filteredWan.length + filteredLan.length;
+
+      if (totalVisible === 0 && hasActiveFilter) {
+        return `
+          <div class="bento-card" style="padding:28px;">
+            ${emptyStateHtml({
+              title: '没有匹配当前筛选条件的反代规则',
+              desc: '可以尝试清除搜索关键词、切换分组或重置筛选条件。',
+              actionHtml: '<button type="button" class="btn btn-tonal" id="btn-reset-filters">重置全部筛选</button>',
+            })}
+          </div>
+        `;
+      }
+
+      const tables = [];
+      if (state.viewMode === 'dual-tables' || state.viewMode === 'wan-only') {
+        tables.push(
+          renderListenerTableCardHtml(
+            'default',
+            allWan,
+            filteredWan,
+            pairMap,
+            groupMap,
+            certMap,
+            state.viewMode === 'dual-tables'
+          )
+        );
+      }
+      if (state.viewMode === 'dual-tables' || state.viewMode === 'lan-only') {
+        tables.push(
+          renderListenerTableCardHtml(
+            'home',
+            allLan,
+            filteredLan,
+            pairMap,
+            groupMap,
+            certMap,
+            state.viewMode === 'dual-tables'
+          )
+        );
+      }
+
+      return `<div class="ol-tables-stack">${tables.join('')}</div>`;
+    }
+
+    const filteredPairs = filterPairs(allPairs);
+    if (!filteredPairs.length) {
       return `
         <div class="bento-card" style="padding:28px;">
           ${emptyStateHtml({
@@ -1345,38 +2675,483 @@ export async function renderView(containerEl, ctx = {}) {
       `;
     }
 
-    if (state.viewMode === 'list') {
-      return renderCompactListHtml(filtered);
+    if (state.viewMode === 'paired') {
+      return renderPairedStageHtml(filteredPairs);
     }
 
     return `
       <div class="bento-grid-3">
-        ${filtered.map(renderServiceCardHtml).join('')}
+        ${filteredPairs.map(renderServiceCardHtml).join('')}
       </div>
     `;
   }
 
+  /* --------------------------------------------------------------------------
+   * Floating Batch Action Capsule
+   * -------------------------------------------------------------------------- */
+  function renderBatchBar() {
+    const slot = containerEl.querySelector('#ol-batch-slot');
+    const stageEl = containerEl.querySelector('#ol-stage');
+    if (!slot) return;
+
+    const show = state.activeTab === 'rules' && state.viewMode !== 'cards' && state.selectedRuleIds.size > 0;
+    stageEl?.classList.toggle('ol-stage-has-batch', show);
+
+    if (!show) {
+      slot.innerHTML = '';
+      return;
+    }
+
+    const rulesById = new Map(getWebRules().map((r) => [String(r.id), r]));
+    let wanCnt = 0;
+    let lanCnt = 0;
+    for (const id of state.selectedRuleIds) {
+      const r = rulesById.get(id);
+      if (!r) continue;
+      if (normalizeListener(r) === 'home') lanCnt += 1;
+      else wanCnt += 1;
+    }
+
+    const subDetail =
+      wanCnt > 0 && lanCnt > 0
+        ? `<span class="muted mono" style="font-size:11px;font-weight:500;">(公网 ${wanCnt} · 内网 ${lanCnt})</span>`
+        : '';
+
+    slot.innerHTML = `
+      <div class="ol-batch-bar" role="region" aria-label="批量操作栏">
+        <div class="ol-batch-count">
+          <span class="badge badge-accent mono">${state.selectedRuleIds.size}</span>
+          <span>已选 ${state.selectedRuleIds.size} 条规则</span>
+          ${subDetail}
+        </div>
+        <span class="ol-batch-sep"></span>
+        <div class="ol-batch-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-batch-enable" ${state.batchBusy ? 'disabled' : ''}>
+            ${state.batchBusy && state.batchProgress.startsWith('启用') ? esc(state.batchProgress) : '批量启用'}
+          </button>
+          <button type="button" class="btn btn-tonal btn-sm" id="btn-batch-disable" ${state.batchBusy ? 'disabled' : ''}>
+            ${state.batchBusy && state.batchProgress.startsWith('停用') ? esc(state.batchProgress) : '批量停用'}
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-batch-clear" ${state.batchBusy ? 'disabled' : ''}>
+            取消选择
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  async function runBatchToggle(targetEnabled) {
+    if (state.batchBusy || state.selectedRuleIds.size === 0) return;
+    const rulesById = new Map(getWebRules().map((r) => [String(r.id), r]));
+    const selectedRules = [...state.selectedRuleIds].map((id) => rulesById.get(id)).filter(Boolean);
+    const toUpdate = selectedRules.filter((r) => Boolean(r.enabled) !== targetEnabled);
+
+    if (!toUpdate.length) {
+      toast(`所选 ${selectedRules.length} 条规则均已处于${targetEnabled ? '启用' : '停用'}状态`, 'info');
+      return;
+    }
+
+    const verb = targetEnabled ? '启用' : '停用';
+    state.batchBusy = true;
+    state.batchProgress = `${verb}中 0/${toUpdate.length}`;
+    renderBatchBar();
+
+    let okCount = 0;
+    let failCount = 0;
+    let lastBackup = '';
+
+    for (let i = 0; i < toUpdate.length; i++) {
+      const r = toUpdate[i];
+      state.batchProgress = `${verb}中 ${i + 1}/${toUpdate.length}`;
+      renderBatchBar();
+      try {
+        const res = await apiPut(`/api/openlucky/web/${encodeURIComponent(r.id)}`, {
+          ...r,
+          enabled: targetEnabled,
+        });
+        if (res?.backupFile) lastBackup = res.backupFile;
+        okCount += 1;
+        state.selectedRuleIds.delete(String(r.id));
+      } catch {
+        failCount += 1;
+      }
+    }
+
+    state.batchBusy = false;
+    state.batchProgress = '';
+
+    if (failCount === 0) {
+      state.selectedRuleIds.clear();
+      toast(formatBackupToast(`已批量${verb} ${okCount} 条规则`, lastBackup), 'ok');
+    } else {
+      toast(`批量${verb}完成：成功 ${okCount} 条，失败 ${failCount} 条`, 'warn');
+    }
+
+    if (!destroyed) {
+      await fetchOverview(true);
+      renderBatchBar();
+    }
+  }
+
+  /* --------------------------------------------------------------------------
+   * WAF Protection Stage (Engine Hero Card + Public/LAN Protected Route Lists)
+   * -------------------------------------------------------------------------- */
+  function renderWafStageHtml() {
+    const waf = getWafData();
+    const wafMeta = formatWafModeMeta(waf);
+    const rules = getWebRules();
+    const rawRoutes = Array.isArray(waf.routes) ? waf.routes : [];
+
+    // Join WAF routes with OpenLucky rules by (listener, domain)
+    const ruleLookup = new Map();
+    for (const r of rules) {
+      const key = `${normalizeListener(r)}:${String(r.domain || '').trim().toLowerCase()}`;
+      ruleLookup.set(key, r);
+    }
+
+    const combinedMap = new Map();
+    for (const rt of rawRoutes) {
+      const listener = normalizeListener(rt);
+      const domain = String(rt.domain || '').trim().toLowerCase();
+      if (!domain) continue;
+      const key = `${listener}:${domain}`;
+      combinedMap.set(key, {
+        listener,
+        domain,
+        realUpstream: rt.realUpstream || '',
+        registeredInWaf: true,
+        rule: ruleLookup.get(key) || null,
+      });
+    }
+    for (const r of rules) {
+      if (!r.viaWaf) continue;
+      const listener = normalizeListener(r);
+      const domain = String(r.domain || '').trim().toLowerCase();
+      if (!domain) continue;
+      const key = `${listener}:${domain}`;
+      if (!combinedMap.has(key)) {
+        combinedMap.set(key, {
+          listener,
+          domain,
+          realUpstream: r.wafRealUpstream || r.target || '',
+          registeredInWaf: Boolean(r.wafRegistered),
+          rule: r,
+        });
+      }
+    }
+
+    const allEntries = Array.from(combinedMap.values()).sort((a, b) => a.domain.localeCompare(b.domain));
+    const wanEntries = allEntries.filter((e) => e.listener === 'default');
+    const lanEntries = allEntries.filter((e) => e.listener === 'home');
+    const unprotectedCount = rules.filter((r) => !r.viaWaf).length;
+
+    const reportedTotal = Number(waf.protectedCount);
+    const totalProtected =
+      Number.isFinite(reportedTotal) && reportedTotal >= 0 ? reportedTotal : allEntries.length;
+
+    const renderWafListenerCard = (side, items) => {
+      const isHome = side === 'home';
+      const entryUpstream = isHome ? waf.homeUpstream || '' : waf.defaultUpstream || '';
+
+      return `
+        <section class="ol-table-card">
+          <div class="ol-table-head ${isHome ? 'tone-lan' : 'tone-wan'}">
+            <div class="ol-table-head-left">
+              <span class="ol-table-badge ${isHome ? 'lan' : 'wan'}">
+                <span style="width:14px;height:14px;display:inline-flex;">${isHome ? ICONS.home : ICONS.globe}</span>
+                <span>${isHome ? '内网防护路由' : '公网防护路由'}</span>
+                <span class="ol-table-listener-pill">${isHome ? 'home' : 'default'}</span>
+              </span>
+              <span class="ol-table-stats">
+                受保护 <strong style="color:var(--text-primary);">${items.length}</strong> 条
+                ${entryUpstream ? `· WAF 入口 <span class="mono">${esc(shortTarget(entryUpstream))}</span>` : ''}
+              </span>
+            </div>
+            <div class="ol-table-head-right">
+              <button type="button" class="btn btn-tonal btn-sm" data-waf-goto-rules="${side}" style="height:28px;padding:0 10px;font-size:12px;">
+                <span>管理${isHome ? '内网' : '公网'}反代规则 →</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="ol-table-body">
+            ${
+              items.length > 0
+                ? `<div class="ol-table-cols ol-waf-route-grid">
+                    <div>受保护域名 / 规则</div>
+                    <div>真实后端目标</div>
+                    <div>OpenLucky 联动状态</div>
+                    <div class="ol-col-right">操作</div>
+                  </div>
+                  ${items
+                    .map((item) => {
+                      const r = item.rule;
+                      const busy = r ? togglingWafRuleIds.has(String(r.id)) : false;
+                      const { prefix, title } = r
+                        ? parseDisplayName(r.name, item.domain)
+                        : { prefix: '', title: item.domain };
+
+                      let statusBadgeHtml = '';
+                      if (r && r.viaWaf && r.enabled) {
+                        statusBadgeHtml = badgeHtml('已启用 · 经 WAF 转发', 'ok');
+                      } else if (r && r.viaWaf && !r.enabled) {
+                        statusBadgeHtml = badgeHtml('规则已停用 · 指向 WAF', 'warn');
+                      } else if (r && !r.viaWaf) {
+                        statusBadgeHtml = badgeHtml('已登记 · 当前直连', 'neutral');
+                      } else {
+                        statusBadgeHtml = badgeHtml('仅 WAF 登记 · 未绑规则', 'neutral');
+                      }
+
+                      let actionBtnHtml = '';
+                      if (r && r.viaWaf) {
+                        actionBtnHtml = `
+                          <button type="button" class="btn btn-tonal btn-sm"
+                            data-toggle-waf-rule="${esc(r.id)}" data-waf-next="0"
+                            ${busy ? 'disabled' : ''}
+                            title="零中断切回直连上游（自动先改 OpenLucky 再移除 WAF 路由，写前自动备份）">
+                            ${busy ? '切换中…' : '关闭 WAF（切回直连）'}
+                          </button>
+                        `;
+                      } else if (r && !r.viaWaf) {
+                        actionBtnHtml = `
+                          <button type="button" class="btn btn-primary btn-sm"
+                            data-toggle-waf-rule="${esc(r.id)}" data-waf-next="1"
+                            ${busy ? 'disabled' : ''}
+                            title="一键将此规则接入 WAF 防护">
+                            ${busy ? '切换中…' : '🛡 接入 WAF'}
+                          </button>
+                        `;
+                      } else {
+                        actionBtnHtml = `<span class="muted" style="font-size:11.5px;">未关联 OpenLucky 规则</span>`;
+                      }
+
+                      return `
+                        <div class="ol-row ol-waf-route-grid ${r && !r.enabled ? 'is-disabled' : ''}">
+                          <div class="ol-cell-service">
+                            <span class="pulse-dot ${r?.viaWaf && r?.enabled ? 'ok' : r ? 'warn' : 'muted'}"></span>
+                            <div class="ol-service-lines">
+                              <div class="ol-service-name-row">
+                                ${prefix ? `<span class="ol-prefix-tag">${esc(prefix)}</span>` : ''}
+                                <span class="ol-service-name truncate" title="${esc(r?.name || item.domain)}">${esc(title)}</span>
+                              </div>
+                              <div class="ol-domain-row">
+                                <button type="button" class="ol-domain-copy truncate" data-copy-url="${esc(safeHttpsDomainUrl(item.domain) || `https://${item.domain}`)}"
+                                  title="点击复制 https://${esc(item.domain)}">${esc(item.domain)}</button>
+                                ${
+                                  safeHttpsDomainUrl(item.domain)
+                                    ? `<a class="ol-domain-ext" href="${esc(safeHttpsDomainUrl(item.domain))}" target="_blank" rel="noopener noreferrer"
+                                        title="在新标签页打开 https://${esc(item.domain)}">${ICONS.extLink}</a>`
+                                    : ''
+                                }
+                              </div>
+                            </div>
+                          </div>
+
+                          <div class="ol-cell-target">
+                            ${renderCompactTargetBtn(item.realUpstream)}
+                          </div>
+
+                          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            ${statusBadgeHtml}
+                          </div>
+
+                          <div class="ol-cell-actions">
+                            ${actionBtnHtml}
+                          </div>
+                        </div>
+                      `;
+                    })
+                    .join('')}`
+                : `<div class="ol-table-empty">
+                    当前暂无受 WAF 保护的${isHome ? '内网 (home)' : '公网 (default)'}路由；可在「反向代理服务」任意规则上点击「WAF 关」一键接入。
+                  </div>`
+            }
+          </div>
+        </section>
+      `;
+    };
+
+    return `
+      <div style="display:flex;flex-direction:column;gap:16px;">
+        <!-- WAF Engine Status Bento Hero Card -->
+        <section class="bento-card ol-waf-hero reveal-item">
+          <div class="ol-waf-hero-top">
+            <div style="display:flex;align-items:flex-start;gap:14px;min-width:0;flex:1;">
+              <div class="icon-tile ${wafMeta.tone === 'ok' ? 'tone-ok' : wafMeta.tone === 'danger' ? 'tone-danger' : wafMeta.tone === 'warn' ? 'tone-warn' : 'tone-indigo'}" style="width:46px;height:46px;border-radius:15px;">
+                ${ICONS.shield}
+              </div>
+              <div style="display:flex;flex-direction:column;gap:6px;min-width:0;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <h2 style="margin:0;font-size:17px;font-weight:700;letter-spacing:-0.02em;color:var(--text-primary);">
+                    ${esc(waf.engine || 'ModSecurity + OWASP CRS')}
+                  </h2>
+                  <span class="badge badge-${wafMeta.tone}" style="display:inline-flex;align-items:center;gap:5px;">
+                    <span class="pulse-dot ${wafMeta.tone === 'neutral' ? 'muted' : wafMeta.tone}"></span>
+                    ${esc(wafMeta.modeLabel)}
+                  </span>
+                  ${
+                    waf.syncEnabled
+                      ? badgeHtml('双向零中断同步', 'accent')
+                      : wafMeta.isDemo
+                        ? badgeHtml('Demo 模拟同步', 'warn')
+                        : badgeHtml('只读路由表', 'neutral')
+                  }
+                </div>
+                <div class="muted" style="font-size:12.5px;">
+                  按每条反代规则独立开关 WAF 防护：开启时先同步 WAF 路由再切换 OpenLucky 目标，关闭时先切回直连再移除 WAF 路由，全程写前自动快照零中断。
+                </div>
+                ${waf.message ? `<div class="text-danger" style="font-size:12px;">⚠ ${esc(waf.message)}</div>` : ''}
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex-shrink:0;">
+              <button type="button" class="btn btn-primary" id="btn-waf-goto-logs">
+                <span>查看 WAF 拦截与异常日志 →</span>
+              </button>
+              ${
+                safeUrl(waf.publicUrl)
+                  ? `<a class="btn btn-tonal" href="${esc(safeUrl(waf.publicUrl))}" target="_blank" rel="noopener noreferrer">
+                      <span>WAF 原生状态页 ↗</span>
+                    </a>`
+                  : ''
+              }
+            </div>
+          </div>
+
+          <div class="ol-waf-hero-stats">
+            <div class="ol-waf-stat-tile">
+              <span class="muted" style="font-size:11.5px;">受保护路由总数</span>
+              <div style="display:flex;align-items:baseline;gap:6px;">
+                <span class="mono" style="font-size:22px;font-weight:700;color:var(--ok-text);">${totalProtected}</span>
+                <span class="muted" style="font-size:11.5px;">条路由</span>
+              </div>
+            </div>
+            <div class="ol-waf-stat-tile">
+              <span class="muted" style="font-size:11.5px;">公网 / 内网分布</span>
+              <div style="display:flex;align-items:center;gap:10px;font-size:12.5px;font-weight:650;margin-top:3px;">
+                <span style="color:var(--ok-text);">公网 <span class="mono">${wanEntries.length}</span></span>
+                <span class="muted">·</span>
+                <span style="color:var(--accent-text);">内网 <span class="mono">${lanEntries.length}</span></span>
+              </div>
+            </div>
+            <div class="ol-waf-stat-tile">
+              <span class="muted" style="font-size:11.5px;">未接入 WAF 规则</span>
+              <div style="display:flex;align-items:baseline;gap:6px;">
+                <span class="mono" style="font-size:20px;font-weight:700;color:var(--text-primary);">${unprotectedCount}</span>
+                <span class="muted" style="font-size:11.5px;">条直连</span>
+              </div>
+            </div>
+            <div class="ol-waf-stat-tile">
+              <span class="muted" style="font-size:11.5px;">WAF 监听入口</span>
+              <div class="mono truncate" style="font-size:11.5px;color:var(--text-secondary);margin-top:3px;" title="公网：${esc(waf.defaultUpstream || '—')} / 内网：${esc(waf.homeUpstream || '—')}">
+                ${esc(shortTarget(waf.defaultUpstream))} / ${esc(shortTarget(waf.homeUpstream))}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Dual Listener Protected Route Lists -->
+        <div class="ol-tables-stack">
+          ${renderWafListenerCard('default', wanEntries)}
+          ${renderWafListenerCard('home', lanEntries)}
+        </div>
+      </div>
+    `;
+  }
+
+  /* --------------------------------------------------------------------------
+   * SSL Certificates & Auto-Renew Policy + DDNS / Backups Stages
+   * -------------------------------------------------------------------------- */
   function renderCertsStageHtml() {
     const certs = Array.isArray(state.data?.certificates) ? state.data.certificates : [];
     const pairs = computePairedDomains();
     const serviceCountMap = countServicesByCert(pairs);
+    const policy = getCertPolicy();
+    const lastRes = state.lastAutoRenewResult;
+
+    const lastResBannerHtml = lastRes
+      ? (() => {
+          const checked = Number(lastRes.checked || 0);
+          const renewedCnt = Array.isArray(lastRes.renewed) ? lastRes.renewed.length : Number(lastRes.renewed || 0);
+          const skippedArr = Array.isArray(lastRes.skipped) ? lastRes.skipped : [];
+          const skippedCnt = Array.isArray(lastRes.skipped) ? skippedArr.length : Number(lastRes.skipped || 0);
+          const cooldownCnt = skippedArr.filter((s) => s?.reason === 'cooldown_12h').length;
+          const failedCnt = Array.isArray(lastRes.failed) ? lastRes.failed.length : Number(lastRes.failed || 0);
+          return `
+            <div class="ol-cert-check-banner">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <strong style="color:var(--text-primary);">最近巡检结果</strong>
+                <span>已检查 <strong class="mono">${checked}</strong> 张</span>
+                <span style="color:var(--ok-text);">· 成功续签 <strong class="mono">${renewedCnt}</strong></span>
+                <span>· 跳过 <strong class="mono">${skippedCnt}</strong>${cooldownCnt > 0 ? `（含 12h 冷却 ${cooldownCnt}）` : ''}</span>
+                <span class="${failedCnt > 0 ? 'text-danger' : ''}">· 失败 <strong class="mono">${failedCnt}</strong></span>
+              </div>
+              <span class="muted" style="font-size:11px;">阈值：到期前 ${esc(lastRes.beforeDays ?? policy.certRenewBeforeDays)} 天</span>
+            </div>
+          `;
+        })()
+      : '';
+
+    const policyCardHtml = `
+      <section class="bento-card ol-cert-policy-card reveal-item">
+        <div class="ol-cert-policy-left">
+          <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">
+            <span style="font-size:15px;font-weight:700;color:var(--text-primary);">SSL 证书自动续订守护策略</span>
+            ${badgeHtml(policy.certAutoRenewEnabled ? '守护运行中' : '守护已暂停', policy.certAutoRenewEnabled ? 'ok' : 'neutral')}
+          </div>
+          <div class="ol-cert-policy-controls">
+            <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;color:var(--text-primary);cursor:pointer;">
+              <span class="switch switch-sm">
+                <input type="checkbox" id="ol-cert-policy-enabled" ${policy.certAutoRenewEnabled ? 'checked' : ''} />
+                <span class="switch-thumb"></span>
+              </span>
+              <span>后台自动续订守护</span>
+            </label>
+
+            <label class="ol-cert-days-wrap" for="ol-cert-policy-days">
+              <span>到期前</span>
+              <input id="ol-cert-policy-days" type="number" min="3" max="60" step="1"
+                value="${esc(policy.certRenewBeforeDays)}" class="ol-cert-days-input mono" />
+              <span>天自动续签</span>
+            </label>
+
+            <button type="button" class="btn btn-tonal btn-sm" id="btn-save-cert-policy" ${state.certPolicySaving ? 'disabled' : ''}>
+              ${state.certPolicySaving ? '保存中…' : '保存策略'}
+            </button>
+          </div>
+        </div>
+
+        <div class="ol-cert-policy-right">
+          <button type="button" class="btn btn-primary" id="btn-check-cert-autorenew" ${state.certChecking ? 'disabled' : ''}>
+            ${state.certChecking ? '正在巡检证书…' : '↻ 立即巡检临期证书'}
+          </button>
+        </div>
+
+        ${lastResBannerHtml}
+      </section>
+    `;
 
     if (!certs.length) {
       return `
-        <div class="bento-card" style="padding:28px;">
-          ${emptyStateHtml({
-            title: '暂无 SSL 证书记录',
-            desc: 'OpenLucky 尚未配置或未返回 TLS 证书列表。',
-          })}
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          ${policyCardHtml}
+          <div class="bento-card" style="padding:28px;">
+            ${emptyStateHtml({
+              title: '暂无 SSL 证书记录',
+              desc: 'OpenLucky 尚未配置或未返回 TLS 证书列表。',
+            })}
+          </div>
         </div>
       `;
     }
 
     return `
       <div style="display:flex;flex-direction:column;gap:14px;">
+        ${policyCardHtml}
+
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
           <div class="muted" style="font-size:12.5px;">
-            绿色 &gt;30 天 · 琥珀 15–30 天 · 红色 &lt;15 天；点击「已绑定服务」可反向筛查反代路由
+            绿色 &gt;30 天 · 琥珀 15–30 天 · 红色 &lt;15 天；每张证书均支持独立切换自动续订（写前自动快照）
           </div>
         </div>
 
@@ -1386,6 +3161,7 @@ export async function renderView(containerEl, ctx = {}) {
               const cid = String(c.id);
               const tone = certTone(c.daysLeft);
               const renewing = state.renewingCertIds.has(cid);
+              const togglingCert = togglingCertIds.has(cid);
               const domains = Array.isArray(c.domains) ? c.domains : [];
               const boundCount = serviceCountMap.get(cid) || 0;
               const isHighlighted = state.highlightCertId && state.highlightCertId === cid;
@@ -1412,10 +3188,16 @@ export async function renderView(containerEl, ctx = {}) {
                             CA：${esc(c.issuer || "Let's Encrypt")} · 到期 <span class="mono">${c.expiresAt ? esc(fmtDate(c.expiresAt)) : '—'}</span>
                           </div>
                         </div>
-                        <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                           ${badgeHtml(statusLabel, tone)}
-                          ${c.autoRenew ? badgeHtml('自动续签', 'accent') : badgeHtml('手动续签', 'neutral')}
                           ${c.imported ? badgeHtml('导入', 'neutral') : ''}
+                          <label class="ol-cert-autorenew-toggle" title="切换此证书的自动续订状态（写前自动备份）">
+                            <span>自动续订</span>
+                            <span class="switch switch-sm">
+                              <input type="checkbox" data-toggle-cert-autorenew="${esc(cid)}" ${c.autoRenew ? 'checked' : ''} ${togglingCert ? 'disabled' : ''} />
+                              <span class="switch-thumb"></span>
+                            </span>
+                          </label>
                         </div>
                       </div>
 
@@ -1440,13 +3222,13 @@ export async function renderView(containerEl, ctx = {}) {
 
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:12px;border-top:1px solid var(--border);margin-top:auto;">
                     <button type="button" class="btn btn-tonal btn-sm" data-filter-by-cert="${esc(cid)}"
-                      title="点击跳回反代服务并筛选绑定此证书的服务">
+                      title="点击跳回反代服务并筛选绑定此证书的规则">
                       <span style="width:13px;height:13px;display:inline-flex;">${ICONS.link}</span>
                       <span>已绑定 ${boundCount} 个服务</span>
                     </button>
 
                     <button type="button" class="btn btn-primary btn-sm" data-renew-cert="${esc(cid)}" ${renewing ? 'disabled' : ''}>
-                      ${renewing ? '续签中…' : '↻ 一键续签'}
+                      ${renewing ? '续签中…' : '↻ 立即续签'}
                     </button>
                   </div>
                 </article>
@@ -1588,6 +3370,8 @@ export async function renderView(containerEl, ctx = {}) {
 
     if (state.activeTab === 'rules') {
       stageEl.innerHTML = renderRulesStageHtml();
+    } else if (state.activeTab === 'waf') {
+      stageEl.innerHTML = renderWafStageHtml();
     } else if (state.activeTab === 'certs') {
       stageEl.innerHTML = renderCertsStageHtml();
     } else {
@@ -1595,9 +3379,14 @@ export async function renderView(containerEl, ctx = {}) {
     }
 
     stageEl.querySelectorAll('.reveal-item').forEach((el) => el.classList.add('revealed'));
-    bindStageEvents(stageEl);
+    // Sync indeterminate checkbox properties (HTML attribute alone doesn't set DOM property)
+    stageEl.querySelectorAll('input.ol-chk[data-indeterminate="1"]').forEach((chk) => {
+      chk.indeterminate = true;
+    });
 
-    // Highlighted cert card smooth scroll & transient highlight clear
+    bindStageEvents(stageEl);
+    renderBatchBar();
+
     if (state.activeTab === 'certs' && state.highlightCertId) {
       const targetCard = stageEl.querySelector(`[data-cert-card-id="${CSS.escape(state.highlightCertId)}"]`);
       if (targetCard) {
@@ -1619,8 +3408,17 @@ export async function renderView(containerEl, ctx = {}) {
    * Stage Event Bindings
    * -------------------------------------------------------------------------- */
   function bindStageEvents(stageEl) {
-    // Bind shared viewport-safe popover menus
     bindPopoverMenus(stageEl);
+
+    const pairs = computePairedDomains();
+    const pairByDomain = getPairMap(pairs);
+    const rules = getWebRules();
+    const ruleById = new Map(rules.map((r) => [String(r.id), r]));
+
+    // Stop propagation helper for interactive controls inside collapsible headers
+    stageEl.querySelectorAll('[data-stop-toggle]').forEach((el) => {
+      el.addEventListener('click', (e) => e.stopPropagation());
+    });
 
     // Empty state actions
     stageEl.querySelector('#btn-reset-filters')?.addEventListener('click', () => {
@@ -1640,6 +3438,140 @@ export async function renderView(containerEl, ctx = {}) {
     // Manual backup inside DDNS/Snapshots stage
     stageEl.querySelector('#btn-manual-backup-stage')?.addEventListener('click', triggerManualBackup);
 
+    // Table-level "+ 新增公网规则" / "+ 新增内网规则"
+    stageEl.querySelectorAll('[data-add-side-rule]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const side = btn.getAttribute('data-add-side-rule') === 'home' ? 'home' : 'default';
+        openRouteDrawer({
+          mode: 'create',
+          prefill: {
+            hasDefault: side === 'default',
+            hasHome: side === 'home',
+          },
+        });
+      });
+    });
+
+    // Collapse / expand main WAN or LAN table
+    stageEl.querySelectorAll('[data-toggle-table]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        if (e.target.closest('[data-add-side-rule]')) return;
+        e.stopPropagation();
+        const side = el.getAttribute('data-toggle-table');
+        if (!side) return;
+        const card = stageEl.querySelector(`.ol-table-card[data-table-side="${CSS.escape(side)}"]`);
+        if (state.collapsedTables.has(side)) {
+          state.collapsedTables.delete(side);
+          card?.classList.remove('is-collapsed');
+        } else {
+          state.collapsedTables.add(side);
+          card?.classList.add('is-collapsed');
+        }
+        refreshCollapseAllButton();
+      });
+    });
+
+    // Collapse / expand group or host IP subsections
+    stageEl.querySelectorAll('[data-toggle-subsec]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        if (e.target.closest('[data-stop-toggle]')) return;
+        const key = el.getAttribute('data-toggle-subsec');
+        if (!key) return;
+        const wrap = el.closest('[data-subsec-key]');
+        if (state.collapsedSections.has(key)) {
+          state.collapsedSections.delete(key);
+          wrap?.classList.remove('is-collapsed');
+          el.setAttribute('aria-expanded', 'true');
+        } else {
+          state.collapsedSections.add(key);
+          wrap?.classList.add('is-collapsed');
+          el.setAttribute('aria-expanded', 'false');
+        }
+        refreshCollapseAllButton();
+      });
+    });
+
+    // Sortable column headers
+    stageEl.querySelectorAll('[data-ol-sort]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-ol-sort') || 'domain';
+        if (state.sortKey === key) {
+          state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+        } else {
+          state.sortKey = key;
+          state.sortDir = 'asc';
+        }
+        renderStage();
+      });
+    });
+
+    // Row selection checkboxes (individual rule)
+    stageEl.querySelectorAll('[data-select-rule]').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        const id = chk.getAttribute('data-select-rule');
+        if (!id) return;
+        if (chk.checked) state.selectedRuleIds.add(id);
+        else state.selectedRuleIds.delete(id);
+        renderStage();
+      });
+    });
+
+    // Paired-row selection checkbox (both rules of a domain)
+    stageEl.querySelectorAll('[data-select-pair]').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        const domain = chk.getAttribute('data-select-pair');
+        const pair = pairByDomain.get(domain);
+        if (!pair) return;
+        const ids = [pair.defaultRule, pair.homeRule].filter(Boolean).map((r) => String(r.id));
+        ids.forEach((id) => {
+          if (chk.checked) state.selectedRuleIds.add(id);
+          else state.selectedRuleIds.delete(id);
+        });
+        renderStage();
+      });
+    });
+
+    // Table / Subsection select-all checkboxes
+    stageEl.querySelectorAll('[data-select-scope]').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        const scope = chk.getAttribute('data-select-scope') || '';
+        const shouldSelect = chk.checked;
+        let idsToToggle = [];
+
+        if (scope === 'table:default' || scope === 'table:home') {
+          const side = scope.split(':')[1];
+          idsToToggle = filterRulesByListener(side).map((r) => String(r.id));
+        } else if (scope === 'paired:all') {
+          idsToToggle = filterPairs(pairs).flatMap((p) =>
+            [p.defaultRule, p.homeRule].filter(Boolean).map((r) => String(r.id))
+          );
+        } else if (scope.startsWith('subsec:')) {
+          const secKey = scope.slice('subsec:'.length);
+          const wrap = stageEl.querySelector(`[data-subsec-key="${CSS.escape(secKey)}"]`);
+          if (wrap) {
+            wrap.querySelectorAll('[data-select-rule]').forEach((c) => {
+              const id = c.getAttribute('data-select-rule');
+              if (id) idsToToggle.push(id);
+            });
+            wrap.querySelectorAll('[data-select-pair]').forEach((c) => {
+              const dom = c.getAttribute('data-select-pair');
+              const p = pairByDomain.get(dom);
+              if (p) {
+                [p.defaultRule, p.homeRule].filter(Boolean).forEach((r) => idsToToggle.push(String(r.id)));
+              }
+            });
+          }
+        }
+
+        idsToToggle.forEach((id) => {
+          if (shouldSelect) state.selectedRuleIds.add(id);
+          else state.selectedRuleIds.delete(id);
+        });
+        renderStage();
+      });
+    });
+
     // Transient ✓ copy icon buttons
     stageEl.querySelectorAll('[data-copy-btn]').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -1650,7 +3582,7 @@ export async function renderView(containerEl, ctx = {}) {
       });
     });
 
-    // Clickable domain subtitle copy
+    // Clickable domain copy
     stageEl.querySelectorAll('[data-copy-url]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const url = btn.getAttribute('data-copy-url') || '';
@@ -1658,7 +3590,7 @@ export async function renderView(containerEl, ctx = {}) {
       });
     });
 
-    // Clickable target / SAN / filename copy
+    // Clickable target / host / SAN / filename copy
     stageEl.querySelectorAll('[data-copy-target]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const val = btn.getAttribute('data-copy-target') || '';
@@ -1666,7 +3598,7 @@ export async function renderView(containerEl, ctx = {}) {
       });
     });
 
-    // Jump from Proxy Card cert pill -> SSL Certs Tab & highlight
+    // Jump from cert pill -> SSL Certs Tab & highlight
     stageEl.querySelectorAll('[data-jump-cert]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const cid = btn.getAttribute('data-jump-cert') || '';
@@ -1686,6 +3618,59 @@ export async function renderView(containerEl, ctx = {}) {
         updateShellChrome();
         renderStage();
         window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+
+    // Independent per-rule WAF zero-downtime toggle buttons (in WAN/LAN tables, Paired, Cards & WAF Tab)
+    stageEl.querySelectorAll('[data-toggle-waf-rule]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-toggle-waf-rule');
+        const nextEnable = btn.getAttribute('data-waf-next') === '1';
+        if (id) toggleRuleWaf(id, nextEnable);
+      });
+    });
+
+    // WAF Hero -> Navigate to Logs Center
+    stageEl.querySelector('#btn-waf-goto-logs')?.addEventListener('click', () => {
+      if (typeof ctx?.navigate === 'function') {
+        ctx.navigate('logs');
+      } else if (typeof store?.navigate === 'function') {
+        store.navigate('logs');
+      } else {
+        window.location.hash = '#/logs';
+      }
+    });
+
+    // WAF Route Table -> Jump to Rules Tab
+    stageEl.querySelectorAll('[data-waf-goto-rules]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const side = btn.getAttribute('data-waf-goto-rules');
+        if (side === 'home' && state.viewMode === 'wan-only') {
+          state.viewMode = 'dual-tables';
+        } else if (side === 'default' && state.viewMode === 'lan-only') {
+          state.viewMode = 'dual-tables';
+        }
+        switchTab('rules');
+      });
+    });
+
+    // SSL Cert Auto-Renew Policy Save & Immediate Check
+    stageEl.querySelector('#btn-save-cert-policy')?.addEventListener('click', () => {
+      const enabledEl = stageEl.querySelector('#ol-cert-policy-enabled');
+      const daysEl = stageEl.querySelector('#ol-cert-policy-days');
+      saveCertPolicy(Boolean(enabledEl?.checked), Number(daysEl?.value));
+    });
+
+    stageEl.querySelector('#btn-check-cert-autorenew')?.addEventListener('click', () => {
+      runCertAutoRenewCheck(false);
+    });
+
+    // Per-Certificate Auto-Renew iOS Switch
+    stageEl.querySelectorAll('[data-toggle-cert-autorenew]').forEach((input) => {
+      input.addEventListener('change', () => {
+        const cid = input.getAttribute('data-toggle-cert-autorenew');
+        if (cid) toggleCertAutoRenew(cid, Boolean(input.checked), input);
       });
     });
 
@@ -1709,11 +3694,17 @@ export async function renderView(containerEl, ctx = {}) {
       });
     });
 
-    // Dual-route aggregated edit drawer
-    const pairs = computePairedDomains();
-    const pairByDomain = new Map(pairs.map((p) => [p.domain, p]));
-    const rules = Array.isArray(state.data?.webRules) ? state.data.webRules : [];
+    // Focused rule edit (from WAN/LAN tables) -> opens drawer highlighting this side & linkable to sibling
+    stageEl.querySelectorAll('[data-edit-rule-domain]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const domain = btn.getAttribute('data-edit-rule-domain') || '';
+        const side = btn.getAttribute('data-edit-rule-side') || '';
+        const pair = pairByDomain.get(domain);
+        if (pair) openRouteDrawer({ mode: 'edit', pair, focusSide: side });
+      });
+    });
 
+    // Dual-route aggregated edit drawer
     stageEl.querySelectorAll('[data-config-domain]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const domain = btn.getAttribute('data-config-domain') || '';
@@ -1722,13 +3713,13 @@ export async function renderView(containerEl, ctx = {}) {
       });
     });
 
-    // Quick-complete missing listener slot -> opens unified drawer with missing side pre-enabled & sibling target prefilled
+    // Quick-complete missing listener slot
     stageEl.querySelectorAll('[data-quick-complete-domain]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const domain = btn.getAttribute('data-quick-complete-domain') || '';
         const side = btn.getAttribute('data-quick-complete-side') || 'home';
         const pair = pairByDomain.get(domain);
-        if (pair) openRouteDrawer({ mode: 'edit', pair, completeSide: side });
+        if (pair) openRouteDrawer({ mode: 'edit', pair, completeSide: side, focusSide: side });
       });
     });
 
@@ -1740,32 +3731,49 @@ export async function renderView(containerEl, ctx = {}) {
           input.checked = !input.checked;
           return;
         }
-        const rule = rules.find((r) => String(r.id) === String(id));
+        const rule = ruleById.get(String(id));
         if (!rule) return;
 
         const nextEnabled = input.checked;
         const prevEnabled = rule.enabled;
         togglingRuleIds.add(id);
 
-        // Optimistic UI update
+        // Optimistic UI updates (works for single-rule row, paired row, and card!)
         rule.enabled = nextEnabled;
+
+        const singleRow = input.closest('[data-rule-row-id]');
+        if (singleRow) {
+          singleRow.classList.toggle('is-disabled', !nextEnabled);
+          const dot = singleRow.querySelector('[data-row-dot]');
+          if (dot) dot.className = `pulse-dot ${nextEnabled ? 'ok' : 'muted'}`;
+        }
+
+        const entryEl = input.closest('[data-entry-rule-id]');
+        if (entryEl) {
+          entryEl.querySelector('[data-entry-body]')?.classList.toggle('is-off', !nextEnabled);
+        }
+
         const trackEl = input.closest('.route-track');
         if (trackEl) {
           trackEl.classList.toggle('is-off', !nextEnabled);
-          trackEl.style.opacity = nextEnabled ? '' : '0.58';
+          trackEl.style.opacity = nextEnabled ? '' : '0.56';
         }
-        const cardEl = input.closest('[data-service-domain]');
-        if (cardEl) {
-          const dom = cardEl.getAttribute('data-service-domain');
+
+        const serviceEl = input.closest('[data-service-domain]');
+        if (serviceEl) {
+          const dom = serviceEl.getAttribute('data-service-domain');
           const pair = pairByDomain.get(dom);
           if (pair) {
             const present = [pair.defaultRule, pair.homeRule].filter(Boolean);
             const onCnt = present.filter((r) => r.enabled).length;
-            const dot = cardEl.querySelector('[data-card-dot]');
+            const dot = serviceEl.querySelector('[data-card-dot]');
             if (dot) {
               dot.className = `pulse-dot ${onCnt === 0 ? 'muted' : onCnt < present.length ? 'warn' : 'ok'}`;
             }
-            cardEl.style.opacity = onCnt === 0 ? '0.74' : '';
+            serviceEl.classList.toggle('is-disabled', onCnt === 0);
+            if (serviceEl.classList.contains('bento-card')) {
+              serviceEl.style.opacity = onCnt === 0 ? '0.74' : '';
+            }
           }
         }
 
@@ -1774,15 +3782,23 @@ export async function renderView(containerEl, ctx = {}) {
             ...rule,
             enabled: nextEnabled,
           });
-          toast(formatBackupToast(nextEnabled ? '入口已启用' : '入口已停用', res?.backupFile), 'ok');
+          toast(formatBackupToast(nextEnabled ? '规则已启用' : '规则已停用', res?.backupFile), 'ok');
           await fetchOverview(true);
         } catch (err) {
-          // Rollback optimistic state
+          // Rollback
           rule.enabled = prevEnabled;
           input.checked = prevEnabled;
+          if (singleRow) {
+            singleRow.classList.toggle('is-disabled', !prevEnabled);
+            const dot = singleRow.querySelector('[data-row-dot]');
+            if (dot) dot.className = `pulse-dot ${prevEnabled ? 'ok' : 'muted'}`;
+          }
+          if (entryEl) {
+            entryEl.querySelector('[data-entry-body]')?.classList.toggle('is-off', !prevEnabled);
+          }
           if (trackEl) {
             trackEl.classList.toggle('is-off', !prevEnabled);
-            trackEl.style.opacity = prevEnabled ? '' : '0.58';
+            trackEl.style.opacity = prevEnabled ? '' : '0.56';
           }
           toast(err?.message || '切换规则启停失败，已自动回滚', 'danger');
         } finally {
@@ -1797,6 +3813,7 @@ export async function renderView(containerEl, ctx = {}) {
         const action = item.getAttribute('data-menu-action');
         const domain = item.getAttribute('data-domain') || '';
         const ruleId = item.getAttribute('data-rule-id') || '';
+        const targetVal = item.getAttribute('data-target') || '';
         const menu = item.closest('.popover-menu');
         menu?.classList.remove('open', 'align-left', 'open-up');
 
@@ -1804,6 +3821,11 @@ export async function renderView(containerEl, ctx = {}) {
 
         if (action === 'copy-url' && domain) {
           copyText(`https://${domain}`, `已复制 https://${domain}`);
+          return;
+        }
+
+        if (action === 'copy-target' && targetVal) {
+          copyText(targetVal, `已复制 ${targetVal}`);
           return;
         }
 
@@ -1834,6 +3856,33 @@ export async function renderView(containerEl, ctx = {}) {
           return;
         }
 
+        if (action === 'clone-rule' && ruleId) {
+          const rule = ruleById.get(String(ruleId));
+          if (!rule) return;
+          const lst = normalizeListener(rule);
+          const sec = getRuleSecurity(rule);
+          openRouteDrawer({
+            mode: 'create',
+            prefill: {
+              name: `${stripListenerSuffix(rule.name) || rule.domain || 'Service'} Copy`,
+              domain: '',
+              groupId: rule.groupId || rule.group_id || '',
+              certificateId: rule.certificateId || rule.certificate_id || '',
+              hasDefault: lst === 'default',
+              hasHome: lst === 'home',
+              defaultTarget: rule.target || '',
+              homeTarget: rule.target || '',
+              sanitizeLanAuthHeader: sec.sanitize,
+              waf: sec.waf,
+              sso: sec.sso,
+              httpsRedirect: rule.httpsRedirect !== false,
+              preserveHost: rule.preserveHost !== false,
+              options: rule.options || {},
+            },
+          });
+          return;
+        }
+
         if (action === 'clone' && pair) {
           const defSec = getRuleSecurity(pair.defaultRule);
           openRouteDrawer({
@@ -1859,7 +3908,7 @@ export async function renderView(containerEl, ctx = {}) {
         }
 
         if (action === 'delete-rule' && ruleId) {
-          const rule = rules.find((r) => String(r.id) === String(ruleId));
+          const rule = ruleById.get(String(ruleId));
           if (rule) await deleteSingleRule(rule);
           return;
         }
@@ -1872,8 +3921,135 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   /* --------------------------------------------------------------------------
-   * Write Operations: Backup & Delete Helpers
+   * Write Operations: WAF Toggle, Cert Policy/Auto-Renew, Backup & Delete
    * -------------------------------------------------------------------------- */
+  async function toggleRuleWaf(ruleId, enableWaf, { onAfterSuccess } = {}) {
+    const id = String(ruleId || '');
+    if (!id || togglingWafRuleIds.has(id)) return null;
+
+    const rule = getWebRules().find((r) => String(r.id) === id);
+    const domain = rule?.domain || id;
+    const sideLabel = normalizeListener(rule) === 'home' ? '内网 home' : '公网 default';
+
+    togglingWafRuleIds.add(id);
+    if (!destroyed) renderStage();
+
+    try {
+      const res = await apiPost(`/api/openlucky/web/${encodeURIComponent(id)}/toggle-waf`, {
+        enableWaf: Boolean(enableWaf),
+      });
+      const actionMsg = enableWaf
+        ? `已为 ${domain}（${sideLabel}）开启 WAF 防护`
+        : `已为 ${domain}（${sideLabel}）关闭 WAF（已切回直连）`;
+      toast(formatBackupToast(actionMsg, res?.backupFile), 'ok');
+      await fetchOverview(true);
+      if (typeof onAfterSuccess === 'function') onAfterSuccess(res);
+      return res;
+    } catch (err) {
+      const rawMsg = String(err?.message || '切换 WAF 状态失败');
+      if (rawMsg.includes('WAF_SYNC_URL') || rawMsg.includes('只读')) {
+        toast(`只读 WAF 模式：${rawMsg}`, 'warn');
+      } else {
+        toast(rawMsg, 'danger');
+      }
+      return null;
+    } finally {
+      togglingWafRuleIds.delete(id);
+      if (!destroyed) renderStage();
+    }
+  }
+
+  async function toggleCertAutoRenew(certId, nextAutoRenew, inputEl = null) {
+    const cid = String(certId || '');
+    if (!cid || togglingCertIds.has(cid)) {
+      if (inputEl) inputEl.checked = !nextAutoRenew;
+      return;
+    }
+    const cert = (state.data?.certificates || []).find((c) => String(c.id) === cid);
+    const certName = cert?.name || cid;
+
+    togglingCertIds.add(cid);
+    if (inputEl) inputEl.disabled = true;
+
+    try {
+      const res = await apiPut(`/api/openlucky/certificates/${encodeURIComponent(cid)}`, {
+        autoRenew: Boolean(nextAutoRenew),
+      });
+      toast(
+        formatBackupToast(
+          `证书「${certName}」已${nextAutoRenew ? '开启' : '关闭'}自动续订`,
+          res?.backupFile
+        ),
+        'ok'
+      );
+      await fetchOverview(true);
+    } catch (err) {
+      if (inputEl) inputEl.checked = !nextAutoRenew;
+      toast(err?.message || '切换证书自动续订失败，已自动回滚', 'danger');
+    } finally {
+      togglingCertIds.delete(cid);
+      if (!destroyed) renderStage();
+    }
+  }
+
+  async function saveCertPolicy(enabled, rawDays) {
+    if (state.certPolicySaving) return;
+    const parsedDays = Number(rawDays);
+    if (!Number.isFinite(parsedDays) || parsedDays < 3 || parsedDays > 60) {
+      toast('提前续签天数需设置在 3 ~ 60 天之间', 'warn');
+      return;
+    }
+    const certRenewBeforeDays = Math.round(parsedDays);
+    state.certPolicySaving = true;
+    renderStage();
+    try {
+      const res = await apiPatch('/api/openlucky/certificates/policy', {
+        certAutoRenewEnabled: Boolean(enabled),
+        certRenewBeforeDays,
+      });
+      if (state.data && res?.certPolicy) {
+        state.data.certPolicy = res.certPolicy;
+      }
+      toast(
+        `已保存证书自动续订策略：${enabled ? `开启（到期前 ${certRenewBeforeDays} 天）` : '已暂停后台守护'}`,
+        'ok'
+      );
+      await fetchOverview(true);
+    } catch (err) {
+      toast(err?.message || '保存证书续订策略失败', 'danger');
+    } finally {
+      state.certPolicySaving = false;
+      if (!destroyed) renderStage();
+    }
+  }
+
+  async function runCertAutoRenewCheck(force = false) {
+    if (state.certChecking) return;
+    state.certChecking = true;
+    renderStage();
+    try {
+      const res = await apiPost('/api/openlucky/certificates/auto-renew-check', {
+        force: Boolean(force),
+      });
+      state.lastAutoRenewResult = res || null;
+      const checked = Number(res?.checked || 0);
+      const renewedCnt = Array.isArray(res?.renewed) ? res.renewed.length : Number(res?.renewed || 0);
+      const skippedArr = Array.isArray(res?.skipped) ? res.skipped : [];
+      const skippedCnt = Array.isArray(res?.skipped) ? skippedArr.length : Number(res?.skipped || 0);
+      const cooldownCnt = skippedArr.filter((s) => s?.reason === 'cooldown_12h').length;
+      const failedCnt = Array.isArray(res?.failed) ? res.failed.length : Number(res?.failed || 0);
+
+      const summary = `巡检完成：检查 ${checked} 张 · 成功续签 ${renewedCnt} · 跳过 ${skippedCnt}${cooldownCnt > 0 ? `（冷却 ${cooldownCnt}）` : ''} · 失败 ${failedCnt}`;
+      toast(summary, failedCnt > 0 ? 'warn' : renewedCnt > 0 ? 'ok' : 'info');
+      await fetchOverview(true);
+    } catch (err) {
+      toast(err?.message || '临期证书巡检失败', 'danger');
+    } finally {
+      state.certChecking = false;
+      if (!destroyed) renderStage();
+    }
+  }
+
   async function triggerManualBackup() {
     if (state.backingUp) return;
     state.backingUp = true;
@@ -1898,7 +4074,7 @@ export async function renderView(containerEl, ctx = {}) {
   async function deleteSingleRule(rule) {
     const lst = normalizeListener(rule);
     const ok = await confirmAction({
-      title: `删除${lst === 'home' ? '内网' : '公网'}入口？`,
+      title: `删除${lst === 'home' ? '内网' : '公网'}规则？`,
       message: `域名：${rule.domain || rule.name}（${lst === 'home' ? '内网 home' : '公网 default'}）→ ${rule.target || '—'}。删除前系统将自动导出 OpenLucky 全量配置快照。`,
       confirmLabel: '确认删除',
       danger: true,
@@ -1906,7 +4082,8 @@ export async function renderView(containerEl, ctx = {}) {
     if (!ok) return false;
     try {
       const res = await apiDelete(`/api/openlucky/web/${encodeURIComponent(rule.id)}`);
-      toast(formatBackupToast(`已删除 ${lst === 'home' ? '内网' : '公网'}入口「${rule.domain || rule.name}」`, res?.backupFile), 'ok');
+      state.selectedRuleIds.delete(String(rule.id));
+      toast(formatBackupToast(`已删除 ${lst === 'home' ? '内网' : '公网'}规则「${rule.domain || rule.name}」`, res?.backupFile), 'ok');
       await fetchOverview(true);
       return true;
     } catch (err) {
@@ -1930,6 +4107,7 @@ export async function renderView(containerEl, ctx = {}) {
       let lastBackup = '';
       for (const r of rulesToDel) {
         const res = await apiDelete(`/api/openlucky/web/${encodeURIComponent(r.id)}`);
+        state.selectedRuleIds.delete(String(r.id));
         if (res?.backupFile) lastBackup = res.backupFile;
       }
       toast(formatBackupToast(`已删除服务「${title}」`, lastBackup), 'ok');
@@ -1942,30 +4120,38 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   /* --------------------------------------------------------------------------
-   * Unified Dual-Route Visual Config Drawer (Create + Dual-Listener Edit)
+   * Unified Dual-Route / Single-Side Visual Config Drawer
    * -------------------------------------------------------------------------- */
-  function openRouteDrawer({ mode = 'create', pair = null, completeSide = '', prefill = {} } = {}) {
+  function openRouteDrawer({ mode = 'create', pair = null, completeSide = '', focusSide = '', prefill = {} } = {}) {
     const isEdit = mode === 'edit' && Boolean(pair);
-    const groups = Array.isArray(state.data?.groups) ? state.data.groups : [];
+    const groups = getSortedGroups();
     const certs = Array.isArray(state.data?.certificates) ? state.data.certificates : [];
 
-    const existingDef = isEdit ? pair.defaultRule : null;
-    const existingHome = isEdit ? pair.homeRule : null;
-    const baseRule = existingDef || existingHome || null;
+    let existingDef = isEdit ? pair.defaultRule : null;
+    let existingHome = isEdit ? pair.homeRule : null;
+    const focusedRule = focusSide === 'home' ? existingHome : focusSide === 'default' ? existingDef : null;
+    const baseRule = focusedRule || existingDef || existingHome || null;
     const baseOpts = normalizeOptsForDiff(baseRule?.options || prefill.options || {});
-    const defSec = existingDef ? getRuleSecurity(existingDef) : {
-      sanitize: prefill.sanitizeLanAuthHeader !== undefined ? Boolean(prefill.sanitizeLanAuthHeader) : true,
-      waf: Boolean(prefill.waf),
-      sso: Boolean(prefill.sso),
-    };
+    const defSec = existingDef
+      ? getRuleSecurity(existingDef)
+      : {
+          sanitize: prefill.sanitizeLanAuthHeader !== undefined ? Boolean(prefill.sanitizeLanAuthHeader) : true,
+          viaWaf: false,
+          waf: Boolean(prefill.waf),
+          sso: Boolean(prefill.sso),
+        };
 
     const initialDomain = isEdit ? pair.domain : prefill.domain || '';
-    const initialTitle = isEdit ? cleanServiceTitle(pair) : prefill.name || '';
-    const initialGroupId = isEdit ? pair.groupId || '' : prefill.groupId ?? (groups[0]?.id || '');
+    const initialTitle = isEdit
+      ? stripListenerSuffix(focusedRule?.name || pair.defaultRule?.name || pair.homeRule?.name || '') || cleanServiceTitle(pair)
+      : prefill.name || '';
+    const initialGroupId = isEdit
+      ? (focusedRule?.groupId ?? pair.groupId ?? '')
+      : prefill.groupId ?? (groups[0]?.id || '');
     const initialCertId =
-      (isEdit ? pair.certificateId : prefill.certificateId) || findRecommendedCertId(initialDomain, certs);
+      (isEdit ? focusedRule?.certificateId || pair.certificateId : prefill.certificateId) ||
+      findRecommendedCertId(initialDomain, certs);
 
-    // Initial listener active flags
     const initHasDefault = isEdit
       ? Boolean(existingDef) || completeSide === 'default'
       : prefill.hasDefault !== undefined
@@ -1983,38 +4169,160 @@ export async function renderView(containerEl, ctx = {}) {
     const initDefTarget = existingDef?.target || existingHome?.target || prefill.defaultTarget || '';
     const initHomeTarget = existingHome?.target || existingDef?.target || prefill.homeTarget || '';
     const initSameTarget =
-      !(initHasDefault && initHasHome && initDefTarget && initHomeTarget && initDefTarget !== initHomeTarget);
+      !(
+        initHasDefault &&
+        initHasHome &&
+        initDefTarget &&
+        initHomeTarget &&
+        normalizeTargetCompare(initDefTarget) !== normalizeTargetCompare(initHomeTarget)
+      );
 
-    const initPreset =
-      initHasDefault && initHasHome ? 'both' : initHasHome ? 'home' : 'default';
+    const initPreset = initHasDefault && initHasHome ? 'both' : initHasHome ? 'home' : 'default';
+
+    const renderDrawerWafBarHtml = (rule, side) => {
+      if (!rule?.id) return '';
+      const isOn = Boolean(rule.viaWaf);
+      const busy = togglingWafRuleIds.has(String(rule.id));
+      const realUp = rule.wafRealUpstream || '';
+      return `
+        <div class="ol-drawer-waf-bar ${isOn ? 'is-on' : ''}">
+          <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;font-weight:650;color:var(--text-primary);">
+              <span>${isOn ? '🛡 WAF 防护已开启' : '🛡 WAF 防护未开启（当前直连）'}</span>
+              ${isOn ? badgeHtml('经 WAF 转发', 'ok') : badgeHtml('直连模式', 'neutral')}
+            </div>
+            <div class="muted mono truncate" style="font-size:11px;" title="${esc(isOn && realUp ? `WAF 入口：${rule.target} → 真实后端：${realUp}` : rule.target || '')}">
+              ${
+                isOn && realUp
+                  ? `真实后端：${esc(realUp)}（入口 ${esc(shortTarget(rule.target))}）`
+                  : `当前直连目标：${esc(rule.target || '—')}`
+              }
+            </div>
+          </div>
+          <button type="button"
+            class="ol-waf-pill ${isOn ? 'is-on' : 'is-off'} ${busy ? 'is-busy' : ''}"
+            data-drawer-toggle-waf="${esc(rule.id)}"
+            data-drawer-waf-side="${side}"
+            data-drawer-waf-next="${isOn ? '0' : '1'}"
+            ${busy ? 'disabled' : ''}>
+            ${busy ? '切换中…' : isOn ? '🛡 关闭 WAF' : '🛡 开启 WAF'}
+          </button>
+        </div>
+      `;
+    };
+
+    const defPanelHtml = `
+      <div id="ol-panel-default" style="padding:12px 13px;border-radius:13px;border:${focusSide === 'default' ? '1.5px solid var(--ok)' : '1px solid var(--ok-border)'};background:rgba(16,185,129,0.04);display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div style="display:flex;align-items:center;gap:7px;">
+            <span style="width:7px;height:7px;border-radius:50%;background:var(--ok);"></span>
+            <strong style="font-size:13px;">公网规则 (default)</strong>
+            ${existingDef ? badgeHtml('已配置', 'ok') : badgeHtml(completeSide === 'default' ? '待补建' : '未配置', 'neutral')}
+            ${focusSide === 'default' ? badgeHtml('当前聚焦', 'accent') : ''}
+          </div>
+          <label class="switch" title="${existingDef ? '启用或停用公网规则' : '勾选以创建公网规则'}">
+            <input type="checkbox" name="useDefault" ${existingDef ? (initDefEnabled ? 'checked' : '') : initHasDefault ? 'checked' : ''} />
+            <span class="switch-thumb"></span>
+          </label>
+        </div>
+
+        <div id="ol-default-fields" style="display:flex;flex-direction:column;gap:10px;">
+          <div id="ol-drawer-waf-slot-default">${renderDrawerWafBarHtml(existingDef, 'default')}</div>
+
+          <div class="field" id="ol-default-target-wrap">
+            <label>公网目标地址 *</label>
+            <input name="defaultTarget" class="mono" value="${esc(initDefTarget)}" placeholder="http://10.0.0.20:5000" />
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:7px;">
+            <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:var(--text-secondary);cursor:pointer;">
+              <span>🛡 自动清洗内网鉴权头（防止公网伪造）</span>
+              <span class="switch">
+                <input type="checkbox" name="sanitizeLanAuthHeader" ${defSec.sanitize ? 'checked' : ''} />
+                <span class="switch-thumb"></span>
+              </span>
+            </label>
+            <div style="display:grid;grid-template-columns:${existingDef ? '1fr' : '1fr 1fr'};gap:8px;">
+              ${
+                !existingDef
+                  ? `<label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:9px;border:1px solid var(--border);background:var(--bg-canvas);font-size:12px;cursor:pointer;">
+                      <span>🛡 WAF 标记</span>
+                      <span class="switch">
+                        <input type="checkbox" name="waf" ${defSec.waf ? 'checked' : ''} />
+                        <span class="switch-thumb"></span>
+                      </span>
+                    </label>`
+                  : ''
+              }
+              <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:9px;border:1px solid var(--border);background:var(--bg-canvas);font-size:12px;cursor:pointer;">
+                <span>🔐 SSO 认证</span>
+                <span class="switch">
+                  <input type="checkbox" name="sso" ${defSec.sso ? 'checked' : ''} />
+                  <span class="switch-thumb"></span>
+                </span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const homePanelHtml = `
+      <div id="ol-panel-home" style="padding:12px 13px;border-radius:13px;border:${focusSide === 'home' ? '1.5px solid var(--accent)' : '1px solid var(--accent-border)'};background:rgba(59,130,246,0.04);display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div style="display:flex;align-items:center;gap:7px;">
+            <span style="width:7px;height:7px;border-radius:50%;background:var(--accent);"></span>
+            <strong style="font-size:13px;">内网规则 (home)</strong>
+            ${existingHome ? badgeHtml('已配置', 'info') : badgeHtml(completeSide === 'home' ? '待补建' : '未配置', 'neutral')}
+            ${focusSide === 'home' ? badgeHtml('当前聚焦', 'accent') : ''}
+          </div>
+          <label class="switch" title="${existingHome ? '启用或停用内网规则' : '勾选以创建内网规则'}">
+            <input type="checkbox" name="useHome" ${existingHome ? (initHomeEnabled ? 'checked' : '') : initHasHome ? 'checked' : ''} />
+            <span class="switch-thumb"></span>
+          </label>
+        </div>
+
+        <div id="ol-home-fields" style="display:flex;flex-direction:column;gap:8px;">
+          <div id="ol-drawer-waf-slot-home">${renderDrawerWafBarHtml(existingHome, 'home')}</div>
+
+          <div class="field" id="ol-home-target-wrap">
+            <label>内网目标地址 *</label>
+            <input name="homeTarget" class="mono" value="${esc(initHomeTarget)}" placeholder="http://10.0.0.20:5001" />
+          </div>
+        </div>
+      </div>
+    `;
+
+    // Order the focused side first when editing from a specific table
+    const listenerPanelsHtml = focusSide === 'home' ? `${homePanelHtml}${defPanelHtml}` : `${defPanelHtml}${homePanelHtml}`;
 
     const contentHtml = `
       <form id="ol-route-form" style="display:flex;flex-direction:column;gap:16px;">
-        <!-- 1. Real-time Visual Traffic Flow Preview Card -->
+        <!-- 1. Real-time Visual Traffic Flow Preview -->
         <div class="route-flow-preview" id="ol-flow-preview"
           style="padding:13px 14px;border-radius:14px;border:1px solid var(--border);background:var(--bg-tonal);display:flex;flex-direction:column;align-items:stretch;gap:8px;">
         </div>
 
-        <!-- 2. 3 Scenario Preset Touch Cards (Create or Quick-Complete) -->
+        <!-- 2. 3 Scenario Preset Cards (Create or Quick-Complete) -->
         ${
           !isEdit || completeSide
             ? `<div style="display:flex;flex-direction:column;gap:7px;">
-                <div style="font-size:12px;font-weight:600;color:var(--text-secondary);">场景预设</div>
+                <div style="font-size:12px;font-weight:600;color:var(--text-secondary);">监听端预设</div>
                 <div class="preset-grid" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;">
                   <button type="button" class="preset-card ${initPreset === 'both' ? 'active' : ''}" data-preset="both"
-                    style="text-align:left;padding:10px 11px;border-radius:12px;border:1px solid var(--border);background:var(--bg-canvas);display:flex;flex-direction:column;gap:3px;transition:all 150ms ease;">
+                    style="text-align:left;padding:10px 11px;border-radius:12px;border:1px solid var(--border);background:var(--bg-canvas);display:flex;flex-direction:column;gap:3px;">
                     <div style="font-size:12.5px;font-weight:650;color:var(--text-primary);">双端互通</div>
-                    <div class="muted" style="font-size:11px;">推荐 · 公网+内网</div>
-                  </button>
-                  <button type="button" class="preset-card ${initPreset === 'home' ? 'active' : ''}" data-preset="home"
-                    style="text-align:left;padding:10px 11px;border-radius:12px;border:1px solid var(--border);background:var(--bg-canvas);display:flex;flex-direction:column;gap:3px;transition:all 150ms ease;">
-                    <div style="font-size:12.5px;font-weight:650;color:var(--text-primary);">仅内网访问</div>
-                    <div class="muted" style="font-size:11px;">仅 home 监听</div>
+                    <div class="muted" style="font-size:11px;">公网 + 内网</div>
                   </button>
                   <button type="button" class="preset-card ${initPreset === 'default' ? 'active' : ''}" data-preset="default"
-                    style="text-align:left;padding:10px 11px;border-radius:12px;border:1px solid var(--border);background:var(--bg-canvas);display:flex;flex-direction:column;gap:3px;transition:all 150ms ease;">
+                    style="text-align:left;padding:10px 11px;border-radius:12px;border:1px solid var(--border);background:var(--bg-canvas);display:flex;flex-direction:column;gap:3px;">
                     <div style="font-size:12.5px;font-weight:650;color:var(--text-primary);">仅公网反代</div>
                     <div class="muted" style="font-size:11px;">仅 default 监听</div>
+                  </button>
+                  <button type="button" class="preset-card ${initPreset === 'home' ? 'active' : ''}" data-preset="home"
+                    style="text-align:left;padding:10px 11px;border-radius:12px;border:1px solid var(--border);background:var(--bg-canvas);display:flex;flex-direction:column;gap:3px;">
+                    <div style="font-size:12.5px;font-weight:650;color:var(--text-primary);">仅内网访问</div>
+                    <div class="muted" style="font-size:11px;">仅 home 监听</div>
                   </button>
                 </div>
               </div>`
@@ -2032,14 +4340,14 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
 
           <div class="field">
-            <label>服务名称</label>
+            <label>规则 / 服务名称</label>
             <input name="serviceName" value="${esc(initialTitle)}" placeholder="如 NAS Console（留空取域名）" />
           </div>
 
           <div class="field">
             <label>服务分组</label>
             <select name="groupId">
-              <option value="">默认分组</option>
+              <option value="">未分组</option>
               ${groups
                 .map(
                   (g) =>
@@ -2056,7 +4364,7 @@ export async function renderView(containerEl, ctx = {}) {
               ${certs
                 .map(
                   (c) =>
-                    `<option value="${esc(c.id)}" ${String(initialCertId) === String(c.id) ? 'selected' : ''}>${esc(c.name)}（剩 ${c.daysLeft ?? '—'} 天 · ${esc((c.domains || []).slice(0, 2).join(', '))}）</option>`
+                    `<option value="${esc(c.id)}" ${String(initialCertId) === String(c.id) ? 'selected' : ''}>${esc(c.name)}（剩 ${esc(c.daysLeft ?? '—')} 天 · ${esc((c.domains || []).slice(0, 2).join(', '))}）</option>`
                 )
                 .join('')}
             </select>
@@ -2081,75 +4389,7 @@ export async function renderView(containerEl, ctx = {}) {
             <input name="sharedTarget" class="mono" value="${esc(initDefTarget || initHomeTarget)}" placeholder="http://10.0.0.20:5000" />
           </div>
 
-          <!-- Public Listener (default) Panel -->
-          <div style="padding:12px 13px;border-radius:13px;border:1px solid rgba(16,185,129,0.24);background:rgba(16,185,129,0.035);display:flex;flex-direction:column;gap:10px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <div style="display:flex;align-items:center;gap:7px;">
-                <span style="width:7px;height:7px;border-radius:50%;background:var(--ok);"></span>
-                <strong style="font-size:13px;">公网入口 (default)</strong>
-                ${existingDef ? badgeHtml('已配置', 'ok') : badgeHtml(completeSide === 'default' ? '待补建' : '未配置', 'neutral')}
-              </div>
-              <label class="switch" title="${existingDef ? '启用或停用公网入口' : '勾选以创建公网入口'}">
-                <input type="checkbox" name="useDefault" ${existingDef ? (initDefEnabled ? 'checked' : '') : initHasDefault ? 'checked' : ''} />
-                <span class="switch-thumb"></span>
-              </label>
-            </div>
-
-            <div id="ol-default-fields" style="display:flex;flex-direction:column;gap:10px;">
-              <div class="field" id="ol-default-target-wrap">
-                <label>公网目标地址 *</label>
-                <input name="defaultTarget" class="mono" value="${esc(initDefTarget)}" placeholder="http://10.0.0.20:5000" />
-              </div>
-
-              <div style="display:flex;flex-direction:column;gap:7px;">
-                <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:var(--text-secondary);cursor:pointer;">
-                  <span>🛡 自动清洗内网鉴权头（防止公网伪造）</span>
-                  <span class="switch">
-                    <input type="checkbox" name="sanitizeLanAuthHeader" ${defSec.sanitize ? 'checked' : ''} />
-                    <span class="switch-thumb"></span>
-                  </span>
-                </label>
-                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-                  <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:9px;border:1px solid var(--border);background:var(--bg-canvas);font-size:12px;cursor:pointer;">
-                    <span>🛡 WAF 防护</span>
-                    <span class="switch">
-                      <input type="checkbox" name="waf" ${defSec.waf ? 'checked' : ''} />
-                      <span class="switch-thumb"></span>
-                    </span>
-                  </label>
-                  <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:9px;border:1px solid var(--border);background:var(--bg-canvas);font-size:12px;cursor:pointer;">
-                    <span>🔐 SSO 认证</span>
-                    <span class="switch">
-                      <input type="checkbox" name="sso" ${defSec.sso ? 'checked' : ''} />
-                      <span class="switch-thumb"></span>
-                    </span>
-                  </label>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- LAN Listener (home) Panel -->
-          <div style="padding:12px 13px;border-radius:13px;border:1px solid rgba(59,130,246,0.24);background:rgba(59,130,246,0.035);display:flex;flex-direction:column;gap:10px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <div style="display:flex;align-items:center;gap:7px;">
-                <span style="width:7px;height:7px;border-radius:50%;background:#3B82F6;"></span>
-                <strong style="font-size:13px;">内网入口 (home)</strong>
-                ${existingHome ? badgeHtml('已配置', 'info') : badgeHtml(completeSide === 'home' ? '待补建' : '未配置', 'neutral')}
-              </div>
-              <label class="switch" title="${existingHome ? '启用或停用内网入口' : '勾选以创建内网入口'}">
-                <input type="checkbox" name="useHome" ${existingHome ? (initHomeEnabled ? 'checked' : '') : initHasHome ? 'checked' : ''} />
-                <span class="switch-thumb"></span>
-              </label>
-            </div>
-
-            <div id="ol-home-fields" style="display:flex;flex-direction:column;gap:8px;">
-              <div class="field" id="ol-home-target-wrap">
-                <label>内网目标地址 *</label>
-                <input name="homeTarget" class="mono" value="${esc(initHomeTarget)}" placeholder="http://10.0.0.20:5001" />
-              </div>
-            </div>
-          </div>
+          ${listenerPanelsHtml}
         </div>
 
         <!-- 5. Collapsible Advanced Protocol Settings -->
@@ -2214,7 +4454,7 @@ export async function renderView(containerEl, ctx = {}) {
         <!-- 6. Pre-write Snapshot Protection Banner -->
         <div style="padding:10px 13px;border-radius:12px;background:linear-gradient(90deg,rgba(16,185,129,0.10),rgba(34,211,238,0.08));border:1px solid rgba(16,185,129,0.28);font-size:12px;color:var(--text-secondary);display:flex;align-items:center;gap:8px;">
           <span>🔒</span>
-          <span><strong style="color:var(--text-primary);">写前自动导出全量快照保护</strong> · 仅提交实际变更的监听端，自动留存可恢复备份</span>
+          <span><strong style="color:var(--text-primary);">写前自动导出全量快照保护</strong> · 智能 Diff 仅提交实际变更的监听端</span>
         </div>
 
         <!-- 7. Drawer Footer -->
@@ -2236,11 +4476,29 @@ export async function renderView(containerEl, ctx = {}) {
       </form>
     `;
 
+    const drawerTitle = isEdit
+      ? focusSide === 'default'
+        ? `编辑公网规则 · ${initialTitle}`
+        : focusSide === 'home'
+          ? `编辑内网规则 · ${initialTitle}`
+          : `配置双端路由 · ${initialTitle}`
+      : prefill.hasDefault && !prefill.hasHome
+        ? '新增公网反代规则 (default)'
+        : !prefill.hasDefault && prefill.hasHome
+          ? '新增内网反代规则 (home)'
+          : '新增反向代理路由';
+
+    const drawerSub = isEdit
+      ? focusSide === 'default'
+        ? `${pair.domain} · 聚焦公网 default，可同步管理或补建内网 home`
+        : focusSide === 'home'
+          ? `${pair.domain} · 聚焦内网 home，可同步管理或补建公网 default`
+          : `${pair.domain} · 同抽屉同步管理公网 default 与内网 home`
+      : '可视化配置公网/内网路由、泛域名证书与安全清洗策略';
+
     openDrawer({
-      title: isEdit ? `配置双端路由 · ${initialTitle}` : '新增反向代理路由',
-      subtitle: isEdit
-        ? `${pair.domain} · 同抽屉同步管理公网 default 与内网 home`
-        : '可视化配置公网/内网路由、泛域名证书与安全清洗策略',
+      title: drawerTitle,
+      subtitle: drawerSub,
       width: 640,
       contentHtml,
       onMount(drawerEl) {
@@ -2271,6 +4529,48 @@ export async function renderView(containerEl, ctx = {}) {
           if (deleted) closeDrawer();
         });
 
+        function refreshDrawerWafSlots() {
+          const defSlot = drawerEl.querySelector('#ol-drawer-waf-slot-default');
+          const homeSlot = drawerEl.querySelector('#ol-drawer-waf-slot-home');
+          if (defSlot) defSlot.innerHTML = renderDrawerWafBarHtml(existingDef, 'default');
+          if (homeSlot) homeSlot.innerHTML = renderDrawerWafBarHtml(existingHome, 'home');
+          bindDrawerWafButtons();
+        }
+
+        function bindDrawerWafButtons() {
+          drawerEl.querySelectorAll('[data-drawer-toggle-waf]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const id = btn.getAttribute('data-drawer-toggle-waf');
+              const side = btn.getAttribute('data-drawer-waf-side');
+              const nextEnable = btn.getAttribute('data-drawer-waf-next') === '1';
+              if (!id) return;
+              btn.disabled = true;
+              btn.textContent = '切换中…';
+              const res = await toggleRuleWaf(id, nextEnable);
+              if (res?.rule) {
+                if (side === 'home') {
+                  existingHome = res.rule;
+                  if (homeTargetInput) homeTargetInput.value = res.rule.target || '';
+                } else {
+                  existingDef = res.rule;
+                  if (defTargetInput) defTargetInput.value = res.rule.target || '';
+                }
+                if (sameTargetChk && existingDef && existingHome) {
+                  const sameNow =
+                    normalizeTargetCompare(existingDef.target) === normalizeTargetCompare(existingHome.target);
+                  sameTargetChk.checked = sameNow;
+                  if (sameNow && sharedTargetInput) {
+                    sharedTargetInput.value = res.rule.target || '';
+                  }
+                }
+                syncVisibility();
+              }
+              refreshDrawerWafSlots();
+            });
+          });
+        }
+        bindDrawerWafButtons();
+
         certSelect?.addEventListener('change', () => {
           userTouchedCert = true;
           updatePreview();
@@ -2299,7 +4599,6 @@ export async function renderView(containerEl, ctx = {}) {
           if (defTargetWrap) defTargetWrap.style.display = defActive && !shared ? '' : 'none';
           if (homeTargetWrap) homeTargetWrap.style.display = homeActive && !shared ? '' : 'none';
 
-          // Visual highlight on active preset cards
           drawerEl.querySelectorAll('[data-preset]').forEach((btn) => {
             const p = btn.getAttribute('data-preset');
             const active =
@@ -2342,14 +4641,27 @@ export async function renderView(containerEl, ctx = {}) {
           const defExists = Boolean(existingDef) || defOn;
           const homeExists = Boolean(existingHome) || homeOn;
 
-          const badges = [`🔒 ${certShort}`];
-          if (form.querySelector('[name="sanitizeLanAuthHeader"]')?.checked) badges.push('🛡清洗头');
-          if (form.querySelector('[name="waf"]')?.checked) badges.push('🛡WAF');
-          if (form.querySelector('[name="sso"]')?.checked) badges.push('🔐SSO');
+          const defBadges = [`🔒 ${certShort}`];
+          if (form.querySelector('[name="sanitizeLanAuthHeader"]')?.checked) defBadges.push('🛡清洗头');
+          if (existingDef?.viaWaf || form.querySelector('[name="waf"]')?.checked) defBadges.push('🛡WAF');
+          if (form.querySelector('[name="sso"]')?.checked) defBadges.push('🔐SSO');
+
+          const homeBadges = [`🔒 ${certShort}`];
+          if (existingHome?.viaWaf) homeBadges.push('🛡WAF');
+          else homeBadges.push('内网直连');
+
+          const previewDefTarget =
+            existingDef?.viaWaf && existingDef.wafRealUpstream && normalizeTargetCompare(defTarget) === normalizeTargetCompare(existingDef.target)
+              ? existingDef.wafRealUpstream
+              : defTarget;
+          const previewHomeTarget =
+            existingHome?.viaWaf && existingHome.wafRealUpstream && normalizeTargetCompare(homeTarget) === normalizeTargetCompare(existingHome.target)
+              ? existingHome.wafRealUpstream
+              : homeTarget;
 
           const renderLane = (icon, label, active, exists, midText, targetUrl) => `
             <div style="display:flex;align-items:center;gap:7px;font-size:11.5px;flex-wrap:wrap;${active ? '' : 'opacity:0.45;'}">
-              <span style="min-width:60px;font-weight:600;color:${active ? 'var(--text-primary)' : 'var(--text-muted)'};">${icon} ${label}</span>
+              <span style="min-width:56px;font-weight:600;color:${active ? 'var(--text-primary)' : 'var(--text-muted)'};">${icon} ${label}</span>
               <span class="mono" style="color:var(--text-primary);">https://${esc(dom)}</span>
               <span class="muted">→</span>
               <span style="padding:2px 8px;border-radius:999px;font-size:10.5px;border:1px ${active ? 'solid var(--border-strong)' : 'dashed var(--border-strong)'};background:var(--bg-card);color:var(--text-secondary);">
@@ -2362,13 +4674,12 @@ export async function renderView(containerEl, ctx = {}) {
 
           previewEl.innerHTML = `
             <div style="font-size:10.5px;font-family:var(--font-mono);letter-spacing:0.06em;color:var(--text-muted);text-transform:uppercase;">实时流量路径预览</div>
-            ${renderLane('🌐', '公网', defOn, defExists, badges.join(' · '), defTarget)}
-            ${renderLane('🏠', '内网', homeOn, homeExists, `🔒 ${certShort} · 内网直连`, homeTarget)}
+            ${renderLane('🌐', '公网', defOn, defExists, defBadges.join(' · '), previewDefTarget)}
+            ${renderLane('🏠', '内网', homeOn, homeExists, homeBadges.join(' · '), previewHomeTarget)}
           `;
           updateAdvSummary();
         }
 
-        // Preset cards click
         drawerEl.querySelectorAll('[data-preset]').forEach((btn) => {
           btn.addEventListener('click', () => {
             const preset = btn.getAttribute('data-preset');
@@ -2388,7 +4699,6 @@ export async function renderView(containerEl, ctx = {}) {
           });
         });
 
-        // Keep shared and split target inputs synced when toggling shared switch
         sameTargetChk?.addEventListener('change', () => {
           if (sameTargetChk.checked) {
             sharedTargetInput.value = defTargetInput.value.trim() || homeTargetInput.value.trim() || sharedTargetInput.value;
@@ -2405,7 +4715,6 @@ export async function renderView(containerEl, ctx = {}) {
         useDefChk?.addEventListener('change', syncVisibility);
         useHomeChk?.addEventListener('change', syncVisibility);
 
-        // Auto-match wildcard cert on domain input
         domainInput?.addEventListener('input', () => {
           if (!userTouchedCert) {
             const matchedId = findRecommendedCertId(domainInput.value, certs);
@@ -2428,18 +4737,20 @@ export async function renderView(containerEl, ctx = {}) {
         form.addEventListener('change', updatePreview);
         syncVisibility();
 
-        // Submit with Smart Diff Save
         form.addEventListener('submit', async (e) => {
           e.preventDefault();
           const domain = domainInput.value.trim().toLowerCase();
           const serviceName = form.querySelector('[name="serviceName"]').value.trim() || domain;
+          const titleChanged = serviceName !== initialTitle;
           const groupId = form.querySelector('[name="groupId"]').value || '';
           const certificateId = certSelect.value || '';
           const httpsRedirect = form.querySelector('[name="httpsRedirect"]').checked;
           const preserveHost = form.querySelector('[name="preserveHost"]').checked;
-          const sanitizeLanAuthHeader = form.querySelector('[name="sanitizeLanAuthHeader"]').checked;
-          const waf = form.querySelector('[name="waf"]').checked;
-          const sso = form.querySelector('[name="sso"]').checked;
+          const sanitizeLanAuthHeader = Boolean(form.querySelector('[name="sanitizeLanAuthHeader"]')?.checked);
+          const waf = existingDef
+            ? Boolean(existingDef.options?.waf || existingDef.options?.waf_enabled)
+            : Boolean(form.querySelector('[name="waf"]')?.checked);
+          const sso = Boolean(form.querySelector('[name="sso"]')?.checked);
           const sharedOpts = {
             http2: form.querySelector('[name="http2"]').checked,
             http3: form.querySelector('[name="http3"]').checked,
@@ -2478,7 +4789,6 @@ export async function renderView(containerEl, ctx = {}) {
             let lastBackup = '';
 
             if (!isEdit) {
-              // Fresh create: single POST call (triggers only 1 pre-write snapshot!)
               const listener = defActive && homeActive ? 'both' : homeActive ? 'home' : 'default';
               const payload = {
                 name: serviceName,
@@ -2502,14 +4812,17 @@ export async function renderView(containerEl, ctx = {}) {
               const cnt = Array.isArray(res?.created) ? res.created.length : listener === 'both' ? 2 : 1;
               toast(formatBackupToast(`已创建 ${cnt} 条路由「${serviceName}」`, lastBackup), 'ok');
             } else {
-              // Dual-listener smart diff save
               const ops = [];
               const dualAfter = defActive && homeActive;
 
-              // Check default side
               if (existingDef) {
+                const nextDefName = titleChanged
+                  ? dualAfter
+                    ? `${serviceName} (External)`
+                    : serviceName
+                  : existingDef.name || serviceName;
                 const nextDef = {
-                  name: dualAfter ? `${serviceName} (External)` : serviceName,
+                  name: nextDefName,
                   domain,
                   listener: 'default',
                   target: defTarget,
@@ -2542,10 +4855,14 @@ export async function renderView(containerEl, ctx = {}) {
                 );
               }
 
-              // Check home side
               if (existingHome) {
+                const nextHomeName = titleChanged
+                  ? dualAfter
+                    ? `${serviceName} (LAN)`
+                    : serviceName
+                  : existingHome.name || serviceName;
                 const nextHome = {
-                  name: dualAfter ? `${serviceName} (LAN)` : serviceName,
+                  name: nextHomeName,
                   domain,
                   listener: 'home',
                   target: homeTarget,
@@ -2605,7 +4922,6 @@ export async function renderView(containerEl, ctx = {}) {
     });
   }
 
-  // Keep openModal / closeModal referenced cleanly per shared module contract
   void openModal;
   void closeModal;
 

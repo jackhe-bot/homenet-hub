@@ -11,6 +11,47 @@ export function esc(s) {
     .replace(/'/g, '&#39;');
 }
 
+/**
+ * Strictly validate dynamic URLs before assigning to href / window.open / location.
+ * Only permits http:, https:, optional clash:, and optional single-slash relative paths.
+ * Blocks javascript:, data:, vbscript:, file:, protocol-relative //, and backslash tricks.
+ */
+export function safeUrl(rawUrl, { allowClash = false, allowRelative = false } = {}) {
+  if (typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return '';
+
+  if (allowRelative && trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.includes('\\')) {
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const proto = parsed.protocol.toLowerCase();
+    if (proto === 'http:' || proto === 'https:') {
+      return parsed.hostname ? parsed.href : '';
+    }
+    if (allowClash && proto === 'clash:') {
+      return trimmed;
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Build a safe https:// URL from a bare domain name, rejecting path/scheme/credential injection.
+ */
+export function safeHttpsDomainUrl(domain) {
+  const clean = String(domain ?? '').trim().toLowerCase();
+  if (!clean || clean.length > 253) return '';
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(clean)) {
+    return '';
+  }
+  return `https://${clean}`;
+}
+
 export function fmtBytes(b) {
   const num = Number(b);
   if (!Number.isFinite(num) || num <= 0) return '0 B';

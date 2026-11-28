@@ -2,6 +2,7 @@ import { apiGet, apiPost, apiDelete } from '../api.js';
 import { store } from '../state.js';
 import {
   esc,
+  safeUrl,
   fmtDate,
   fmtRelative,
   toast,
@@ -28,6 +29,8 @@ const ICONS = {
     '<svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg>',
   copy:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="13" height="13"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  edit:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="12" height="12"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
   check:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" width="13" height="13"><polyline points="20 6 9 17 4 12"/></svg>',
   spinner:
@@ -56,22 +59,84 @@ const ICONS = {
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="19" height="19"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 9 11 12 7 15"/><line x1="13" y1="15" x2="17" y2="15"/></svg>',
 };
 
-function ensureMeshStyles() {
-  if (document.getElementById('hnh-mesh-keyframes')) return;
-  const style = document.createElement('style');
-  style.id = 'hnh-mesh-keyframes';
-  style.textContent = `
-    @keyframes hnhSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-    .mesh-card-highlight {
-      border-color: var(--accent) !important;
-      box-shadow: 0 0 0 3px var(--accent-dim), var(--shadow-card-hover) !important;
-    }
-  `;
-  document.head.appendChild(style);
-}
-
 function isExitRoute(cidr) {
   return cidr === '0.0.0.0/0' || cidr === '::/0';
+}
+
+function formatRegisterMethod(method) {
+  const raw = String(method || '').trim();
+  const map = {
+    REGISTER_METHOD_AUTH_KEY: 'Pre-Auth Key 密钥',
+    REGISTER_METHOD_OIDC: 'OIDC 单点登录',
+    REGISTER_METHOD_CLI: 'Headscale CLI 注册',
+    REGISTER_METHOD_UNSPECIFIED: '默认注册',
+  };
+  return map[raw] || raw || 'Pre-Auth Key 密钥';
+}
+
+function validateHeadscaleDnsName(raw) {
+  const value = String(raw || '').trim();
+  if (!value) {
+    return { valid: false, reason: '请输入设备名称（1~63 个字符）', suggested: '' };
+  }
+  const suggested = value
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 63);
+  if (value.length > 63) {
+    return { valid: false, reason: '名称长度不能超过 63 个字符（RFC 1123 DNS 标签上限）', suggested };
+  }
+  if (!/^[a-z0-9-]+$/.test(value)) {
+    return { valid: false, reason: '仅允许小写字母 a-z、数字 0-9 和连字符 -', suggested };
+  }
+  if (value.startsWith('-') || value.endsWith('-')) {
+    return { valid: false, reason: '不能以连字符 - 开头或结尾', suggested };
+  }
+  return { valid: true, reason: '符合 Headscale MagicDNS 命名规范 [a-z0-9-]', suggested: value };
+}
+
+function getNodeAllIps(node) {
+  if (Array.isArray(node?.allIps) && node.allIps.length > 0) {
+    return node.allIps;
+  }
+  const out = [];
+  const rawIps = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(node?.ipAddresses) ? node.ipAddresses : []),
+        node?.ipv4,
+        node?.ipv6,
+      ]
+        .map((ip) => String(ip || '').trim())
+        .filter(Boolean)
+    )
+  );
+  let v4Idx = 0;
+  let v6Idx = 0;
+  for (const ip of rawIps) {
+    if (ip.includes(':')) {
+      v6Idx += 1;
+      out.push({ type: 'tailscale_v6', label: v6Idx === 1 ? 'Tailscale IPv6' : `额外虚拟 IPv6 #${v6Idx}`, value: ip });
+    } else {
+      v4Idx += 1;
+      out.push({ type: 'tailscale_v4', label: v4Idx === 1 ? 'Tailscale IPv4' : `额外虚拟 IPv4 #${v4Idx}`, value: ip });
+    }
+  }
+  if (node?.linkedVps?.publicIp) {
+    out.push({
+      type: 'public_ip',
+      label: '关联公网 IP',
+      value: node.linkedVps.publicIp,
+      ...(node.linkedVps.domain ? { meta: node.linkedVps.domain } : {}),
+    });
+  }
+  const approvedSet = new Set(Array.isArray(node?.approvedRoutes) ? node.approvedRoutes : []);
+  const subnets = getAllNodeRoutes(node).filter((r) => !isExitRoute(r));
+  for (const cidr of subnets) {
+    out.push({ type: 'subnet', label: '子网网段', value: cidr, approved: approvedSet.has(cidr) });
+  }
+  return out;
 }
 
 function getAllNodeRoutes(node) {
@@ -135,8 +200,6 @@ function buildFallbackCommands(controlUrl, key) {
 }
 
 export async function renderView(containerEl, ctx = {}) {
-  ensureMeshStyles();
-
   let destroyed = false;
   let shellMounted = false;
   let segCleanup = null;
@@ -267,6 +330,11 @@ export async function renderView(containerEl, ctx = {}) {
         n.user,
         n.ipv4,
         n.ipv6,
+        ...(Array.isArray(n.ipAddresses) ? n.ipAddresses : []),
+        n.linkedVps?.name,
+        n.linkedVps?.region,
+        n.linkedVps?.publicIp,
+        n.linkedVps?.domain,
         ...(Array.isArray(n.tags) ? n.tags : []),
         ...approved,
         ...pending,
@@ -294,11 +362,6 @@ export async function renderView(containerEl, ctx = {}) {
             <div class="section-sub">点击画布节点高亮对应设备卡片，再次点击或未在当前筛选视图时打开路由与详情抽屉</div>
           </div>
           <div class="section-actions">
-            <div class="muted" style="font-size:11.5px;display:flex;gap:12px;flex-wrap:wrap;align-items:center;">
-              <span style="display:inline-flex;align-items:center;gap:5px;"><span class="pulse-dot ok"></span>在线</span>
-              <span style="display:inline-flex;align-items:center;gap:5px;"><span class="pulse-dot muted"></span>离线</span>
-              <span style="display:inline-flex;align-items:center;gap:5px;"><span class="pulse-dot"></span>含子网/出口路由</span>
-            </div>
             <button type="button" class="btn btn-tonal btn-sm" id="btn-toggle-topo">
               ${state.topoCollapsed ? '展开拓扑' : '收起拓扑'}
             </button>
@@ -316,7 +379,7 @@ export async function renderView(containerEl, ctx = {}) {
           <div class="toolbar-group" style="flex:1;min-width:240px;">
             <div class="search-box">
               ${ICONS.search}
-              <input id="mesh-search" type="search" autocomplete="off" placeholder="搜索设备名、用户、Tailscale IP、Tags 或子网 CIDR…" value="${esc(state.search)}" />
+              <input id="mesh-search" type="search" autocomplete="off" placeholder="搜索自定义名、设备名、用户、虚拟/公网 IP、域名或子网…" value="${esc(state.search)}" />
             </div>
             <div class="filter-pills">
               ${[
@@ -424,7 +487,7 @@ export async function renderView(containerEl, ctx = {}) {
     if (!host) return;
     const d = state.data || {};
     const appState = store?.get ? store.get() : store;
-    const headplaneUrl = d.headplanePublicUrl || appState?.app?.headplanePublicUrl || '';
+    const headplaneUrl = safeUrl(d.headplanePublicUrl || appState?.app?.headplanePublicUrl || '');
 
     host.innerHTML = `
       <div class="section-head" style="margin-bottom:0;">
@@ -625,7 +688,10 @@ export async function renderView(containerEl, ctx = {}) {
     };
 
     try {
-      renderMeshTopology(stage, nodes, { onSelectNode: onSelect });
+      renderMeshTopology(stage, nodes, {
+        onSelectNode: onSelect,
+        controlUrl: state.data?.controlUrl || '',
+      });
     } catch (err) {
       stage.innerHTML = emptyStateHtml({
         title: '拓扑画布渲染异常',
@@ -678,13 +744,44 @@ export async function renderView(containerEl, ctx = {}) {
     const approved = Array.isArray(n.approvedRoutes) ? n.approvedRoutes : [];
     const pending = Array.isArray(n.pendingRoutes) ? n.pendingRoutes : [];
     const tags = Array.isArray(n.tags) ? n.tags : [];
+    const allIps = getNodeAllIps(n);
     const hasExit = Boolean(n.hasExitNode || getAllNodeRoutes(n).some(isExitRoute));
     const exitApproved = Boolean(n.exitNodeApproved || approved.some(isExitRoute));
     const nonExitApproved = approved.filter((r) => !isExitRoute(r));
     const visual = detectDeviceVisual(n);
-    const displayName = n.givenName || n.name;
+    const displayName = n.givenName || n.name || 'unnamed';
+    const rawHostname = n.name || displayName;
+    const linkedVps = n.linkedVps || null;
     const isApprovingAll = state.approvingKeys.has(`${n.id}::__all__`);
     const isHighlighted = String(state.highlightedNodeId || '') === String(n.id);
+
+    const extraVirtualIps = allIps.filter(
+      (item) =>
+        (item.type === 'tailscale_v6' || (item.type === 'tailscale_v4' && item.value !== n.ipv4)) &&
+        item.value
+    );
+    const subnetIps = allIps.filter((item) => item.type === 'subnet' && item.value);
+
+    const capsulesHtml = [
+      ...extraVirtualIps.map((item) => {
+        const tag = item.type === 'tailscale_v6' ? 'IPv6' : 'IPv4';
+        const shortVal = item.value.length > 24 ? `${item.value.slice(0, 22)}…` : item.value;
+        return `<button type="button" class="mesh-ip-pill mono" data-copy-ip="${esc(item.value)}" title="点击复制 ${esc(item.label)}: ${esc(item.value)}"><span class="mesh-ip-pill-tag">${tag}</span><span class="truncate">${esc(shortVal)}</span></button>`;
+      }),
+      linkedVps?.publicIp
+        ? `<button type="button" class="mesh-ip-pill is-public mono" data-copy-ip="${esc(linkedVps.publicIp)}" title="点击复制关联 VPS (${esc(linkedVps.name)}) 公网 IP"><span class="mesh-ip-pill-tag">公网</span><span>${esc(linkedVps.publicIp)}</span></button>`
+        : '',
+      linkedVps?.domain
+        ? `<button type="button" class="mesh-ip-pill is-domain mono" data-copy-ip="${esc(linkedVps.domain)}" title="点击复制关联 VPS 域名">${esc(linkedVps.domain)}</button>`
+        : '',
+      ...subnetIps.map(
+        (item) =>
+          `<button type="button" class="mesh-ip-pill ${item.approved ? 'is-subnet-ok' : 'is-subnet-pending'} mono" data-copy-ip="${esc(item.value)}" title="点击复制子网网段（${item.approved ? '已审批' : '待审批'}）"><span class="mesh-ip-pill-tag">子网</span><span>${esc(item.value)}</span></button>`
+      ),
+      ...tags.map((t) => `<span class="badge badge-neutral" style="font-size:10.5px;">${esc(t)}</span>`),
+    ]
+      .filter(Boolean)
+      .join('');
 
     const pendingBarsHtml = pending
       .map((cidr) => {
@@ -715,15 +812,28 @@ export async function renderView(containerEl, ctx = {}) {
         style="display:flex;flex-direction:column;gap:14px;${!n.online ? 'opacity:0.8;' : ''}${pending.length ? 'border-color:var(--warn-border);' : ''}"
       >
         <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
-          <div style="display:flex;align-items:center;gap:11px;min-width:0;flex:1;">
+          <div style="display:flex;align-items:flex-start;gap:11px;min-width:0;flex:1;">
             <div class="icon-tile tone-${visual.tone}" title="${esc(visual.role)}">${visual.icon}</div>
             <div style="min-width:0;flex:1;">
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
-                <strong class="truncate" style="font-size:15px;color:var(--text-primary);" title="${esc(displayName)}">${esc(displayName)}</strong>
-                ${n.givenName && n.name && n.givenName !== n.name ? `<span class="muted mono" style="font-size:11px;">(${esc(n.name)})</span>` : ''}
+              <div class="mesh-name-row">
+                <strong class="mesh-given-name truncate" title="自定义名称: ${esc(displayName)}">${esc(displayName)}</strong>
+                <button
+                  type="button"
+                  class="mesh-rename-btn"
+                  data-rename-node="${esc(n.id)}"
+                  title="重命名设备（修改显示名 givenName）"
+                  aria-label="重命名设备 ${esc(displayName)}"
+                >
+                  ${ICONS.edit} <span>重命名</span>
+                </button>
               </div>
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:3px;">
+              <div class="mesh-hostname-line" title="设备原始主机名 (hostname): ${esc(rawHostname)}">
+                <span class="mesh-hostname-label">设备名:</span>
+                <code class="mesh-hostname-val truncate">${esc(rawHostname)}</code>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:5px;">
                 ${badgeHtml(n.user || 'default', 'accent')}
+                ${linkedVps ? badgeHtml(`VPS · ${linkedVps.region || linkedVps.name}`, 'indigo') : ''}
                 <span class="muted" style="font-size:11.5px;">${n.lastSeen ? esc(fmtRelative(n.lastSeen)) : '未知活跃'}</span>
               </div>
             </div>
@@ -756,20 +866,7 @@ export async function renderView(containerEl, ctx = {}) {
             }
           </div>
 
-          ${
-            n.ipv6 || tags.length
-              ? `<div class="chip-row" style="padding-top:6px;border-top:1px solid var(--border-subtle);">
-                  ${
-                    n.ipv6
-                      ? `<button type="button" class="chip mono" data-copy-ip="${esc(n.ipv6)}" title="点击复制 IPv6" style="height:24px;padding:0 9px;font-size:11px;">
-                          ${esc(n.ipv6.length > 26 ? `${n.ipv6.slice(0, 24)}…` : n.ipv6)}
-                        </button>`
-                      : ''
-                  }
-                  ${tags.map((t) => `<span class="badge badge-neutral" style="font-size:10.5px;">${esc(t)}</span>`).join('')}
-                </div>`
-              : ''
-          }
+          ${capsulesHtml ? `<div class="mesh-ip-capsules">${capsulesHtml}</div>` : ''}
         </div>
 
         <div style="display:flex;flex-direction:column;gap:8px;">
@@ -805,7 +902,7 @@ export async function renderView(containerEl, ctx = {}) {
 
         <div style="margin-top:auto;padding-top:12px;border-top:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:space-between;gap:8px;">
           <button type="button" class="btn btn-tonal btn-sm" data-route-node="${esc(n.id)}">
-            路由与详情${pending.length ? ` (${pending.length})` : ''}
+            IP 清单与路由${pending.length ? ` (${pending.length})` : ''}
           </button>
 
           <div class="popover-wrap">
@@ -814,8 +911,9 @@ export async function renderView(containerEl, ctx = {}) {
             </button>
             <div class="popover-menu" role="menu">
               <button type="button" class="popover-item" data-rename-node="${esc(n.id)}">重命名设备</button>
-              ${n.ipv4 ? `<button type="button" class="popover-item" data-copy-ip="${esc(n.ipv4)}">复制 IPv4</button>` : ''}
-              ${n.ipv6 ? `<button type="button" class="popover-item" data-copy-ip="${esc(n.ipv6)}">复制 IPv6</button>` : ''}
+              ${n.ipv4 ? `<button type="button" class="popover-item" data-copy-ip="${esc(n.ipv4)}">复制 Tailscale IPv4</button>` : ''}
+              ${n.ipv6 ? `<button type="button" class="popover-item" data-copy-ip="${esc(n.ipv6)}">复制 Tailscale IPv6</button>` : ''}
+              ${linkedVps?.publicIp ? `<button type="button" class="popover-item" data-copy-ip="${esc(linkedVps.publicIp)}">复制关联公网 IP</button>` : ''}
               <div class="popover-sep"></div>
               <button type="button" class="popover-item danger" data-delete-node="${esc(n.id)}">移除设备</button>
             </div>
@@ -834,19 +932,41 @@ export async function renderView(containerEl, ctx = {}) {
         const exitApproved = Boolean(n.exitNodeApproved || approved.some(isExitRoute));
         const nonExitApproved = approved.filter((r) => !isExitRoute(r));
         const isApprovingAll = state.approvingKeys.has(`${n.id}::__all__`);
+        const displayName = n.givenName || n.name || 'unnamed';
+        const rawHostname = n.name || displayName;
+        const linkedVps = n.linkedVps || null;
 
         return `
           <tr class="reveal-item" data-mesh-card="${esc(n.id)}">
             <td>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span class="pulse-dot ${n.online ? 'ok ping' : 'muted'}"></span>
-                <strong>${esc(n.givenName || n.name)}</strong>
-                ${n.givenName && n.name && n.givenName !== n.name ? `<span class="muted mono" style="font-size:11px;">(${esc(n.name)})</span>` : ''}
+              <div style="display:flex;flex-direction:column;gap:3px;">
+                <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                  <span class="pulse-dot ${n.online ? 'ok ping' : 'muted'}"></span>
+                  <strong>${esc(displayName)}</strong>
+                  <button
+                    type="button"
+                    class="mesh-rename-btn icon-only"
+                    data-rename-node="${esc(n.id)}"
+                    title="重命名设备"
+                    aria-label="重命名设备 ${esc(displayName)}"
+                  >${ICONS.edit}</button>
+                </div>
+                <div class="mesh-hostname-line" style="margin-top:0;">
+                  <span class="mesh-hostname-label">设备名:</span>
+                  <code class="mesh-hostname-val">${esc(rawHostname)}</code>
+                </div>
               </div>
             </td>
             <td>${badgeHtml(n.user || 'default', 'accent')}</td>
             <td>
-              <button type="button" class="chip mono" data-copy-ip="${esc(n.ipv4 || '')}" style="height:26px;padding:0 10px;font-size:11.5px;">${esc(n.ipv4 || '—')}</button>
+              <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;">
+                <button type="button" class="chip mono" data-copy-ip="${esc(n.ipv4 || '')}" style="height:26px;padding:0 10px;font-size:11.5px;">${esc(n.ipv4 || '—')}</button>
+                ${
+                  linkedVps?.publicIp
+                    ? `<button type="button" class="mesh-ip-pill is-public mono" data-copy-ip="${esc(linkedVps.publicIp)}" title="点击复制关联公网 IP"><span class="mesh-ip-pill-tag">公网</span><span>${esc(linkedVps.publicIp)}</span></button>`
+                    : ''
+                }
+              </div>
             </td>
             <td>
               <div>${n.online ? badgeHtml('在线', 'ok') : badgeHtml('离线', 'neutral')}</div>
@@ -867,7 +987,7 @@ export async function renderView(containerEl, ctx = {}) {
             </td>
             <td>
               <div class="table-actions">
-                <button type="button" class="btn btn-tonal btn-sm" data-route-node="${esc(n.id)}">路由与详情</button>
+                <button type="button" class="btn btn-tonal btn-sm" data-route-node="${esc(n.id)}">IP 与路由</button>
                 <div class="popover-wrap">
                   <button type="button" class="btn btn-ghost btn-sm btn-icon" data-popover-trigger aria-label="更多操作">
                     ${ICONS.more}
@@ -875,6 +995,7 @@ export async function renderView(containerEl, ctx = {}) {
                   <div class="popover-menu" role="menu">
                     <button type="button" class="popover-item" data-rename-node="${esc(n.id)}">重命名设备</button>
                     ${n.ipv6 ? `<button type="button" class="popover-item" data-copy-ip="${esc(n.ipv6)}">复制 IPv6</button>` : ''}
+                    ${linkedVps?.publicIp ? `<button type="button" class="popover-item" data-copy-ip="${esc(linkedVps.publicIp)}">复制公网 IP</button>` : ''}
                     <div class="popover-sep"></div>
                     <button type="button" class="popover-item danger" data-delete-node="${esc(n.id)}">移除设备</button>
                   </div>
@@ -1077,65 +1198,175 @@ export async function renderView(containerEl, ctx = {}) {
     } catch {}
   }
 
-  function openRenameModal(node) {
+  function openRenameModal(node, { reopenDrawer = false } = {}) {
+    const initialName = node.givenName || node.name || '';
+    const initialCheck = validateHeadscaleDnsName(initialName);
+
     const contentHtml = `
       <form id="mesh-rename-form" style="display:flex;flex-direction:column;gap:14px;">
-        <div class="tonal-panel">
-          <div class="stat-mini-label">原始主机名与虚拟地址</div>
-          <div class="mono" style="font-size:12.5px;margin-top:2px;">${esc(node.name)} · ${esc(node.ipv4 || '—')}</div>
+        <div class="mesh-inset-card">
+          <div class="mesh-inset-row">
+            <span class="mesh-inset-key">原始设备主机名</span>
+            <span class="mesh-inset-val"><code class="mono">${esc(node.name || '—')}</code></span>
+          </div>
+          <div class="mesh-inset-row">
+            <span class="mesh-inset-key">Tailscale IPv4</span>
+            <span class="mesh-inset-val"><code class="mono">${esc(node.ipv4 || '—')}</code></span>
+          </div>
+          ${
+            node.linkedVps?.publicIp
+              ? `<div class="mesh-inset-row">
+                  <span class="mesh-inset-key">关联 VPS 公网 IP</span>
+                  <span class="mesh-inset-val"><code class="mono">${esc(node.linkedVps.publicIp)}</code></span>
+                </div>`
+              : ''
+          }
         </div>
         <div class="field">
-          <label>新设备名称 (givenName) *</label>
-          <input name="name" required class="mono" value="${esc(node.givenName || node.name)}" placeholder="例如：home-gateway" />
-          <span class="hint">建议使用小写字母、数字和连字符（符合 MagicDNS 主机名规范）</span>
+          <label>新自定义名称 (givenName) *</label>
+          <input id="mesh-rename-input" name="name" required class="mono" autocomplete="off" spellcheck="false" value="${esc(initialName)}" placeholder="例如：home-gateway" />
+          <div id="mesh-rename-rule-box" class="mesh-rename-rule-hint ${initialCheck.valid ? 'is-valid' : 'is-invalid'}">
+            <span id="mesh-rename-rule-msg">${initialCheck.valid ? '✓' : '⚠'} ${esc(initialCheck.reason)}</span>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-apply-dns-suggest" style="display:none;height:22px;padding:0 8px;font-size:11px;"></button>
+          </div>
+          <span class="hint">修改仅更新 Headscale 显示名称与 MagicDNS 主机名，不会改动设备本地原始主机名（${esc(node.name || '—')}）。</span>
         </div>
         <div class="modal-foot" style="margin:6px -20px -18px;">
           <button type="button" class="btn btn-tonal" id="btn-cancel-rename">取消</button>
-          <button type="submit" class="btn btn-primary" id="btn-submit-rename">保存新名称</button>
+          <button type="submit" class="btn btn-primary" id="btn-submit-rename" ${initialCheck.valid ? '' : 'disabled'}>保存新名称</button>
         </div>
       </form>
     `;
 
     openModal({
-      title: `修改设备名称 · ${node.givenName || node.name}`,
-      width: 440,
+      title: `重命名设备 · ${node.givenName || node.name}`,
+      width: 460,
       contentHtml,
       onMount(modalEl) {
-        modalEl.querySelector('#btn-cancel-rename')?.addEventListener('click', () => closeModal(false));
         const form = modalEl.querySelector('#mesh-rename-form');
+        const input = modalEl.querySelector('#mesh-rename-input');
+        const ruleBox = modalEl.querySelector('#mesh-rename-rule-box');
+        const ruleMsg = modalEl.querySelector('#mesh-rename-rule-msg');
+        const suggestBtn = modalEl.querySelector('#btn-apply-dns-suggest');
+        const submitBtn = modalEl.querySelector('#btn-submit-rename');
+
+        const syncRule = () => {
+          const check = validateHeadscaleDnsName(input?.value || '');
+          if (ruleBox) {
+            ruleBox.classList.toggle('is-valid', check.valid);
+            ruleBox.classList.toggle('is-invalid', !check.valid);
+          }
+          if (ruleMsg) {
+            ruleMsg.textContent = `${check.valid ? '✓' : '⚠'} ${check.reason}`;
+          }
+          if (suggestBtn) {
+            if (!check.valid && check.suggested && check.suggested !== String(input?.value || '').trim()) {
+              suggestBtn.style.display = '';
+              suggestBtn.textContent = `转为 ${check.suggested}`;
+              suggestBtn.dataset.suggested = check.suggested;
+            } else {
+              suggestBtn.style.display = 'none';
+            }
+          }
+          if (submitBtn) submitBtn.disabled = !check.valid;
+          return check;
+        };
+
+        input?.addEventListener('input', syncRule);
+        suggestBtn?.addEventListener('click', () => {
+          if (input && suggestBtn.dataset.suggested) {
+            input.value = suggestBtn.dataset.suggested;
+            syncRule();
+            input.focus();
+          }
+        });
+
+        modalEl.querySelector('#btn-cancel-rename')?.addEventListener('click', () => closeModal(false));
+
         form.addEventListener('submit', async (e) => {
           e.preventDefault();
           const newName = String(new FormData(form).get('name') || '').trim();
-          if (!newName) {
-            toast('请输入新设备名称', 'warn');
+          const check = validateHeadscaleDnsName(newName);
+          if (!check.valid) {
+            toast(check.reason, 'warn');
             return;
           }
-          const btn = modalEl.querySelector('#btn-submit-rename');
-          if (btn) {
-            btn.disabled = true;
-            btn.textContent = '提交中…';
+          if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.textContent = '提交中…';
           }
           try {
             await apiPost(`/api/mesh/nodes/${encodeURIComponent(node.id)}/rename`, { name: newName });
             toast(`设备已更名为「${newName}」`, 'ok');
             closeModal(false);
             await fetchOverview(true);
+            if (reopenDrawer) {
+              const updated = (state.data?.nodes || []).find((x) => String(x.id) === String(node.id));
+              if (updated) openNodeRouteDrawer(updated);
+            }
           } catch (err) {
             toast(err?.message || '修改设备名称失败', 'danger');
-            if (btn) {
-              btn.disabled = false;
-              btn.textContent = '保存新名称';
+            if (submitBtn) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = '保存新名称';
             }
           }
         });
+
+        syncRule();
+        input?.focus();
+        input?.select();
       },
     });
   }
 
+  function renderIpTypeBadge(item) {
+    if (item.type === 'tailscale_v4') return badgeHtml(item.label || 'Tailscale IPv4', 'accent');
+    if (item.type === 'tailscale_v6') return badgeHtml(item.label || 'Tailscale IPv6', 'indigo');
+    if (item.type === 'public_ip') return badgeHtml(item.label || '关联公网 IP', 'ok');
+    if (item.type === 'subnet') {
+      return `${badgeHtml(item.label || '子网网段', 'neutral')} ${item.approved ? badgeHtml('已审批', 'ok') : badgeHtml('待审批', 'warn')}`;
+    }
+    return badgeHtml(item.label || 'IP', 'neutral');
+  }
+
   function openNodeRouteDrawer(node) {
     const allRoutes = getAllNodeRoutes(node);
+    const allIps = getNodeAllIps(node);
     const approvedSet = new Set(Array.isArray(node.approvedRoutes) ? node.approvedRoutes : []);
     const pendingSet = new Set(Array.isArray(node.pendingRoutes) ? node.pendingRoutes : []);
+    const displayName = node.givenName || node.name || 'unnamed';
+    const rawHostname = node.name || displayName;
+    const visual = detectDeviceVisual(node);
+    const linkedVps = node.linkedVps || null;
+
+    const ipRowsHtml = allIps.length
+      ? allIps
+          .map(
+            (item) => `
+              <div class="mesh-ip-list-row">
+                <div class="mesh-ip-list-left">
+                  ${renderIpTypeBadge(item)}
+                  <span class="mesh-ip-list-val">${esc(item.value)}</span>
+                  ${
+                    item.meta
+                      ? `<button type="button" class="mesh-ip-pill is-domain mono" data-copy-ip="${esc(item.meta)}" title="点击复制关联域名 ${esc(item.meta)}" style="height:22px;padding:0 8px;font-size:10.5px;">${esc(item.meta)}</button>`
+                      : ''
+                  }
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-tonal btn-sm"
+                  data-copy-ip="${esc(item.value)}"
+                  style="height:26px;padding:0 9px;font-size:11px;flex-shrink:0;display:inline-flex;align-items:center;gap:4px;"
+                >
+                  ${ICONS.copy} <span>复制</span>
+                </button>
+              </div>
+            `
+          )
+          .join('')
+      : '<div class="mesh-ip-list-row"><span class="muted" style="font-size:12px;">暂无已分配的 IP 或子网网段</span></div>';
 
     const routesListHtml = allRoutes.length
       ? allRoutes
@@ -1168,34 +1399,100 @@ export async function renderView(containerEl, ctx = {}) {
 
     const contentHtml = `
       <div style="display:flex;flex-direction:column;gap:16px;">
-        <div class="form-grid" style="gap:10px;">
-          <div class="tonal-panel">
-            <div class="stat-mini-label">显示名 / 主机名</div>
-            <div style="font-weight:600;">${esc(node.givenName || node.name)}</div>
-            <div class="muted mono" style="font-size:11px;">${esc(node.name)}</div>
-          </div>
-          <div class="tonal-panel">
-            <div class="stat-mini-label">所属用户与状态</div>
-            <div style="display:flex;align-items:center;gap:6px;margin-top:3px;">
-              ${badgeHtml(node.user || 'default', 'accent')}
-              ${node.online ? badgeHtml('在线', 'ok') : badgeHtml('离线', 'neutral')}
+        <div class="mesh-drawer-hero">
+          <div style="display:flex;align-items:flex-start;gap:12px;min-width:0;flex:1;">
+            <div class="icon-tile tone-${visual.tone}" title="${esc(visual.role)}">${visual.icon}</div>
+            <div style="min-width:0;flex:1;">
+              <div class="mesh-name-row">
+                <strong class="mesh-given-name truncate" style="font-size:16.5px;">${esc(displayName)}</strong>
+                <button
+                  type="button"
+                  class="mesh-rename-btn"
+                  id="btn-drawer-quick-rename"
+                  title="一键修改设备自定义名称"
+                >
+                  ${ICONS.edit} <span>重命名</span>
+                </button>
+              </div>
+              <div class="mesh-hostname-line" style="margin-top:4px;">
+                <span class="mesh-hostname-label">设备名:</span>
+                <code class="mesh-hostname-val">${esc(rawHostname)}</code>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm"
+                  data-copy-ip="${esc(rawHostname)}"
+                  style="height:20px;padding:0 6px;font-size:10.5px;"
+                  title="复制原始设备主机名"
+                >复制</button>
+              </div>
             </div>
           </div>
-          <div class="tonal-panel">
-            <div class="stat-mini-label">Tailscale IPv4</div>
-            <div class="mono" style="font-size:13.5px;font-weight:600;margin-top:2px;">${esc(node.ipv4 || '—')}</div>
-          </div>
-          <div class="tonal-panel">
-            <div class="stat-mini-label">最后活跃时间</div>
-            <div style="font-size:12px;margin-top:3px;">${node.lastSeen ? esc(fmtDate(node.lastSeen)) : '—'}</div>
-          </div>
-          <div class="tonal-panel field-full">
-            <div class="stat-mini-label">Tailscale IPv6 / 注册方式 / 密钥到期</div>
-            <div class="mono muted" style="font-size:11.5px;word-break:break-all;margin-top:3px;">
-              ${esc(node.ipv6 || '—')} · ${esc(node.registerMethod || 'authkey')} · 到期 ${node.expiry ? esc(fmtDate(node.expiry)) : '无限制'}
-            </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            ${badgeHtml(node.user || 'default', 'accent')}
+            ${node.online ? badgeHtml('在线', 'ok') : badgeHtml('离线', 'neutral')}
           </div>
         </div>
+
+        <section class="mesh-inset-group">
+          <div class="mesh-inset-header">
+            <span class="mesh-inset-title">设备身份信息</span>
+            <span class="muted" style="font-size:11px;">Headscale ID #${esc(node.id)}</span>
+          </div>
+          <div class="mesh-inset-card">
+            <div class="mesh-inset-row">
+              <span class="mesh-inset-key">自定义名称 (givenName)</span>
+              <span class="mesh-inset-val">
+                <strong class="mono">${esc(displayName)}</strong>
+                <button type="button" class="mesh-rename-btn" data-drawer-rename-inline>
+                  ${ICONS.edit} <span>修改</span>
+                </button>
+              </span>
+            </div>
+            <div class="mesh-inset-row">
+              <span class="mesh-inset-key">原始设备主机名 (hostname)</span>
+              <span class="mesh-inset-val">
+                <code class="mono">${esc(rawHostname)}</code>
+                <button type="button" class="btn btn-ghost btn-sm" data-copy-ip="${esc(rawHostname)}" style="height:24px;padding:0 8px;font-size:11px;">复制</button>
+              </span>
+            </div>
+            <div class="mesh-inset-row">
+              <span class="mesh-inset-key">所属用户与活跃时间</span>
+              <span class="mesh-inset-val">
+                ${badgeHtml(node.user || 'default', 'accent')}
+                <span class="muted" style="font-size:11.5px;">${node.lastSeen ? esc(fmtDate(node.lastSeen)) : '—'}</span>
+              </span>
+            </div>
+            <div class="mesh-inset-row">
+              <span class="mesh-inset-key">注册方式与密钥到期</span>
+              <span class="mesh-inset-val" style="flex-wrap:wrap;">
+                <span title="${esc(node.registerMethod || '')}">${esc(formatRegisterMethod(node.registerMethod))}</span>
+                <span class="muted" style="font-size:11.5px;">· 到期 ${node.expiry ? esc(fmtDate(node.expiry)) : '无限制'}</span>
+              </span>
+            </div>
+            ${
+              linkedVps
+                ? `<div class="mesh-inset-row">
+                    <span class="mesh-inset-key">关联 VPS 资产</span>
+                    <span class="mesh-inset-val" style="flex-wrap:wrap;">
+                      <strong>${esc(linkedVps.name)}</strong>
+                      ${linkedVps.region ? badgeHtml(linkedVps.region, 'indigo') : ''}
+                      ${linkedVps.latencyMs > 0 ? `<span class="badge badge-ok mono">${esc(String(linkedVps.latencyMs))} ms</span>` : ''}
+                    </span>
+                  </div>`
+                : ''
+            }
+          </div>
+        </section>
+
+        <section class="mesh-inset-group">
+          <div class="mesh-inset-header">
+            <span class="mesh-inset-title">全部 IP 与网段清单</span>
+            <span class="badge badge-neutral mono">${allIps.length} 条记录</span>
+          </div>
+          <div class="mesh-inset-card">
+            ${ipRowsHtml}
+          </div>
+        </section>
 
         <form id="mesh-routes-form" style="display:flex;flex-direction:column;gap:12px;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
@@ -1216,7 +1513,7 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
 
           <div class="drawer-foot" style="margin:8px -20px -18px;">
-            <button type="button" class="btn btn-tonal" id="btn-drawer-rename-node" style="margin-right:auto;">重命名</button>
+            <button type="button" class="btn btn-tonal" id="btn-drawer-rename-node" style="margin-right:auto;">${ICONS.edit} 重命名设备</button>
             <button type="button" class="btn btn-tonal" id="btn-close-route-drawer">关闭</button>
             ${allRoutes.length ? '<button type="submit" class="btn btn-primary" id="btn-save-routes">保存路由审批</button>' : ''}
           </div>
@@ -1225,15 +1522,28 @@ export async function renderView(containerEl, ctx = {}) {
     `;
 
     openDrawer({
-      title: `设备详情与路由审批 · ${node.givenName || node.name}`,
-      subtitle: `${node.ipv4 || ''} · 用户 ${node.user || ''}`,
-      width: 580,
+      title: `设备身份与 IP 清单 · ${displayName}`,
+      subtitle: `设备名 ${rawHostname} · ${node.ipv4 || '—'} · 用户 ${node.user || 'default'}`,
+      width: 600,
       contentHtml,
       onMount(drawerEl) {
-        drawerEl.querySelector('#btn-close-route-drawer')?.addEventListener('click', () => closeDrawer(false));
-        drawerEl.querySelector('#btn-drawer-rename-node')?.addEventListener('click', () => {
+        const triggerRename = () => {
           closeDrawer(true);
-          openRenameModal(node);
+          openRenameModal(node, { reopenDrawer: true });
+        };
+
+        drawerEl.querySelector('#btn-close-route-drawer')?.addEventListener('click', () => closeDrawer(false));
+        drawerEl.querySelector('#btn-drawer-rename-node')?.addEventListener('click', triggerRename);
+        drawerEl.querySelector('#btn-drawer-quick-rename')?.addEventListener('click', triggerRename);
+        drawerEl.querySelectorAll('[data-drawer-rename-inline]').forEach((btn) => {
+          btn.addEventListener('click', triggerRename);
+        });
+
+        drawerEl.querySelectorAll('[data-copy-ip]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const val = btn.getAttribute('data-copy-ip');
+            if (val) copyText(val, `已复制 ${val}`);
+          });
         });
 
         const form = drawerEl.querySelector('#mesh-routes-form');
