@@ -169,7 +169,7 @@ export async function renderView(containerEl, ctx) {
             <div class="kpi-value mono tabular" id="kpiValProxy" style="margin-top:4px;">0</div>
           </div>
           <div class="bento-kpi-foot">
-            <span class="muted">全站反代报错与上游超时</span>
+            <span class="muted">全站反代报错与服务响应超时</span>
           </div>
         </button>
 

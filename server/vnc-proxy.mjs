@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
+import { VncAuthHandshake } from './vnc-auth.mjs';
 import { SESSION_COOKIE_NAME, safeEqualString } from './auth.mjs';
 import { isTrustedProxyIp, normalizeIp, parseCookies } from './http-utils.mjs';
 
@@ -692,15 +693,60 @@ export class VncProxyManager {
         return;
       }
 
-      if (trailing.length > 0) {
-        socket.write(trailing);
-      }
-      if (head && head.length > 0) {
-        upstreamSocket.write(head);
-      }
-
-      socket.pipe(upstreamSocket);
-      upstreamSocket.pipe(socket);
+      // PVE's WebSocket upgrade and RFB challenge authentication are separate.
+      // Replace the challenge response on the server, keeping the ticket private.
+      const relay = (target, source, bytes) => {
+        if (!bytes.length || target.destroyed) return;
+        if (!target.write(bytes)) {
+          source.pause();
+          target.once('drain', () => { if (!source.destroyed) source.resume(); });
+        }
+      };
+      const rfb = new VncAuthHandshake(entry.vncTicket, bytes => {
+        relay(upstreamSocket, socket, buildWsClientMaskedFrame(bytes));
+      });
+      let serverFrames = Buffer.alloc(0);
+      let clientFrames = Buffer.alloc(0);
+      const authTimer = setTimeout(() => { if (!rfb.done) teardown(); }, 15000);
+      authTimer.unref();
+      socket.once('close', () => clearTimeout(authTimer));
+      const onVncServer = (data) => {
+        relay(socket, upstreamSocket, data);
+        if (rfb.done) return;
+        try {
+          serverFrames = Buffer.concat([serverFrames, data]);
+          if (serverFrames.length > 65536) throw new Error('RFB handshake limit');
+          const parsed = parseWsFrames(serverFrames);
+          serverFrames = parsed.rest;
+          for (const frame of parsed.frames) {
+            if (frame.opcode === 0x02 || frame.opcode === 0x00) rfb.server(frame.payload);
+          }
+          if (rfb.done) { serverFrames = Buffer.alloc(0); clearTimeout(authTimer); }
+        } catch { teardown(); }
+      };
+      const onVncClient = (data) => {
+        try {
+          clientFrames = Buffer.concat([clientFrames, data]);
+          if (clientFrames.length > 16 * 1024 * 1024) throw new Error('VNC frame limit');
+          const parsed = parseWsFrames(clientFrames);
+          let offset = 0;
+          for (const frame of parsed.frames) {
+            if (frame.opcode === 0x02 || frame.opcode === 0x00) {
+              // Reframe fragments as complete binary messages: RFB is a byte stream.
+              rfb.client(frame.payload);
+            } else {
+              relay(upstreamSocket, socket, clientFrames.subarray(offset, offset + frame.totalLen));
+            }
+            offset += frame.totalLen;
+          }
+          clientFrames = parsed.rest;
+          if (rfb.done) { serverFrames = Buffer.alloc(0); clearTimeout(authTimer); }
+        } catch { teardown(); }
+      };
+      upstreamSocket.on('data', onVncServer);
+      socket.on('data', onVncClient);
+      if (trailing.length) onVncServer(trailing);
+      if (head?.length) onVncClient(head);
     };
 
     upstreamSocket.on('data', onUpstreamData);

@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node server/index.mjs",
-    "test": "node tests/e2e.test.mjs"
+    "test": "node --test tests/vnc-auth.test.mjs && node tests/e2e.test.mjs"
   },
   "keywords": [
     "homelab",

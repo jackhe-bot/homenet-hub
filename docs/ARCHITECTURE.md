@@ -76,7 +76,9 @@ homenet-hub/
 │           ├── logs.js           # 统一异常与安全日志中心（7 天滚动 + 攻击/标星永久留存）
 │           └── settings.js       # 外观主题、全局策略、管理员改密、Webhook 文档与审计检索
 └── tests/
-    └── e2e.test.mjs              # 端到端集成与安全防线测试
+    ├── e2e.test.mjs              # 端到端集成与安全防线测试
+    ├── vnc-auth.test.mjs         # RFB 认证、分片及首帧图像回归
+    └── rfb-test-client.mjs       # 测试用完整 RFB 握手与 Raw 首帧读取
 ```
 
 ### 2.1 后端请求分发与安全管线
@@ -324,6 +326,7 @@ erDiagram
   3. **内置存储删除硬拦截 (`BUILTIN_STORAGES`)**：`deleteStorage()` 拒绝删除 `local` 与 `local-lvm`（返回 `400 Cannot delete built-in storage`）。
   4. **核心服务重启白名单 (`CORE_SERVICE_SET`)**：`restartNodeService()` 仅允许重启 `pveproxy`、`pvedaemon`、`pvestatd`、`pve-cluster`、`sshd`、`cron`、`corosync` 七项精选服务，拒绝任意其他 systemd 单元。
 - **零依赖安全 WebSocket VNC 与原生 Web 终端 (`server/vnc-proxy.mjs` + `public/js/vnc-client.js` + `public/js/term-client.js`)**：
+  - **服务端 VNC 认证**：`server/vnc-auth.mjs` 观察 RFB 3.3/3.7/3.8 握手，使用仅保留在服务端的 PVE Ticket 计算挑战应答，替换浏览器发来的应答；兼容跨 TCP、WebSocket 分片和无密码认证。握手设有 15 秒超时及缓冲上限，浏览器不接收票据。`npm test` 包含实际 WebSocket 代理的认证成功与首帧图像检查，不能仅凭 HTTP 101 或 RFB 协议头认定控制台可用。
   - **统一两阶段会话签发**：管理员浏览器携带活跃 `homenet_session` Cookie 调用 `POST /api/pve/nodes/:node/:type/:vmid/vnc-session`（VNC）或 `POST /api/pve/nodes/:node/term-session`（宿主机 `type='node'` 或 LXC `type='lxc'` 终端），拒绝无浏览器会话的静态 `ADMIN_TOKEN` 调用；后端校验对应权限后向 PVE 申请 `vncproxy` / `termproxy` 获取 `port` 与 `ticket`，生成 24 字节随机 `base64url` 一次性令牌（TTL **30 秒**），仅向前端返回 `{ wsPath: '/api/pve/vnc-ws/<token>' | '/api/pve/term-ws/<token>', expiresInSec, ...displayMeta }`，**严禁返回 `PVE_API_TOKEN`、`ticket`、`termUser` 或内网 `PVE_URL`**。
   - **原生 RFC 6455 双向中继与服务端终端票据注入**：`VncProxyManager.handleUpgrade()` 经原生 `node:tls` / `node:net` 向目标 PVE 的 `/api2/json/nodes/{node}[/{type}/{vmid}]/vncwebsocket` 发起 RFC 6455 握手，在服务端注入 `Authorization: PVEAPIToken=<token>` 并校验 `101` 与 `Sec-WebSocket-Accept`（8 秒超时）；对于 `kind === 'term'`，上游握手成功后立即由服务端构造掩码二进制帧发送 `${termUser}:${ticket}\n` 完成 `termproxy` 认证，并拦截剥离 PVE 返回的 2 字节 `OK` 确认帧后再透传终端字节流，两侧施加 **15 分钟**空闲超时并在进程退出时由 `vncProxy.stop()` 统一回收。
   - **前端零依赖双客户端**：`public/js/vnc-client.js` 实现 RFB 3.8 Canvas 解码（FIPS 46-3 DES / Raw / CopyRect / 原生 `DecompressionStream` Zlib / DesktopSize）；`public/js/term-client.js` 实现零依赖轻量 ANSI 终端渲染器与 PVE `termproxy` 帧协议（输入 `0:<utf8ByteLen>:<text>`、窗口变更 `1:<cols>:<rows>:`、每 25 秒保活 `2`），均严格满足 `script-src 'self'` CSP 并内置 `DEMO_MODE` 交互模拟。

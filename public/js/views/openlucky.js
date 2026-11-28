@@ -1143,7 +1143,7 @@ export async function renderView(containerEl, ctx = {}) {
           const st = isUnassigned ? { color: '#94A3B8' } : getAutoStyle(host);
           return {
             key: host,
-            label: isUnassigned ? '未指定上游主机' : host,
+            label: isUnassigned ? '未指定服务主机' : host,
             color: st.color,
             isHost: !isUnassigned,
             items,
@@ -1207,7 +1207,7 @@ export async function renderView(containerEl, ctx = {}) {
           const st = isUnassigned ? { color: '#94A3B8' } : getAutoStyle(host);
           return {
             key: host,
-            label: isUnassigned ? '未指定上游主机' : host,
+            label: isUnassigned ? '未指定服务主机' : host,
             color: st.color,
             isHost: !isUnassigned,
             items,
@@ -1645,7 +1645,7 @@ export async function renderView(containerEl, ctx = {}) {
               <div class="seg-control ol-seg-compact" id="ol-group-by-seg" aria-label="表内组织维度">
                 <button type="button" class="${state.groupBy === 'flat' ? 'active' : ''}" data-ol-groupby="flat">全部平铺</button>
                 <button type="button" class="${state.groupBy === 'group' ? 'active' : ''}" data-ol-groupby="group">按服务分组</button>
-                <button type="button" class="${state.groupBy === 'host' ? 'active' : ''}" data-ol-groupby="host">按上游主机 IP</button>
+                <button type="button" class="${state.groupBy === 'host' ? 'active' : ''}" data-ol-groupby="host">按服务主机 IP</button>
               </div>
               <div id="ol-collapse-btn-slot">${buildCollapseBtnHtml()}</div>
             </div>
@@ -1662,7 +1662,7 @@ export async function renderView(containerEl, ctx = {}) {
               <div class="search-box" style="position:relative;width:290px;max-width:100%;">
                 ${ICONS.search}
                 <input id="ol-search" type="search" autocomplete="off" spellcheck="false"
-                  placeholder="搜索规则名、域名、上游 IP 或分组…" value="${esc(state.search)}" />
+                  placeholder="搜索规则名、域名、服务 IP 或分组…" value="${esc(state.search)}" />
               </div>
 
               <div class="chip-row" id="ol-scenario-chips" style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
@@ -1987,8 +1987,8 @@ export async function renderView(containerEl, ctx = {}) {
     if (!parsed) return `<span class="muted mono" style="font-size:11.5px;">—</span>`;
     return `
       <button type="button" class="ol-target-line ${extraCls}" data-copy-target="${esc(parsed.raw)}"
-        title="点击复制上游地址：${esc(parsed.raw)}">
-        ${parsed.isHttps ? `<span class="ol-https-lock" title="HTTPS 上游">${ICONS.lock}</span>` : ''}
+        title="点击复制服务地址：${esc(parsed.raw)}">
+        ${parsed.isHttps ? `<span class="ol-https-lock" title="HTTPS 服务">${ICONS.lock}</span>` : ''}
         <span class="truncate">${esc(parsed.compact)}</span>
       </button>
     `;
@@ -2071,7 +2071,7 @@ export async function renderView(containerEl, ctx = {}) {
             复制 HTTPS 访问地址
           </button>
           <button type="button" class="popover-item" data-menu-action="copy-target" data-target="${esc(getEffectiveUpstream(rule))}">
-            ${rule.viaWaf && rule.wafRealUpstream ? '复制真实后端地址' : '复制上游目标地址'}
+            ${rule.viaWaf && rule.wafRealUpstream ? '复制真实后端地址' : '复制服务地址'}
           </button>
           <div class="popover-sep"></div>
           ${
@@ -2277,7 +2277,7 @@ export async function renderView(containerEl, ctx = {}) {
             ${allChecked ? 'checked' : ''} data-indeterminate="${someChecked ? '1' : '0'}" />
         </label>
         <div>${renderSortButtonHtml('domain', '规则名 / 域名')}</div>
-        <div>${renderSortButtonHtml('target', '上游目标')}</div>
+        <div>${renderSortButtonHtml('target', '服务地址')}</div>
         <div>${isHome ? 'WAF 防护' : '安全与 WAF'}</div>
         <div>服务分组</div>
         <div>${renderSortButtonHtml('certDays', 'SSL 证书')}</div>
@@ -3046,7 +3046,7 @@ export async function renderView(containerEl, ctx = {}) {
                           <button type="button" class="btn btn-tonal btn-sm"
                             data-toggle-waf-rule="${esc(r.id)}" data-waf-next="0"
                             ${busy ? 'disabled' : ''}
-                            title="零中断切回直连上游（自动先改 OpenLucky 再移除 WAF 路由，写前自动备份）">
+                            title="零中断切回直接连接服务（自动先改 OpenLucky 再移除 WAF 路由，写前自动备份）">
                             ${busy ? '切换中…' : '关闭 WAF（切回直连）'}
                           </button>
                         `;
@@ -4502,8 +4502,8 @@ export async function renderView(containerEl, ctx = {}) {
         <div style="display:flex;flex-direction:column;gap:10px;">
           <div id="ol-same-target-bar" class="field-inline" style="display:${initHasDefault && initHasHome ? 'flex' : 'none'};border-radius:12px;">
             <div>
-              <div style="font-size:12.5px;font-weight:600;color:var(--text-primary);">内外网共用同一上游地址</div>
-              <div class="muted" style="font-size:11px;">关闭后可为公网与内网分别指定不同上游（内外分流）</div>
+              <div style="font-size:12.5px;font-weight:600;color:var(--text-primary);">内外网共用同一服务地址</div>
+              <div class="muted" style="font-size:11px;">关闭后可为公网与内网分别指定不同服务地址（内外分流）</div>
             </div>
             <label class="switch">
               <input type="checkbox" id="ol-same-target" ${initSameTarget ? 'checked' : ''} />
@@ -4512,7 +4512,7 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
 
           <div id="ol-shared-target-wrap" class="field" style="display:${initHasDefault && initHasHome && initSameTarget ? '' : 'none'};">
-            <label>共用上游目标地址 *</label>
+            <label>共用服务地址 *</label>
             <input name="sharedTarget" class="mono" value="${esc(initDefTarget || initHomeTarget)}" placeholder="http://10.0.0.20:5000" />
           </div>
 
@@ -4558,7 +4558,7 @@ export async function renderView(containerEl, ctx = {}) {
             </div>
 
             <div class="field">
-              <label>上游协议版本</label>
+              <label>服务连接协议</label>
               <select name="upstreamProtocol">
                 ${['auto', 'http1.1', 'h2c', 'http2']
                   .map((p) => `<option value="${p}" ${baseOpts.upstreamProtocol === p ? 'selected' : ''}>${p}</option>`)
@@ -4750,7 +4750,7 @@ export async function renderView(containerEl, ctx = {}) {
           const up = form.querySelector('[name="upstreamProtocol"]')?.value || 'auto';
           const ct = form.querySelector('[name="connectTimeoutSec"]')?.value || '15';
           const rt = form.querySelector('[name="responseTimeoutSec"]')?.value || '60';
-          parts.push(`上游 ${up}`);
+          parts.push(`服务地址 ${up}`);
           parts.push(`${ct}s/${rt}s`);
           advSummaryEl.textContent = `高级协议与超时 · ${parts.join(' · ')}`;
         }
@@ -4795,7 +4795,7 @@ export async function renderView(containerEl, ctx = {}) {
                 ${esc(active ? midText : exists ? '已停用' : '未配置')}
               </span>
               <span class="muted">→</span>
-              <span class="mono" style="color:${active ? 'var(--accent)' : 'var(--text-muted)'};">🎯 ${esc(active ? shortTarget(targetUrl) || '待填上游' : '—')}</span>
+              <span class="mono" style="color:${active ? 'var(--accent)' : 'var(--text-muted)'};">🎯 ${esc(active ? shortTarget(targetUrl) || '待填服务地址' : '—')}</span>
             </div>
           `;
 

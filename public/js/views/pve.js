@@ -2499,7 +2499,7 @@ export async function renderView(containerEl, ctx = {}) {
 
         activeVncClient = new VncClient(canvas, {
           wsUrl: wsPath,
-          password: session?.vncTicket || '',
+          // The server completes PVE challenge authentication; no ticket reaches JS.
           demoMode: isDemo,
           vmLabel,
           onStateChange: (st, detail) => setStatusUi(st, detail),
