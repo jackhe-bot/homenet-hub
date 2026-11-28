@@ -102,6 +102,7 @@ flowchart LR
 erDiagram
   users ||--o{ sessions : "creates (user_id)"
   vps_nodes }o--o{ subscriptions : "referenced by node_ids_json"
+  subscriptions ||--o{ subscription_devices : "tracks (subscription_id)"
 
   users {
     TEXT id PK
@@ -152,9 +153,23 @@ erDiagram
     INTEGER quota_bytes
     INTEGER upload_bytes
     INTEGER download_bytes
+    INTEGER max_devices
     TEXT expire_at
     TEXT node_ids_json
     TEXT rule_template
+    INTEGER pull_count
+  }
+
+  subscription_devices {
+    TEXT id PK
+    TEXT subscription_id FK
+    TEXT fingerprint
+    TEXT device_name
+    TEXT client_app
+    TEXT ip
+    TEXT user_agent
+    TEXT first_seen_at
+    TEXT last_seen_at
     INTEGER pull_count
   }
 
@@ -191,10 +206,22 @@ erDiagram
 | `users` | 本地管理员账号存储 | `username` 唯一约束；`password_hash` 仅保存 `scrypt$<salt>$<hex>` 派生值 |
 | `sessions` | 登录会话持久化 | 索引 `idx_sessions_user`、`idx_sessions_expires`；记录 `auth_method`（`password` / `oidc`），读取时惰性清理且调度器每 60s 定期裁剪过期会话 |
 | `vps_nodes` | VPS 代理节点元信息、配额、探针状态与适配器凭据 | 常规读接口 `listNodes()` 仅返回脱敏掩码 `staticCredentialMasked` 与布尔标记 `hasStaticCredential` / `hasAdapterSecret`；仅 YAML 生成与适配器调用内部使用 `listNodesWithSecrets()`；删除节点时在事务中同步清理所有 `subscriptions.node_ids_json` 的悬空引用 |
-| `subscriptions` | Clash 订阅实例、流量配额、状态与绑定节点 | `token` 唯一索引 `idx_sub_token`；支持令牌轮换（`rotate-token` 立即失效旧链接）与多状态机（`active` / `paused` / `exhausted` / `expired`） |
+| `subscriptions` | Clash 订阅实例、流量配额、设备上限、状态与绑定节点 | `token` 唯一索引 `idx_sub_token`；新增 `max_devices` 列（`0` 为不限制）；支持令牌轮换（`rotate-token` 立即失效旧链接）与多状态机（`active` / `paused` / `exhausted` / `expired`） |
+| `subscription_devices` | 单订阅活跃与历史客户端设备指纹台账 | 外键关联 `subscriptions(id)`（级联删除），复合索引覆盖 `(subscription_id, fingerprint)` 与 `last_seen_at`；配合全局设置 `deviceWindowHours` 统计活跃设备数、执行订阅拉取端门控并支持单台踢出或批量清空 |
 | `traffic_samples` | 24 小时（`h24`）与 7 天（`d7`）聚合流量桶 | 复合主键 `(bucket_type, bucket_label)`，由 Webhook 与手动记账原子累加 |
 | `audit_logs` | 跨模块操作审计流水 | 索引 `idx_audit_module`、`idx_audit_created`；记录操作人、模块、动作、目标、摘要与执行结果，严禁记录明文密钥或密码 |
-| `settings` | 全局键值对配置 | 以 `value_json` 存储，更新时严格按 `DEFAULT_SETTINGS` 键白名单过滤，防止非法键注入 |
+| `settings` | 全局键值对配置 | 以 `value_json` 存储，更新时严格按 `DEFAULT_SETTINGS` 键白名单过滤（含 `deviceWindowHours`，默认 `24`，`0` 表示持久绑定直到手动踢出），防止非法键注入 |
+
+### 核心订阅与设备限制 API 概览
+
+| 方法与路径 | 鉴权 | 说明 |
+| --- | --- | --- |
+| `POST /api/subscriptions` / `PATCH /api/subscriptions/:id` | 管理员 | 创建或更新订阅，支持配置 `maxDevices`（`0` 表示不限制）；绑定 `3x-ui` 适配器节点时自动同步 `limitIp` |
+| `GET /api/subscriptions/:id/devices` | 管理员 | 获取指定订阅的活跃与历史设备列表（含 `clientApp`、`deviceName`、`ip`、`pullCount`、`active`）、`activeCount`、`maxDevices` 与 `deviceWindowHours` |
+| `DELETE /api/subscriptions/:id/devices/:deviceId` | 管理员 | 一键踢出指定设备并释放设备槽位，返回更新后的 `activeCount` |
+| `POST /api/subscriptions/:id/devices/clear` | 管理员 | 清空该订阅下全部已登记设备记录，返回 `removed` 计数 |
+| `GET /api/share/:token` | 公开脱敏 | 返回访客订阅状态、配额、脱敏节点列表，以及 `subscription.maxDevices` 与 `subscription.activeDeviceCount` |
+| `GET /api/settings` / `PATCH /api/settings` | 管理员 | 读取或更新全局策略，包含设备活跃判定窗口 `deviceWindowHours`（默认 `24` 小时，`0` 表示持久绑定） |
 
 ---
 

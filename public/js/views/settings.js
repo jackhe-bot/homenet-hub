@@ -225,6 +225,11 @@ export async function renderView(containerEl, ctx) {
           </div>
 
           <div class="field">
+            <label for="cfgDeviceWindowHours">设备活跃判定窗口 (小时) <span class="hint">默认 24 小时，填 0 为持久绑定直到手动踢出</span></label>
+            <input id="cfgDeviceWindowHours" name="deviceWindowHours" type="number" min="0" max="8760" step="1" value="${esc(settings.deviceWindowHours ?? 24)}" />
+          </div>
+
+          <div class="field">
             <label for="cfgOpenluckyUrl">OpenLucky 控制台公开地址 <span class="hint">用于模块内快捷跳转</span></label>
             <input id="cfgOpenluckyUrl" name="openluckyPublicUrl" type="url" placeholder="https://lucky.example.com" value="${esc(settings.openluckyPublicUrl || '')}" />
           </div>
@@ -371,11 +376,17 @@ export async function renderView(containerEl, ctx) {
       const btn = containerEl.querySelector('#btnSaveSettings');
       btn.disabled = true;
       try {
+        const rawDeviceWindow = containerEl.querySelector('#cfgDeviceWindowHours')?.value;
+        const parsedDeviceWindow = rawDeviceWindow === '' || rawDeviceWindow === undefined ? 24 : Number(rawDeviceWindow);
+        const deviceWindowHours =
+          Number.isFinite(parsedDeviceWindow) && parsedDeviceWindow >= 0 ? Math.floor(parsedDeviceWindow) : 24;
+
         const payload = {
           baseUrl: containerEl.querySelector('#cfgBaseUrl').value.trim(),
           profileUpdateInterval: Number(containerEl.querySelector('#cfgProfileInterval').value) || 12,
           blockedSubBehavior: containerEl.querySelector('#cfgBlockedBehavior').value,
           probeIntervalMin: Number(containerEl.querySelector('#cfgProbeInterval').value) || 15,
+          deviceWindowHours,
           openluckyPublicUrl: containerEl.querySelector('#cfgOpenluckyUrl').value.trim(),
           headplanePublicUrl: containerEl.querySelector('#cfgHeadplaneUrl').value.trim(),
           autoCircuitBreak: containerEl.querySelector('#cfgAutoBreak').checked,

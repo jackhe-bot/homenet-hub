@@ -6,7 +6,10 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
+import { DatabaseSync } from 'node:sqlite';
+
 import { createApp } from '../server/index.mjs';
+import { createNodeAdapter } from '../server/adapters/vps-providers.mjs';
 
 const tests = [];
 function test(name, fn) {
@@ -606,6 +609,15 @@ test('Demo mode: Headscale whitelist & 6-platform commands, OpenLucky pre-write 
     assert.ok(backupsList.json.backups.length >= 4);
 
     // --- Overview, Settings, Audit Logs, Export, Path Traversal ---
+    const demoSubs = await reqJson(baseUrl, '/api/subscriptions', { cookie });
+    assert.equal(demoSubs.status, 200);
+    const mainDemoSub = demoSubs.json.subscriptions.find((s) => s.id === 'sub_main_demo');
+    const mobileDemoSub = demoSubs.json.subscriptions.find((s) => s.id === 'sub_mobile_demo');
+    assert.equal(mainDemoSub.maxDevices, 3);
+    assert.equal(mainDemoSub.activeDeviceCount, 2);
+    assert.equal(mobileDemoSub.maxDevices, 2);
+    assert.equal(mobileDemoSub.activeDeviceCount, 1);
+
     const ov = await reqJson(baseUrl, '/api/overview', { cookie });
     assert.equal(ov.status, 200);
     assert.equal(ov.json.summary.vpsTotal, 3);
@@ -742,6 +754,365 @@ test('OIDC PKCE S256 login + callback + allowlist enforcement', async () => {
     assert.equal(st.json.user.username, 'admin');
   } finally {
     mockOidc.close();
+    await app.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+// =============================================================================
+// 5. Subscription Concurrent Device Limit, Tracking, Kick, Clear, 3x-ui Sync & DB Migration
+// =============================================================================
+test('Device limit & tracking: maxDevices enforcement, fallback notice, kick, clear, 3x-ui sync, webhook, settings & DB migration', async () => {
+  const dataDir = makeTempDir();
+  const dbPath = path.join(dataDir, 'homenet-hub.sqlite');
+
+  // 5a. Pre-create legacy subscriptions table WITHOUT max_devices to verify zero-data-loss migration
+  {
+    const legacyDb = new DatabaseSync(dbPath);
+    legacyDb.exec(`
+      CREATE TABLE subscriptions (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL DEFAULT '',
+        token TEXT NOT NULL UNIQUE,
+        uuid TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        quota_bytes INTEGER NOT NULL DEFAULT 536870912000,
+        upload_bytes INTEGER NOT NULL DEFAULT 0,
+        download_bytes INTEGER NOT NULL DEFAULT 0,
+        expire_at TEXT,
+        node_ids_json TEXT NOT NULL DEFAULT '[]',
+        rule_template TEXT NOT NULL DEFAULT 'standard',
+        pull_count INTEGER NOT NULL DEFAULT 0,
+        last_pull_at TEXT,
+        revoked_at TEXT,
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO subscriptions (
+        id, name, email, token, uuid, status, quota_bytes, created_at, updated_at
+      ) VALUES (
+        'sub_legacy_keep', 'Legacy-Sub', 'legacy@example.com', 'legacy_tok_001',
+        '00000000-0000-4000-8000-000000000099', 'active', 1073741824,
+        '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+      );
+    `);
+    legacyDb.close();
+  }
+
+  // Start mock 3x-ui server to verify syncDeviceLimit(subscription)
+  const syncedUpdates = [];
+  let mock3xuiClientUuid = '';
+  const mock3xui = http.createServer(async (req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'POST' && u.pathname === '/login') {
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Set-Cookie': '3x-ui=mock-cookie-abc; Path=/',
+      });
+      res.end(JSON.stringify({ success: true }));
+      return;
+    }
+    if (req.method === 'GET' && u.pathname === '/panel/api/inbounds/get/7') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          success: true,
+          obj: {
+            id: 7,
+            settings: JSON.stringify({
+              clients: [
+                {
+                  id: mock3xuiClientUuid,
+                  email: 'devlimit@example.com',
+                  enable: true,
+                  limitIp: 0,
+                },
+              ],
+            }),
+          },
+        })
+      );
+      return;
+    }
+    if (req.method === 'POST' && u.pathname.startsWith('/panel/api/inbounds/updateClient/')) {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const parsedSettings = JSON.parse(payload.settings);
+      syncedUpdates.push({
+        pathname: u.pathname,
+        inboundId: payload.id,
+        client: parsedSettings.clients[0],
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: true }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => mock3xui.listen(0, '127.0.0.1', resolve));
+  const mock3xuiUrl = `http://127.0.0.1:${mock3xui.address().port}`;
+
+  const app = createApp({
+    skipDotEnv: true,
+    PORT: 0,
+    HOST: '127.0.0.1',
+    DATA_DIR: dataDir,
+    DEMO_MODE: 'false',
+    ADMIN_USERNAME: 'admin',
+    ADMIN_PASSWORD: 'DeviceLimit#123',
+    WEBHOOK_SECRET: 'wh-dev-secret',
+    ENABLE_SCHEDULER: 'false',
+  });
+
+  const { port } = await app.start();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const login = await reqJson(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { username: 'admin', password: 'DeviceLimit#123' },
+    });
+    assert.equal(login.status, 200);
+    const cookie = `homenet_session=${login.cookies.homenet_session}`;
+
+    // Verify legacy row survived migration with default maxDevices = 0 and activeDeviceCount = 0
+    const subListInit = await reqJson(baseUrl, '/api/subscriptions', { cookie });
+    assert.equal(subListInit.status, 200);
+    const legacyRow = subListInit.json.subscriptions.find((s) => s.id === 'sub_legacy_keep');
+    assert.ok(legacyRow, 'Legacy subscription must be preserved after schema migration');
+    assert.equal(legacyRow.maxDevices, 0);
+    assert.equal(legacyRow.activeDeviceCount, 0);
+
+    // Non-3x-ui adapters return control-plane-only for syncDeviceLimit
+    const manualSync = await createNodeAdapter({ adapterType: 'manual' }).syncDeviceLimit(legacyRow);
+    assert.deepEqual(manualSync, { ok: true, mode: 'control-plane-only' });
+    const xraySync = await createNodeAdapter({ adapterType: 'xray-stats' }).syncDeviceLimit(legacyRow);
+    assert.deepEqual(xraySync, { ok: true, mode: 'control-plane-only' });
+    const whSync = await createNodeAdapter({ adapterType: 'webhook' }).syncDeviceLimit(legacyRow);
+    assert.deepEqual(whSync, { ok: true, mode: 'control-plane-only' });
+
+    // Create a 3x-ui node pointing to mock server
+    const nodeRes = await reqJson(baseUrl, '/api/vps/nodes', {
+      method: 'POST',
+      cookie,
+      body: {
+        name: 'Mock-3xUI-Node',
+        region: 'HK',
+        domain: 'hk.example.com',
+        publicIp: '203.0.113.20',
+        port: 443,
+        protocol: 'vless',
+        credentialMode: 'per_subscription',
+        adapterType: '3x-ui',
+        adapterEndpoint: mock3xuiUrl,
+        adapterInboundId: 7,
+        adapterUsername: 'admin',
+        adapterSecret: 'mock-pass',
+      },
+    });
+    assert.equal(nodeRes.status, 201);
+    const node = nodeRes.json.node;
+
+    // Create subscription with maxDevices: 2
+    const subRes = await reqJson(baseUrl, '/api/subscriptions', {
+      method: 'POST',
+      cookie,
+      body: {
+        name: 'Device-Limited-Sub',
+        email: 'devlimit@example.com',
+        quotaBytes: 200 * 1024 * 1024,
+        nodeIds: [node.id],
+        maxDevices: 2,
+      },
+    });
+    assert.equal(subRes.status, 201);
+    const sub = subRes.json.subscription;
+    mock3xuiClientUuid = sub.uuid;
+    assert.equal(sub.maxDevices, 2);
+    assert.equal(sub.activeDeviceCount, 0);
+
+    // 1. Device A pulls -> 200 (active 1/2)
+    const pullA1 = await reqJson(baseUrl, `/sub/${sub.token}`, {
+      headers: {
+        'X-HWID': 'hwid-device-A',
+        'User-Agent': 'clash-verge/v2.0.1',
+      },
+    });
+    assert.equal(pullA1.status, 200);
+    assert.equal(pullA1.headers.get('x-device-limit'), '2');
+    assert.equal(pullA1.headers.get('x-active-devices'), '1');
+    assert.equal(pullA1.headers.get('x-subscription-status'), 'active');
+
+    // 2. Device B pulls -> 200 (active 2/2)
+    const pullB1 = await reqJson(baseUrl, `/sub/${sub.token}`, {
+      headers: {
+        'X-Device-Id': 'devid-device-B',
+        'User-Agent': 'Shadowrocket/2260 CFNetwork/1498',
+      },
+    });
+    assert.equal(pullB1.status, 200);
+    assert.equal(pullB1.headers.get('x-device-limit'), '2');
+    assert.equal(pullB1.headers.get('x-active-devices'), '2');
+
+    // 3. Device A pulls repeatedly -> 200 (still active 2/2)
+    const pullA2 = await reqJson(baseUrl, `/sub/${sub.token}`, {
+      headers: {
+        'X-HWID': 'hwid-device-A',
+        'User-Agent': 'clash-verge/v2.0.1',
+      },
+    });
+    assert.equal(pullA2.status, 200);
+    assert.equal(pullA2.headers.get('x-active-devices'), '2');
+
+    // 4. Device C pulls -> 403 device_limit_exceeded
+    const pullCBlocked = await reqJson(baseUrl, `/sub/${sub.token}?device=query-device-C`, {
+      headers: { 'User-Agent': 'FlClash/v0.8.2' },
+    });
+    assert.equal(pullCBlocked.status, 403);
+    assert.equal(pullCBlocked.json.error, 'device_limit_exceeded');
+    assert.equal(pullCBlocked.json.activeDevices, 2);
+    assert.equal(pullCBlocked.json.maxDevices, 2);
+    assert.equal(pullCBlocked.headers.get('x-subscription-status'), 'device_limit');
+    assert.equal(pullCBlocked.headers.get('x-device-limit'), '2');
+    assert.equal(pullCBlocked.headers.get('x-active-devices'), '2');
+    assert.ok(pullCBlocked.headers.get('subscription-userinfo'));
+
+    // 5. Device C pulls with ?fallback=notice -> 200 Chinese notice YAML
+    const pullCFallback = await reqJson(
+      baseUrl,
+      `/sub/${sub.token}?device=query-device-C&fallback=notice`,
+      { headers: { 'User-Agent': 'FlClash/v0.8.2' } }
+    );
+    assert.equal(pullCFallback.status, 200);
+    assert.equal(pullCFallback.headers.get('x-subscription-status'), 'device_limit');
+    assert.ok(pullCFallback.text.includes('已达同时设备上限 (2/2)'));
+    assert.ok(pullCFallback.text.includes('MATCH,DIRECT'));
+
+    // Verify public share endpoint exposes maxDevices & activeDeviceCount, NOT IPs or UAs
+    const shareRes = await reqJson(baseUrl, `/api/share/${sub.token}`);
+    assert.equal(shareRes.status, 200);
+    assert.equal(shareRes.json.subscription.maxDevices, 2);
+    assert.equal(shareRes.json.subscription.activeDeviceCount, 2);
+    assert.ok(!shareRes.text.includes('clash-verge'), 'Public share must not leak device UA');
+    assert.ok(!shareRes.text.includes('hwid-device-A'), 'Public share must not leak device fingerprint');
+
+    // Verify admin device list has only Device A & B (Device C was NOT inserted)
+    const devList1 = await reqJson(baseUrl, `/api/subscriptions/${sub.id}/devices`, { cookie });
+    assert.equal(devList1.status, 200);
+    assert.equal(devList1.json.activeCount, 2);
+    assert.equal(devList1.json.maxDevices, 2);
+    assert.equal(devList1.json.deviceWindowHours, 24);
+    assert.equal(devList1.json.devices.length, 2);
+    const devA = devList1.json.devices.find((d) => d.deviceFingerprint === 'hwid-device-A');
+    const devB = devList1.json.devices.find((d) => d.deviceFingerprint === 'devid-device-B');
+    assert.ok(devA && devA.active && devA.pullCount === 2 && devA.clientApp === 'Clash Verge');
+    assert.ok(devB && devB.active && devB.clientApp === 'Shadowrocket');
+
+    // 6. Kick Device B -> activeCount drops to 1 -> Device C pull now succeeds (200)!
+    const kickB = await reqJson(baseUrl, `/api/subscriptions/${sub.id}/devices/${devB.id}`, {
+      method: 'DELETE',
+      cookie,
+    });
+    assert.equal(kickB.status, 200);
+    assert.equal(kickB.json.ok, true);
+    assert.equal(kickB.json.activeCount, 1);
+
+    const pullCSuccess = await reqJson(baseUrl, `/sub/${sub.token}?device=query-device-C`, {
+      headers: { 'User-Agent': 'FlClash/v0.8.2' },
+    });
+    assert.equal(pullCSuccess.status, 200);
+    assert.equal(pullCSuccess.headers.get('x-active-devices'), '2');
+
+    // 7. PATCH maxDevices -> 5 (triggers 3x-ui syncDeviceLimit) -> new UA+IP device D succeeds
+    const patchTo5 = await reqJson(baseUrl, `/api/subscriptions/${sub.id}`, {
+      method: 'PATCH',
+      cookie,
+      body: { maxDevices: 5 },
+    });
+    assert.equal(patchTo5.status, 200);
+    assert.equal(patchTo5.json.subscription.maxDevices, 5);
+    assert.equal(syncedUpdates.length, 1);
+    assert.equal(syncedUpdates[0].client.limitIp, 5);
+    assert.ok(syncedUpdates[0].pathname.includes(sub.uuid));
+
+    const pullD = await reqJson(baseUrl, `/sub/${sub.token}`, {
+      headers: { 'User-Agent': 'Surge/5.0' },
+    });
+    assert.equal(pullD.status, 200);
+    assert.equal(pullD.headers.get('x-device-limit'), '5');
+    assert.equal(pullD.headers.get('x-active-devices'), '3');
+
+    // 8. PATCH maxDevices -> 0 (unlimited)
+    const patchTo0 = await reqJson(baseUrl, `/api/subscriptions/${sub.id}`, {
+      method: 'PATCH',
+      cookie,
+      body: { maxDevices: 0 },
+    });
+    assert.equal(patchTo0.status, 200);
+    assert.equal(patchTo0.json.subscription.maxDevices, 0);
+    assert.equal(syncedUpdates.length, 2);
+    assert.equal(syncedUpdates[1].client.limitIp, 0);
+
+    const pullUnlimited = await reqJson(baseUrl, `/sub/${sub.token}`, {
+      headers: { 'User-Agent': 'Stash/2.6' },
+    });
+    assert.equal(pullUnlimited.status, 200);
+    assert.equal(pullUnlimited.headers.get('x-device-limit'), 'unlimited');
+    assert.equal(pullUnlimited.headers.get('x-active-devices'), '4');
+
+    // 9. Webhook usage reports optional deviceId/ip/clientApp
+    const whDev = await reqJson(baseUrl, '/api/webhook/usage', {
+      method: 'POST',
+      headers: { 'X-Webhook-Secret': 'wh-dev-secret' },
+      body: {
+        subscriptionId: sub.id,
+        downloadMb: 5,
+        deviceId: 'wh-device-E',
+        ip: '198.51.100.77',
+        clientApp: 'Mihomo',
+      },
+    });
+    assert.equal(whDev.status, 200);
+    assert.equal(whDev.json.subscription.activeDeviceCount, 5);
+
+    // 10. Settings whitelist for deviceWindowHours (0 ~ 720)
+    const badSetting = await reqJson(baseUrl, '/api/settings', {
+      method: 'PATCH',
+      cookie,
+      body: { deviceWindowHours: 999 },
+    });
+    assert.equal(badSetting.status, 400);
+
+    const okSetting = await reqJson(baseUrl, '/api/settings', {
+      method: 'PATCH',
+      cookie,
+      body: { deviceWindowHours: 48 },
+    });
+    assert.equal(okSetting.status, 200);
+    assert.equal(okSetting.json.settings.deviceWindowHours, 48);
+
+    // 11. Clear all devices -> removed = 5, activeCount = 0
+    const clearRes = await reqJson(baseUrl, `/api/subscriptions/${sub.id}/devices/clear`, {
+      method: 'POST',
+      cookie,
+    });
+    assert.equal(clearRes.status, 200);
+    assert.equal(clearRes.json.ok, true);
+    assert.equal(clearRes.json.removed, 5);
+
+    const devListAfterClear = await reqJson(baseUrl, `/api/subscriptions/${sub.id}/devices`, {
+      cookie,
+    });
+    assert.equal(devListAfterClear.status, 200);
+    assert.equal(devListAfterClear.json.activeCount, 0);
+    assert.equal(devListAfterClear.json.devices.length, 0);
+    assert.equal(devListAfterClear.json.deviceWindowHours, 48);
+  } finally {
+    mock3xui.close();
     await app.stop();
     fs.rmSync(dataDir, { recursive: true, force: true });
   }

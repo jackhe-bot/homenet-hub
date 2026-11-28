@@ -287,24 +287,42 @@ export function getBlockedReason(subscription) {
   if (subscription.status === 'expired') {
     return 'Subscription has expired';
   }
+  if (subscription.status === 'device_limit') {
+    return '已达到该订阅允许的同时登录设备数上限';
+  }
   return 'Subscription unavailable';
 }
 
-export function buildNoticeClashYaml(subscription, settings = {}, customNotice = '') {
-  const reason = customNotice || getBlockedReason(subscription);
-  const statusTag =
-    subscription.status === 'exhausted'
-      ? 'Quota Exhausted'
-      : subscription.status === 'paused'
-        ? 'Paused'
-        : subscription.status === 'expired'
-          ? 'Expired'
-          : 'Notice';
+export function buildNoticeClashYaml(subscription, settings = {}, customNotice = '', options = {}) {
+  const isDeviceLimit =
+    customNotice === 'device_limit' ||
+    options.reason === 'device_limit' ||
+    subscription.status === 'device_limit';
 
   const usedHuman = formatBytesHuman((subscription.uploadBytes || 0) + (subscription.downloadBytes || 0));
   const quotaHuman = formatBytesHuman(subscription.quotaBytes || 0);
-  const noticeNode1 = `[${statusTag}] ${reason}`;
-  const noticeNode2 = `Usage ${usedHuman} / ${quotaHuman}`;
+
+  let noticeNode1;
+  let noticeNode2;
+
+  if (isDeviceLimit) {
+    const active = Math.max(0, Number(options.activeDevices ?? subscription.activeDeviceCount ?? 0));
+    const max = Math.max(0, Number(options.maxDevices ?? subscription.maxDevices ?? 0));
+    noticeNode1 = `[设备数超限] 已达同时设备上限 (${active}/${max})，请调整配额或移除旧设备`;
+    noticeNode2 = `流量 ${usedHuman} / ${quotaHuman}`;
+  } else {
+    const reason = customNotice || getBlockedReason(subscription);
+    const statusTag =
+      subscription.status === 'exhausted'
+        ? 'Quota Exhausted'
+        : subscription.status === 'paused'
+          ? 'Paused'
+          : subscription.status === 'expired'
+            ? 'Expired'
+            : 'Notice';
+    noticeNode1 = `[${statusTag}] ${reason}`;
+    noticeNode2 = `Usage ${usedHuman} / ${quotaHuman}`;
+  }
 
   return [
     renderBaseHeaderAndDns(subscription, settings),
@@ -338,7 +356,7 @@ export function buildNoticeClashYaml(subscription, settings = {}, customNotice =
   ].join('\n');
 }
 
-export function buildSubscriptionHeaders(subscription, settings = {}, baseUrl = '') {
+export function buildSubscriptionHeaders(subscription, settings = {}, baseUrl = '', extra = {}) {
   const upload = Math.max(0, Math.round(subscription.uploadBytes || 0));
   const download = Math.max(0, Math.round(subscription.downloadBytes || 0));
   const total = Math.max(0, Math.round(subscription.quotaBytes || 0));
@@ -352,12 +370,21 @@ export function buildSubscriptionHeaders(subscription, settings = {}, baseUrl = 
     .trim();
   const encodedFilename = encodeURIComponent(cleanName || 'homenet-sub');
 
+  const maxDevices = Math.max(0, Math.round(Number(extra.maxDevices ?? subscription.maxDevices ?? 0)));
+  const activeDevices = Math.max(
+    0,
+    Math.round(Number(extra.activeDevices ?? subscription.activeDeviceCount ?? 0))
+  );
+  const subStatus = String(extra.status || subscription.status || 'active');
+
   const headers = {
     'Content-Type': 'text/yaml; charset=utf-8',
     'Profile-Update-Interval': String(updateInterval),
     'Content-Disposition': `attachment; filename="homenet-sub.yaml"; filename*=UTF-8''${encodedFilename}.yaml`,
     'Cache-Control': 'no-store, no-cache, must-revalidate',
-    'X-Subscription-Status': String(subscription.status || 'active'),
+    'X-Subscription-Status': subStatus,
+    'X-Device-Limit': maxDevices > 0 ? String(maxDevices) : 'unlimited',
+    'X-Active-Devices': String(activeDevices),
   };
 
   if (settings.sendUserInfoHeader !== false) {

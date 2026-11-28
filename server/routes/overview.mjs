@@ -248,6 +248,16 @@ export async function handleOverviewRoutes(ctx) {
   // PATCH /api/settings
   if (method === 'PATCH' && pathname === '/api/settings') {
     const body = await readJsonBody(req);
+    if (body.deviceWindowHours !== undefined) {
+      const n = Number(body.deviceWindowHours);
+      if (!Number.isFinite(n) || n < 0 || n > 720) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: 'deviceWindowHours must be between 0 and 720',
+        });
+      }
+      body.deviceWindowHours = Math.round(n);
+    }
     const updated = db.updateSettings(body);
     db.addAudit({
       actor: user.username,

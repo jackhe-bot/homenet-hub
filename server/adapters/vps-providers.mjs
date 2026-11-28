@@ -136,6 +136,37 @@ class ThreeXuiNodeAdapter {
     });
     return { ok: true };
   }
+
+  async syncDeviceLimit(subscription) {
+    const clientUuid = String(subscription?.uuid || '').trim();
+    if (!clientUuid) {
+      return { ok: false, skipped: true, reason: 'Subscription missing client uuid' };
+    }
+    const data = await this._request(`/panel/api/inbounds/get/${this.node.adapterInboundId}`);
+    const inbound = data.obj;
+    if (!inbound) throw new Error('Inbound not found on 3x-ui');
+    const settings = JSON.parse(inbound.settings || '{}');
+    const clients = Array.isArray(settings.clients) ? settings.clients : [];
+    const target = clients.find(
+      (c) =>
+        c.id === clientUuid ||
+        c.password === clientUuid ||
+        (subscription.email && c.email === subscription.email)
+    );
+    if (!target) return { ok: false, skipped: true, reason: 'Client not found in inbound' };
+    const limitIp = Math.max(0, Math.round(Number(subscription.maxDevices || 0)));
+    target.limitIp = limitIp;
+    const clientId = target.id || target.password || clientUuid;
+    await this._request(`/panel/api/inbounds/updateClient/${encodeURIComponent(clientId)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: Number(this.node.adapterInboundId),
+        settings: JSON.stringify({ clients: [target] }),
+      }),
+    });
+    return { ok: true, mode: '3x-ui', limitIp };
+  }
 }
 
 /**
@@ -168,6 +199,10 @@ class XrayStatsNodeAdapter {
 
   async setClientEnabled() {
     return { ok: true, skipped: true, reason: 'xray-stats is read-only' };
+  }
+
+  async syncDeviceLimit() {
+    return { ok: true, mode: 'control-plane-only' };
   }
 }
 
@@ -204,6 +239,10 @@ class WebhookNodeAdapter {
     });
     return { ok: res.ok, status: res.status };
   }
+
+  async syncDeviceLimit() {
+    return { ok: true, mode: 'control-plane-only' };
+  }
 }
 
 class ManualNodeAdapter {
@@ -214,7 +253,13 @@ class ManualNodeAdapter {
   async setClientEnabled() {
     return { ok: true, skipped: true, reason: 'Manual accounting mode' };
   }
+
+  async syncDeviceLimit() {
+    return { ok: true, mode: 'control-plane-only' };
+  }
 }
+
+export { ThreeXuiNodeAdapter, ThreeXuiNodeAdapter as ThreeXUIProvider };
 
 export function createNodeAdapter(nodeWithSecret) {
   const type = String(nodeWithSecret?.adapterType || 'manual').toLowerCase();

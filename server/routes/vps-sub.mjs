@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { safeEqualString } from '../auth.mjs';
 import {
   buildClashYaml,
@@ -9,12 +10,80 @@ import {
 import { generateToken } from '../db.mjs';
 import { createNodeAdapter, probeNodeTcp } from '../adapters/vps-providers.mjs';
 import {
+  getClientIp,
   readJsonBody,
   resolveBaseUrl,
   sendError,
   sendJson,
   sendText,
 } from '../http-utils.mjs';
+
+function detectClientApp(userAgent = '') {
+  const ua = String(userAgent || '').trim();
+  if (!ua) return 'Unknown';
+  if (/clash[-_\s]?verge/i.test(ua)) return 'Clash Verge';
+  if (/flclash/i.test(ua)) return 'FlClash';
+  if (/stash/i.test(ua)) return 'Stash';
+  if (/shadowrocket/i.test(ua)) return 'Shadowrocket';
+  if (/surge/i.test(ua)) return 'Surge';
+  if (/quantumult/i.test(ua)) return 'Quantumult X';
+  if (/sing-?box|sfa|sfi/i.test(ua)) return 'sing-box';
+  if (/mihomo|clash\.meta|clashmeta/i.test(ua)) return 'Mihomo';
+  if (/clash/i.test(ua)) return 'Clash';
+  if (/v2rayn|v2rayng|nekobox|nekoray/i.test(ua)) return 'V2Ray';
+  if (/mozilla\/|chrome\/|safari\/|firefox\/|edg\//i.test(ua)) return 'Browser';
+  if (/curl\/|wget\/|node|undici|python/i.test(ua)) return 'CLI';
+  return 'Unknown';
+}
+
+function buildDeviceFingerprint({ explicitId = '', clientApp = 'Unknown', ip = '' }) {
+  const cleanExplicit = String(explicitId || '').trim();
+  if (cleanExplicit) {
+    return cleanExplicit.slice(0, 128);
+  }
+  const normalizedApp = String(clientApp || 'Unknown').trim().toLowerCase();
+  const normalizedIp = String(ip || '').trim().toLowerCase();
+  return crypto
+    .createHash('sha256')
+    .update(`${normalizedApp}|${normalizedIp}`)
+    .digest('hex')
+    .slice(0, 24);
+}
+
+function extractDeviceInfo(req, url, config) {
+  const ip = getClientIp(req, config.trustedProxy?.ips || []);
+  const userAgent = String(req.headers['user-agent'] || '').trim().slice(0, 256);
+  const clientApp = detectClientApp(userAgent);
+  const explicitId = String(
+    req.headers['x-hwid'] ||
+      req.headers['x-device-id'] ||
+      url.searchParams.get('device') ||
+      ''
+  ).trim();
+  const explicitName = String(
+    req.headers['x-device-name'] ||
+      req.headers['x-device-model'] ||
+      url.searchParams.get('deviceName') ||
+      ''
+  )
+    .trim()
+    .slice(0, 120);
+
+  const fingerprint = buildDeviceFingerprint({ explicitId, clientApp, ip });
+  const deviceName =
+    explicitName ||
+    (explicitId
+      ? `${clientApp !== 'Unknown' ? clientApp : 'Device'} (${explicitId.slice(0, 32)})`
+      : `${clientApp} (${ip})`);
+
+  return {
+    fingerprint,
+    deviceName,
+    clientApp,
+    ip,
+    userAgent,
+  };
+}
 
 function summarizeNodes(nodes) {
   const total = nodes.length;
@@ -124,20 +193,62 @@ export async function handleVpsSubRoutes(ctx) {
 
     const settings = db.getSettings();
     sub = evaluateAndEnforceSubscription(db, sub, settings);
-    sub = db.recordSubscriptionPull(sub.id);
     const baseUrl = resolveBaseUrl(req, config, settings);
-    const headers = buildSubscriptionHeaders(sub, settings, baseUrl);
     const fallbackParam = String(url.searchParams.get('fallback') || '').toLowerCase();
 
     if (sub.status !== 'active') {
+      sub = db.recordSubscriptionPull(sub.id);
+      const headers = buildSubscriptionHeaders(sub, settings, baseUrl);
       const reason = getBlockedReason(sub);
       if (fallbackParam === 'notice' || settings.blockedSubBehavior === 'notice') {
         const noticeYaml = buildNoticeClashYaml(sub, settings, reason);
         return sendText(res, 200, noticeYaml, 'text/yaml; charset=utf-8', headers);
       }
-      return sendJson(res, 403, { ok: false, status: sub.status, error: reason }, headers);
+      return sendJson(
+        res,
+        403,
+        { ok: false, status: sub.status, error: reason },
+        { ...headers, 'Content-Type': 'application/json; charset=utf-8' }
+      );
     }
 
+    // Active subscription: enforce concurrent device limit & track active device
+    const deviceInfo = extractDeviceInfo(req, url, config);
+    const deviceCheck = db.recordOrCheckSubscriptionDevice(sub.id, deviceInfo);
+
+    if (!deviceCheck.allowed) {
+      const blockedHeaders = buildSubscriptionHeaders(sub, settings, baseUrl, {
+        status: 'device_limit',
+        activeDevices: deviceCheck.activeCount,
+        maxDevices: deviceCheck.maxDevices,
+      });
+      if (fallbackParam === 'notice' || settings.blockedSubBehavior === 'notice') {
+        const noticeYaml = buildNoticeClashYaml(sub, settings, 'device_limit', {
+          reason: 'device_limit',
+          activeDevices: deviceCheck.activeCount,
+          maxDevices: deviceCheck.maxDevices,
+        });
+        return sendText(res, 200, noticeYaml, 'text/yaml; charset=utf-8', blockedHeaders);
+      }
+      return sendJson(
+        res,
+        403,
+        {
+          ok: false,
+          error: 'device_limit_exceeded',
+          message: '已达到该订阅允许的同时登录设备数上限',
+          activeDevices: deviceCheck.activeCount,
+          maxDevices: deviceCheck.maxDevices,
+        },
+        { ...blockedHeaders, 'Content-Type': 'application/json; charset=utf-8' }
+      );
+    }
+
+    sub = db.recordSubscriptionPull(sub.id);
+    const headers = buildSubscriptionHeaders(sub, settings, baseUrl, {
+      activeDevices: deviceCheck.activeCount,
+      maxDevices: deviceCheck.maxDevices,
+    });
     const nodes = db.listNodesWithSecrets();
     const yaml = buildClashYaml(sub, nodes, settings);
     return sendText(res, 200, yaml, 'text/yaml; charset=utf-8', headers);
@@ -188,6 +299,8 @@ export async function handleVpsSubRoutes(ctx) {
         pullCount: sub.pullCount,
         lastPullAt: sub.lastPullAt,
         ruleTemplate: sub.ruleTemplate,
+        maxDevices: sub.maxDevices,
+        activeDeviceCount: sub.activeDeviceCount,
         notes: sub.notes || '',
         subscribeUrl: `${baseUrl}/sub/${sub.token}`,
         blockedReason: sub.status !== 'active' ? getBlockedReason(sub) : '',
@@ -228,10 +341,39 @@ export async function handleVpsSubRoutes(ctx) {
 
     let newlyExhausted = false;
     let updatedSub = null;
+    let deviceReport = null;
     if (sub) {
       const result = await applySubscriptionConsume(db, sub, uploadBytes, downloadBytes, 'webhook');
       updatedSub = result.subscription;
       newlyExhausted = result.newlyExhausted;
+
+      const hasDevicePayload = Boolean(
+        body.deviceId || body.deviceFingerprint || body.ip || body.clientApp
+      );
+      if (hasDevicePayload) {
+        const whClientApp =
+          String(body.clientApp || '').trim() || detectClientApp(body.userAgent || '');
+        const whIp = String(body.ip || '').trim();
+        const whExplicitId = String(body.deviceId || body.deviceFingerprint || '').trim();
+        const whFp = buildDeviceFingerprint({
+          explicitId: whExplicitId,
+          clientApp: whClientApp,
+          ip: whIp,
+        });
+        const whName =
+          String(body.deviceName || '').trim() ||
+          (whExplicitId
+            ? `${whClientApp !== 'Unknown' ? whClientApp : 'Device'} (${whExplicitId.slice(0, 32)})`
+            : `${whClientApp} (${whIp || 'webhook'})`);
+        deviceReport = db.recordOrCheckSubscriptionDevice(sub.id, {
+          fingerprint: whFp,
+          deviceName: whName,
+          clientApp: whClientApp,
+          ip: whIp,
+          userAgent: String(body.userAgent || '').trim().slice(0, 256),
+        });
+        updatedSub = db.getSubscription(sub.id);
+      }
     }
 
     let updatedNode = null;
@@ -259,6 +401,7 @@ export async function handleVpsSubRoutes(ctx) {
       subscription: updatedSub,
       node: updatedNode,
       newlyExhausted,
+      ...(deviceReport ? { device: deviceReport } : {}),
     });
   }
 
@@ -512,19 +655,94 @@ export async function handleVpsSubRoutes(ctx) {
     }
   }
 
+  const subDevicesClearMatch = pathname.match(/^\/api\/subscriptions\/([^/]+)\/devices\/clear$/);
+  if (method === 'POST' && subDevicesClearMatch) {
+    const id = decodeURIComponent(subDevicesClearMatch[1]);
+    const existing = db.getSubscription(id);
+    if (!existing) return sendError(res, 404, 'Subscription not found');
+    const removed = db.clearSubscriptionDevices(id);
+    db.addAudit({
+      actor: user.username,
+      module: 'sub',
+      action: 'clear_subscription_devices',
+      target: id,
+      detail: `Cleared ${removed} tracked device(s) for "${existing.name}"`,
+      status: 'ok',
+    });
+    return sendJson(res, 200, { ok: true, removed });
+  }
+
+  const subDeviceItemMatch = pathname.match(/^\/api\/subscriptions\/([^/]+)\/devices\/([^/]+)$/);
+  if (method === 'DELETE' && subDeviceItemMatch) {
+    const id = decodeURIComponent(subDeviceItemMatch[1]);
+    const deviceId = decodeURIComponent(subDeviceItemMatch[2]);
+    const existing = db.getSubscription(id);
+    if (!existing) return sendError(res, 404, 'Subscription not found');
+    const removed = db.removeSubscriptionDevice(id, deviceId);
+    if (!removed) return sendError(res, 404, 'Device not found');
+    const activeCount = db.countActiveSubscriptionDevices(id);
+    db.addAudit({
+      actor: user.username,
+      module: 'sub',
+      action: 'remove_subscription_device',
+      target: id,
+      detail: `Removed device ${deviceId} from "${existing.name}" (active: ${activeCount})`,
+      status: 'ok',
+    });
+    return sendJson(res, 200, { ok: true, activeCount });
+  }
+
+  const subDevicesListMatch = pathname.match(/^\/api\/subscriptions\/([^/]+)\/devices$/);
+  if (method === 'GET' && subDevicesListMatch) {
+    const id = decodeURIComponent(subDevicesListMatch[1]);
+    const existing = db.getSubscription(id);
+    if (!existing) return sendError(res, 404, 'Subscription not found');
+    const settings = db.getSettings();
+    const devices = db.listSubscriptionDevices(id);
+    const activeCount = devices.filter((d) => d.active).length;
+    return sendJson(res, 200, {
+      devices,
+      activeCount,
+      maxDevices: existing.maxDevices,
+      deviceWindowHours: Number(settings.deviceWindowHours ?? 24),
+    });
+  }
+
   const subIdMatch = pathname.match(/^\/api\/subscriptions\/([^/]+)$/);
   if (subIdMatch) {
     const id = decodeURIComponent(subIdMatch[1]);
     if (method === 'PATCH') {
+      const prev = db.getSubscription(id);
+      if (!prev) return sendError(res, 404, 'Subscription not found');
       const body = await readJsonBody(req);
       const subscription = db.updateSubscription(id, body);
       if (!subscription) return sendError(res, 404, 'Subscription not found');
+
+      const maxDevicesChanged = prev.maxDevices !== subscription.maxDevices;
+      if (maxDevicesChanged) {
+        const boundNodes = db
+          .listNodesWithSecrets()
+          .filter(
+            (n) =>
+              n.adapterType === '3x-ui' &&
+              n.adapterEndpoint &&
+              (subscription.nodeIds.length === 0 || subscription.nodeIds.includes(n.id))
+          );
+        if (boundNodes.length > 0) {
+          await Promise.allSettled(
+            boundNodes.map((n) => createNodeAdapter(n).syncDeviceLimit(subscription))
+          );
+        }
+      }
+
       db.addAudit({
         actor: user.username,
         module: 'sub',
         action: 'update_subscription',
         target: id,
-        detail: `Updated subscription "${subscription.name}"`,
+        detail: maxDevicesChanged
+          ? `Updated subscription "${subscription.name}" (maxDevices: ${prev.maxDevices} -> ${subscription.maxDevices})`
+          : `Updated subscription "${subscription.name}"`,
         status: 'ok',
       });
       return sendJson(res, 200, { subscription });

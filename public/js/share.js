@@ -85,6 +85,7 @@ function statusMeta(st) {
   const map = {
     active: { label: '运行正常', tone: 'ok' },
     warning: { label: '配额预警', tone: 'warn' },
+    device_limit: { label: '设备数已达上限', tone: 'warn' },
     exhausted: { label: '流量已熔断', tone: 'danger' },
     expired: { label: '已过期', tone: 'danger' },
     paused: { label: '已暂停', tone: 'neutral' },
@@ -138,9 +139,16 @@ function renderSharePage() {
   const pctBar = Math.min(100, pctRaw);
 
   const dLeft = daysLeft(sub.expireAt);
+  const maxDevices = Math.max(0, Math.floor(Number(sub.maxDevices ?? 0)));
+  const activeDeviceCount = Math.max(0, Math.floor(Number(sub.activeDeviceCount ?? 0)));
+  const isDeviceLimitReached = maxDevices > 0 && activeDeviceCount >= maxDevices;
+
   let status = sub.status || 'active';
   if (status === 'active' && dLeft !== null && dLeft < 0) status = 'expired';
   if (status === 'active' && quotaBytes > 0 && usedBytes >= quotaBytes) status = 'exhausted';
+  if (status === 'active' && (sharePayload.reason === 'device_limit' || sub.blockedReason === 'device_limit')) {
+    status = 'device_limit';
+  }
 
   const blocked =
     status === 'exhausted' ||
@@ -168,6 +176,16 @@ function renderSharePage() {
         <div>
           <div class="fuse-alert-title">流量已达配额上限 · 已触发自动熔断保护</div>
           <div class="fuse-alert-desc">当前已使用 ${esc(fmtBytes(usedBytes))}（上限 ${esc(fmtBytes(quotaBytes))}）。请联系管理员扩容或重置配额，恢复后原订阅链接将自动生效。</div>
+        </div>
+      </div>
+    `;
+  } else if (status === 'device_limit') {
+    alertHtml = `
+      <div class="fuse-alert" style="border-color:var(--warn-border);background:var(--warn-dim);">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--warn);"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+        <div>
+          <div class="fuse-alert-title" style="color:var(--warn-text);">同时使用设备数已达上限 · 新设备拉取已受限</div>
+          <div class="fuse-alert-desc">当前订阅限制最多 ${esc(maxDevices || activeDeviceCount)} 台设备同时使用（当前已有 ${esc(activeDeviceCount)} 台活跃）。请在旧设备停用订阅，或联系管理员踢出闲置设备 / 调高设备上限。</div>
         </div>
       </div>
     `;
@@ -219,7 +237,7 @@ function renderSharePage() {
         <div class="progress-fill ${fillCls}" style="width:${pctBar.toFixed(1)}%"></div>
       </div>
 
-      <div class="share-metrics-grid">
+      <div class="share-metrics-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));">
         <div class="tonal-panel">
           <div style="font-size:11.5px;color:var(--text-muted);">已用 / 总配额</div>
           <div class="mono" style="margin-top:4px;font-size:13.5px;font-weight:600;">${esc(fmtBytes(usedBytes))} / ${esc(fmtBytes(quotaBytes))}</div>
@@ -231,6 +249,12 @@ function renderSharePage() {
         <div class="tonal-panel">
           <div style="font-size:11.5px;color:var(--text-muted);">授权可用节点</div>
           <div class="mono" style="margin-top:4px;font-size:13.5px;font-weight:600;">${nodes.filter((n) => n.status === 'online' || n.online).length} / ${nodes.length} 在线</div>
+        </div>
+        <div class="tonal-panel">
+          <div style="font-size:11.5px;color:var(--text-muted);">允许设备数</div>
+          <div class="mono ${isDeviceLimitReached || status === 'device_limit' ? 'text-warn' : ''}" style="margin-top:4px;font-size:13.5px;font-weight:600;">
+            ${maxDevices > 0 ? `${esc(maxDevices)} 台（当前 ${esc(activeDeviceCount)} 台活跃）` : '不限制'}
+          </div>
         </div>
       </div>
     </section>

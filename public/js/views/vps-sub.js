@@ -50,7 +50,143 @@ const ICONS = {
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="14" height="14"><line x1="8" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="20" y2="12"/><line x1="8" y1="18" x2="20" y2="18"/><circle cx="4.5" cy="6" r="1" fill="currentColor"/><circle cx="4.5" cy="12" r="1" fill="currentColor"/><circle cx="4.5" cy="18" r="1" fill="currentColor"/></svg>',
   importIcon:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="13" height="13"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+  device:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="14" height="14"><rect x="5" y="2" width="14" height="20" rx="2.2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>',
+  kick:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
+  info:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="15" height="15"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
 };
+
+const DEVICE_LIMIT_PRESETS = [
+  { value: 0, short: '不限', full: '不限' },
+  { value: 1, short: '1', full: '1 台' },
+  { value: 2, short: '2', full: '2 台' },
+  { value: 3, short: '3', full: '3 台' },
+  { value: 5, short: '5', full: '5 台' },
+  { value: 10, short: '10', full: '10 台' },
+];
+
+function subMaxDevices(sub) {
+  const n = Number(sub?.maxDevices ?? 0);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+function subActiveDeviceCount(sub) {
+  const n = Number(sub?.activeDeviceCount ?? 0);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+function renderDevicePresetChips(currentVal, groupName, fullLabel = true) {
+  const cur = Math.max(0, Math.floor(Number(currentVal || 0)));
+  return `
+    <div class="chip-row" data-device-preset-row="${esc(groupName)}">
+      ${DEVICE_LIMIT_PRESETS.map(
+        (p) => `
+          <button
+            type="button"
+            class="chip ${cur === p.value ? 'active' : ''}"
+            data-device-preset="${p.value}"
+            data-preset-group="${esc(groupName)}"
+            style="height:28px;padding:0 11px;font-size:12px;"
+          >${esc(fullLabel ? p.full : p.short)}</button>
+        `
+      ).join('')}
+    </div>
+  `;
+}
+
+function bindDevicePresetControl(root, inputEl, groupName) {
+  if (!root || !inputEl) return;
+  const chips = Array.from(root.querySelectorAll(`[data-preset-group="${groupName}"][data-device-preset]`));
+  const syncActive = () => {
+    const raw = inputEl.value.trim();
+    const num = raw === '' ? 0 : Math.max(0, Math.floor(Number(raw) || 0));
+    chips.forEach((chip) => {
+      const val = Number(chip.getAttribute('data-device-preset'));
+      chip.classList.toggle('active', Number.isFinite(val) && val === num);
+    });
+  };
+  chips.forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const val = Math.max(0, Math.floor(Number(chip.getAttribute('data-device-preset') || 0)));
+      inputEl.value = String(val);
+      syncActive();
+      inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  });
+  inputEl.addEventListener('input', syncActive);
+  inputEl.addEventListener('change', syncActive);
+  syncActive();
+}
+
+function renderSubDevicePill(sub) {
+  const max = subMaxDevices(sub);
+  const active = subActiveDeviceCount(sub);
+  const isFull = max > 0 && active >= max;
+  let bg = 'var(--neutral-dim)';
+  let border = 'var(--border)';
+  let color = 'var(--neutral-text)';
+  if (isFull) {
+    bg = 'var(--warn-dim)';
+    border = 'var(--warn-border)';
+    color = 'var(--warn-text)';
+  } else if (max > 0 && active > 0) {
+    bg = 'var(--accent-dim)';
+    border = 'var(--accent-border)';
+    color = 'var(--accent-text)';
+  }
+  const text = max > 0 ? `📱 ${active} / ${max} 设备` : `📱 ${active} 在线 · 不限设备`;
+  const title = max > 0
+    ? isFull
+      ? `活跃设备已达上限 (${active}/${max}) · 点击管理在线设备或踢出下线`
+      : `当前 ${active} / ${max} 台活跃设备 · 点击管理在线设备`
+    : `当前 ${active} 台活跃设备（不限上限）· 点击查看在线设备`;
+  return `
+    <button
+      type="button"
+      data-devices-sub="${esc(sub.id)}"
+      title="${esc(title)}"
+      class="mono"
+      style="display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;font-size:11.5px;font-weight:600;border:1px solid ${border};background:${bg};color:${color};cursor:pointer;white-space:nowrap;transition:transform 140ms var(--spring-snappy),border-color 140ms ease,opacity 140ms ease;"
+    >${esc(text)}</button>
+  `;
+}
+
+function getClientAppMeta(device) {
+  const app = String(device?.clientApp || '').trim();
+  const ua = String(device?.userAgent || '').trim();
+  const hay = `${app} ${ua}`.toLowerCase();
+  if (hay.includes('clash verge') || hay.includes('clash-verge')) {
+    return { label: app || 'Clash Verge', tone: 'accent', icon: '⚡' };
+  }
+  if (hay.includes('mihomo') || hay.includes('clash.meta') || hay.includes('clash-meta')) {
+    return { label: app || 'Mihomo', tone: 'indigo', icon: '🔷' };
+  }
+  if (hay.includes('shadowrocket')) {
+    return { label: app || 'Shadowrocket', tone: 'teal', icon: '🚀' };
+  }
+  if (hay.includes('stash')) {
+    return { label: app || 'Stash', tone: 'accent', icon: '📦' };
+  }
+  if (hay.includes('surge') || hay.includes('quantumult') || hay.includes('loon')) {
+    return { label: app || 'iOS Proxy', tone: 'indigo', icon: '🛰️' };
+  }
+  if (hay.includes('sing-box') || hay.includes('hiddify') || hay.includes('v2ray') || hay.includes('flclash')) {
+    return { label: app || 'Proxy Client', tone: 'ok', icon: '🌐' };
+  }
+  if (hay.includes('clash')) {
+    return { label: app || 'Clash', tone: 'accent', icon: '⚡' };
+  }
+  return { label: app || '订阅客户端', tone: 'neutral', icon: '📱' };
+}
+
+function formatDeviceWindowLabel(hours) {
+  const h = Number(hours);
+  if (!Number.isFinite(h)) return '24 小时内活跃';
+  const clamped = Math.max(0, Math.floor(h));
+  return clamped === 0 ? '持久绑定（需手动踢出）' : `${clamped} 小时内活跃`;
+}
 
 function ensureSpinKeyframes() {
   if (document.getElementById('hnh-spin-keyframes')) return;
@@ -1169,7 +1305,10 @@ export async function renderView(containerEl, ctx = {}) {
               <div class="muted mono truncate" style="font-size:11.5px;margin-top:2px;">${esc(sub.email || sub.id)}</div>
             </div>
           </div>
-          ${subStatusBadge(eff, pct)}
+          <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex-shrink:0;">
+            ${subStatusBadge(eff, pct)}
+            ${renderSubDevicePill(sub)}
+          </div>
         </div>
 
         <div class="tonal-panel" style="display:flex;flex-direction:column;gap:10px;">
@@ -1473,6 +1612,14 @@ export async function renderView(containerEl, ctx = {}) {
       btn.addEventListener('click', () => {
         const sub = state.subscriptions.find((s) => s.id === btn.getAttribute('data-detail-sub'));
         if (sub) openSubDetailDrawer(sub);
+      });
+    });
+
+    stageEl.querySelectorAll('[data-devices-sub]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sub = state.subscriptions.find((s) => s.id === btn.getAttribute('data-devices-sub'));
+        if (sub) openSubDetailDrawer(sub, 'devices');
       });
     });
   }
@@ -2176,6 +2323,16 @@ export async function renderView(containerEl, ctx = {}) {
             <label>备注</label>
             <input name="notes" placeholder="设备归属或说明" />
           </div>
+          <div class="field field-full">
+            <label>
+              <span>同时允许设备数上限</span>
+              <span class="hint mono">0 = 不限制</span>
+            </label>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <input name="maxDevices" id="create-sub-max-devices" type="number" min="0" max="999" step="1" value="0" style="width:112px;flex:0 0 auto;" />
+              ${renderDevicePresetChips(0, 'create-sub', true)}
+            </div>
+          </div>
         </div>
         <div class="field">
           <label>
@@ -2197,10 +2354,11 @@ export async function renderView(containerEl, ctx = {}) {
     openModal({
       title: '新建 Clash Verge 订阅',
       subtitle: '生成独立 /sub/:token 与 /share/:token 分享链接',
-      width: 560,
+      width: 580,
       contentHtml,
       onMount(modalEl) {
         const form = modalEl.querySelector('#create-sub-form');
+        bindDevicePresetControl(modalEl, form.querySelector('#create-sub-max-devices'), 'create-sub');
         modalEl.querySelector('#btn-cancel-create-sub')?.addEventListener('click', () => closeModal(false));
         modalEl.querySelector('#btn-sub-select-all')?.addEventListener('click', () => {
           form.querySelectorAll('input[name="nodeIds"]').forEach((c) => (c.checked = true));
@@ -2214,6 +2372,8 @@ export async function renderView(containerEl, ctx = {}) {
           const fd = new FormData(form);
           const name = String(fd.get('name') || '').trim();
           const quotaGb = Number(fd.get('quotaGb') || 500);
+          const rawMaxDevices = Number(fd.get('maxDevices') || 0);
+          const maxDevices = Number.isFinite(rawMaxDevices) && rawMaxDevices > 0 ? Math.floor(rawMaxDevices) : 0;
           const expireRaw = String(fd.get('expireAt') || '').trim();
           const nodeIds = Array.from(form.querySelectorAll('input[name="nodeIds"]:checked')).map((c) => c.value);
           if (!name) {
@@ -2231,6 +2391,7 @@ export async function renderView(containerEl, ctx = {}) {
               email: String(fd.get('email') || '').trim(),
               quotaBytes: Math.round(quotaGb * GB),
               quotaGb,
+              maxDevices,
               expireAt: expireRaw ? new Date(`${expireRaw}T23:59:59.000Z`).toISOString() : null,
               ruleTemplate: String(fd.get('ruleTemplate') || 'standard'),
               nodeIds,
@@ -2374,25 +2535,33 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   function openSubDetailDrawer(sub, initialTab = 'config') {
+    let currentSub = { ...sub };
+    const activeTabInit = ['config', 'devices', 'yaml'].includes(initialTab) ? initialTab : 'config';
     const baseUrl = getPublicBaseUrl();
-    const subUrl = `${baseUrl}/sub/${sub.token}`;
-    const shareUrl = `${baseUrl}/share/${sub.token}`;
-    const clashUri = `clash://install-config?url=${encodeURIComponent(subUrl)}&name=${encodeURIComponent(sub.name)}`;
-    const quotaGb = Math.max(1, Math.round((Number(sub.quotaBytes || 0) / GB) * 100) / 100);
-    const effStatus = getEffectiveSubStatus(sub);
+    const subUrl = `${baseUrl}/sub/${currentSub.token}`;
+    const shareUrl = `${baseUrl}/share/${currentSub.token}`;
+    const clashUri = `clash://install-config?url=${encodeURIComponent(subUrl)}&name=${encodeURIComponent(currentSub.name)}`;
+    const quotaGb = Math.max(1, Math.round((Number(currentSub.quotaBytes || 0) / GB) * 100) / 100);
+    const effStatus = getEffectiveSubStatus(currentSub);
+    const initMaxDevices = subMaxDevices(currentSub);
+    const initActiveDevices = subActiveDeviceCount(currentSub);
+    const formatTabDeviceCount = (act, max) => `(${act} / ${max > 0 ? max : '∞'})`;
 
     const contentHtml = `
       <div style="display:flex;flex-direction:column;gap:16px;">
-        <div class="seg-control" style="align-self:flex-start;">
-          <button type="button" class="${initialTab === 'config' ? 'active' : ''}" data-sub-dtab="config">配额与节点配置</button>
-          <button type="button" class="${initialTab === 'yaml' ? 'active' : ''}" data-sub-dtab="yaml">Clash Verge YAML 权威预览</button>
+        <div class="seg-control" id="sub-detail-seg" style="align-self:flex-start;max-width:100%;flex-wrap:wrap;">
+          <button type="button" class="${activeTabInit === 'config' ? 'active' : ''}" data-sub-dtab="config">配额与节点</button>
+          <button type="button" class="${activeTabInit === 'devices' ? 'active' : ''}" data-sub-dtab="devices">
+            在线设备 <span class="mono muted" id="sub-dtab-devices-cnt" style="margin-left:4px;">${esc(formatTabDeviceCount(initActiveDevices, initMaxDevices))}</span>
+          </button>
+          <button type="button" class="${activeTabInit === 'yaml' ? 'active' : ''}" data-sub-dtab="yaml">Clash YAML 预览</button>
         </div>
 
-        <div id="sub-dtab-config" style="${initialTab === 'config' ? '' : 'display:none;'}">
+        <div id="sub-dtab-config" style="${activeTabInit === 'config' ? '' : 'display:none;'}">
           <div class="tonal-panel" style="margin-bottom:16px;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
               <span style="font-weight:600;font-size:12.5px;">订阅下发入口</span>
-              ${subStatusBadge(effStatus, subUsedPct(sub))}
+              ${subStatusBadge(effStatus, subUsedPct(currentSub))}
             </div>
             <div class="mono text-secondary" style="font-size:11.5px;word-break:break-all;margin-bottom:10px;">${esc(subUrl)}</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -2406,11 +2575,11 @@ export async function renderView(containerEl, ctx = {}) {
             <div class="form-grid">
               <div class="field">
                 <label>订阅名称 *</label>
-                <input name="name" required value="${esc(sub.name)}" />
+                <input name="name" required value="${esc(currentSub.name)}" />
               </div>
               <div class="field">
                 <label>标识 / 邮箱</label>
-                <input name="email" class="mono" value="${esc(sub.email || '')}" placeholder="device@example.local" />
+                <input name="email" class="mono" value="${esc(currentSub.email || '')}" placeholder="device@example.local" />
               </div>
               <div class="field">
                 <label>总流量配额 (GB)</label>
@@ -2418,24 +2587,34 @@ export async function renderView(containerEl, ctx = {}) {
               </div>
               <div class="field">
                 <label>到期日期</label>
-                <input name="expireAt" type="date" value="${esc(toDateInputValue(sub.expireAt))}" />
+                <input name="expireAt" type="date" value="${esc(toDateInputValue(currentSub.expireAt))}" />
+              </div>
+              <div class="field field-full">
+                <label>
+                  <span>同时允许设备数上限</span>
+                  <span class="hint mono">0 = 不限制 · 随时可改并即时生效</span>
+                </label>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <input name="maxDevices" id="edit-sub-max-devices" type="number" min="0" max="999" step="1" value="${esc(initMaxDevices)}" style="width:112px;flex:0 0 auto;" />
+                  ${renderDevicePresetChips(initMaxDevices, 'edit-sub', false)}
+                </div>
               </div>
               <div class="field">
                 <label>规则模板</label>
                 <select name="ruleTemplate">
-                  <option value="standard" ${sub.ruleTemplate !== 'minimal' ? 'selected' : ''}>标准分流 (standard)</option>
-                  <option value="minimal" ${sub.ruleTemplate === 'minimal' ? 'selected' : ''}>极简模式 (minimal)</option>
+                  <option value="standard" ${currentSub.ruleTemplate !== 'minimal' ? 'selected' : ''}>标准分流 (standard)</option>
+                  <option value="minimal" ${currentSub.ruleTemplate === 'minimal' ? 'selected' : ''}>极简模式 (minimal)</option>
                 </select>
               </div>
               <div class="field">
                 <label>备注</label>
-                <input name="notes" value="${esc(sub.notes || '')}" />
+                <input name="notes" value="${esc(currentSub.notes || '')}" />
               </div>
             </div>
 
             <div class="field">
               <label>绑定 VPS 节点（多选）</label>
-              ${renderNodeCheckboxes(sub.nodeIds || [])}
+              ${renderNodeCheckboxes(currentSub.nodeIds || [])}
             </div>
 
             <div style="display:flex;justify-content:flex-end;">
@@ -2458,7 +2637,13 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
         </div>
 
-        <div id="sub-dtab-yaml" style="${initialTab === 'yaml' ? '' : 'display:none;'}">
+        <div id="sub-dtab-devices" style="${activeTabInit === 'devices' ? '' : 'display:none;'}">
+          <div id="sub-devices-container">
+            ${skeletonCardsHtml(2, 'list')}
+          </div>
+        </div>
+
+        <div id="sub-dtab-yaml" style="${activeTabInit === 'yaml' ? '' : 'display:none;'}">
           <div id="sub-yaml-container">
             ${skeletonCardsHtml(2, 'list')}
           </div>
@@ -2467,27 +2652,309 @@ export async function renderView(containerEl, ctx = {}) {
     `;
 
     openDrawer({
-      title: `订阅详情 · ${sub.name}`,
-      subtitle: `ID ${sub.id} · 已用 ${fmtBytes(subUsedBytes(sub))} / ${fmtBytes(sub.quotaBytes || 0)}`,
-      width: 680,
+      title: `订阅详情 · ${currentSub.name}`,
+      subtitle: `ID ${currentSub.id} · 已用 ${fmtBytes(subUsedBytes(currentSub))} / ${fmtBytes(currentSub.quotaBytes || 0)}`,
+      width: 700,
       contentHtml,
       onMount(drawerEl) {
         let yamlLoaded = false;
+        let devicesLoaded = false;
+        let quickLimitOpen = false;
+        const editMaxInput = drawerEl.querySelector('#edit-sub-max-devices');
+        bindDevicePresetControl(drawerEl, editMaxInput, 'edit-sub');
         bindSegmentedIndicators(drawerEl);
+
+        function syncDeviceCounters(activeCount, maxDevices) {
+          const safeActive = Math.max(0, Math.floor(Number(activeCount ?? 0)));
+          const safeMax = Math.max(0, Math.floor(Number(maxDevices ?? 0)));
+          currentSub.activeDeviceCount = safeActive;
+          currentSub.maxDevices = safeMax;
+
+          const tabCnt = drawerEl.querySelector('#sub-dtab-devices-cnt');
+          if (tabCnt) tabCnt.textContent = formatTabDeviceCount(safeActive, safeMax);
+
+          if (editMaxInput && Number(editMaxInput.value) !== safeMax) {
+            editMaxInput.value = String(safeMax);
+            editMaxInput.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+
+          const idx = state.subscriptions.findIndex((s) => s.id === currentSub.id);
+          if (idx >= 0) {
+            state.subscriptions[idx] = {
+              ...state.subscriptions[idx],
+              activeDeviceCount: safeActive,
+              maxDevices: safeMax,
+            };
+            renderStage();
+          }
+          bindSegmentedIndicators(drawerEl);
+        }
+
+        async function loadDevicesPanel(showSkeleton = true) {
+          const wrap = drawerEl.querySelector('#sub-devices-container');
+          if (!wrap) return;
+          if (showSkeleton) wrap.innerHTML = skeletonCardsHtml(2, 'list');
+
+          try {
+            const res = await apiGet(`/api/subscriptions/${encodeURIComponent(currentSub.id)}/devices`);
+            devicesLoaded = true;
+            const devices = Array.isArray(res?.devices) ? res.devices : [];
+            const activeCount = Math.max(
+              0,
+              Math.floor(Number(res?.activeCount ?? devices.filter((d) => d.active).length))
+            );
+            const maxDevices = Math.max(0, Math.floor(Number(res?.maxDevices ?? currentSub.maxDevices ?? 0)));
+            const deviceWindowHours = Number.isFinite(Number(res?.deviceWindowHours))
+              ? Math.max(0, Math.floor(Number(res.deviceWindowHours)))
+              : 24;
+
+            syncDeviceCounters(activeCount, maxDevices);
+
+            const slotPct = maxDevices > 0 ? Math.min(100, Math.round((activeCount / maxDevices) * 1000) / 10) : 0;
+            const isFull = maxDevices > 0 && activeCount >= maxDevices;
+            const barTone = isFull ? 'warn' : slotPct >= 80 ? 'warn' : 'ok';
+
+            const devicesListHtml = devices.length
+              ? `
+                <div style="display:flex;flex-direction:column;gap:10px;">
+                  ${devices
+                    .map((d) => {
+                      const cm = getClientAppMeta(d);
+                      const isActive = Boolean(d.active);
+                      const devTitle = d.deviceName || cm.label || '未知设备';
+                      const uaText = String(d.userAgent || '').trim();
+                      return `
+                        <div
+                          class="bento-card"
+                          style="padding:13px 15px;border-radius:16px;box-shadow:none;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;${
+                            isActive
+                              ? 'background:var(--bg-card);border-color:var(--border);'
+                              : 'background:var(--bg-tonal);border-color:var(--border-subtle);opacity:0.84;'
+                          }"
+                        >
+                          <div style="display:flex;align-items:flex-start;gap:11px;min-width:0;flex:1;">
+                            <div class="icon-tile sm tone-${cm.tone === 'accent' ? 'blue' : cm.tone}" style="font-size:14px;">
+                              ${esc(cm.icon)}
+                            </div>
+                            <div style="min-width:0;flex:1;display:flex;flex-direction:column;gap:4px;">
+                              <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                                <strong style="font-size:13.5px;color:var(--text-primary);word-break:break-word;">${esc(devTitle)}</strong>
+                                ${badgeHtml(cm.label, cm.tone)}
+                                ${badgeHtml(isActive ? '活跃' : '历史', isActive ? 'ok' : 'neutral')}
+                              </div>
+                              <div class="muted" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.5px;">
+                                <span class="mono">IP ${esc(d.ip || '—')}</span>
+                                <span>·</span>
+                                <span>拉取 <strong class="mono">${Number(d.pullCount || 0)}</strong> 次</span>
+                                <span>·</span>
+                                <span title="最后活跃 ${esc(fmtDate(d.lastSeenAt))}">最后活跃 ${esc(fmtRelative(d.lastSeenAt))}</span>
+                                ${d.firstSeenAt ? `<span>·</span><span title="首次登记 ${esc(fmtDate(d.firstSeenAt))}">首次 ${esc(fmtRelative(d.firstSeenAt))}</span>` : ''}
+                              </div>
+                              ${
+                                uaText
+                                  ? `<div class="mono muted truncate" style="font-size:10.5px;max-width:460px;" title="${esc(uaText)}">${esc(uaText)}</div>`
+                                  : ''
+                              }
+                            </div>
+                          </div>
+                          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                            <button
+                              type="button"
+                              class="btn btn-danger btn-sm"
+                              data-kick-device="${esc(d.id)}"
+                              data-kick-name="${esc(devTitle)}"
+                              title="踢出该设备并立即释放占用槽位"
+                            >${ICONS.kick} 踢出下线</button>
+                          </div>
+                        </div>
+                      `;
+                    })
+                    .join('')}
+                </div>
+              `
+              : `
+                <div class="bento-card" style="padding:10px;box-shadow:none;">
+                  ${emptyStateHtml({
+                    title: '暂无设备拉取记录',
+                    desc: '当 Clash Verge、Mihomo 或 Shadowrocket 首次拉取该订阅链接后，将自动登记设备指纹、来源 IP 与客户端类型。',
+                  })}
+                </div>
+              `;
+
+            wrap.innerHTML = `
+              <div style="display:flex;flex-direction:column;gap:14px;">
+                <div class="tonal-panel" style="display:flex;flex-direction:column;gap:12px;">
+                  <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                    <div style="display:flex;flex-direction:column;gap:4px;">
+                      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <span style="font-size:12px;color:var(--text-muted);font-weight:500;">当前设备槽位</span>
+                        ${
+                          isFull
+                            ? badgeHtml('槽位已满 · 新设备将被拦截', 'warn')
+                            : maxDevices > 0
+                              ? badgeHtml(`剩余 ${Math.max(0, maxDevices - activeCount)} 槽位`, 'ok')
+                              : badgeHtml('不限设备数', 'neutral')
+                        }
+                      </div>
+                      <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;">
+                        <span class="mono ${isFull ? 'text-warn' : ''}" style="font-size:24px;font-weight:700;letter-spacing:-0.025em;line-height:1.15;">
+                          ${esc(activeCount)}${maxDevices > 0 ? ` <span class="muted" style="font-size:14px;font-weight:500;">/ ${esc(maxDevices)} 台活跃</span>` : ` <span class="muted" style="font-size:13.5px;font-weight:500;">台活跃 · 不限上限</span>`}
+                        </span>
+                      </div>
+                      <div class="muted" style="font-size:11.5px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <span>判定窗口：<strong style="color:var(--text-secondary);">${esc(formatDeviceWindowLabel(deviceWindowHours))}</strong></span>
+                        <span>·</span>
+                        <span>共登记 <strong class="mono">${devices.length}</strong> 台设备</span>
+                      </div>
+                    </div>
+
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <button type="button" class="btn btn-tonal btn-sm" id="btn-toggle-quick-limit">
+                        ${quickLimitOpen ? '收起上限调整' : '调整上限'}
+                      </button>
+                      <button type="button" class="btn btn-danger btn-sm" id="btn-clear-all-devices" ${devices.length === 0 ? 'disabled' : ''}>
+                        一键清空全部设备
+                      </button>
+                      <button type="button" class="btn btn-ghost btn-sm" id="btn-reload-devices" title="刷新设备列表">↻</button>
+                    </div>
+                  </div>
+
+                  ${maxDevices > 0 ? renderProgressBar(slotPct, barTone, false) : ''}
+
+                  <div id="quick-limit-editor" style="${quickLimitOpen ? '' : 'display:none;'}padding-top:10px;border-top:1px solid var(--border-subtle);">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;">
+                        <input id="quick-max-devices-input" type="number" min="0" max="999" step="1" value="${esc(maxDevices)}" style="width:92px;height:32px;" />
+                        ${renderDevicePresetChips(maxDevices, 'quick-limit', false)}
+                      </div>
+                      <button type="button" class="btn btn-primary btn-sm" id="btn-apply-quick-limit">应用上限</button>
+                    </div>
+                  </div>
+                </div>
+
+                ${devicesListHtml}
+
+                <div class="tonal-panel" style="display:flex;align-items:flex-start;gap:9px;padding:11px 14px;font-size:12px;color:var(--text-secondary);line-height:1.55;">
+                  <span style="color:var(--accent);flex-shrink:0;margin-top:1px;">${ICONS.info}</span>
+                  <span>订阅拉取端将对所有节点即时执行设备数门控；绑定 3x-ui 适配器节点时还会自动同步 <code class="mono" style="font-size:11.5px;color:var(--accent-text);">limitIp</code> 实现数据面并发限制。</span>
+                </div>
+              </div>
+            `;
+
+            const quickInput = wrap.querySelector('#quick-max-devices-input');
+            bindDevicePresetControl(wrap, quickInput, 'quick-limit');
+
+            wrap.querySelector('#btn-toggle-quick-limit')?.addEventListener('click', () => {
+              quickLimitOpen = !quickLimitOpen;
+              const editor = wrap.querySelector('#quick-limit-editor');
+              const toggleBtn = wrap.querySelector('#btn-toggle-quick-limit');
+              if (editor) editor.style.display = quickLimitOpen ? '' : 'none';
+              if (toggleBtn) toggleBtn.textContent = quickLimitOpen ? '收起上限调整' : '调整上限';
+              if (quickLimitOpen) quickInput?.focus();
+            });
+
+            wrap.querySelector('#btn-apply-quick-limit')?.addEventListener('click', async () => {
+              const btn = wrap.querySelector('#btn-apply-quick-limit');
+              const parsed = Number(quickInput?.value || 0);
+              const nextMax = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+              if (btn) {
+                btn.disabled = true;
+                btn.textContent = '保存中…';
+              }
+              try {
+                await apiPatch(`/api/subscriptions/${encodeURIComponent(currentSub.id)}`, { maxDevices: nextMax });
+                quickLimitOpen = false;
+                yamlLoaded = false;
+                toast(nextMax > 0 ? `已将允许设备上限调整为 ${nextMax} 台` : '已取消该订阅的设备数上限', 'ok');
+                await loadDevicesPanel(false);
+                fetchAll(true);
+              } catch (err) {
+                toast(err?.message || '更新设备上限失败', 'danger');
+                if (btn) {
+                  btn.disabled = false;
+                  btn.textContent = '应用上限';
+                }
+              }
+            });
+
+            wrap.querySelector('#btn-reload-devices')?.addEventListener('click', () => loadDevicesPanel(true));
+
+            wrap.querySelector('#btn-clear-all-devices')?.addEventListener('click', async () => {
+              const ok = await confirmAction({
+                title: `清空「${currentSub.name}」全部设备记录？`,
+                message: `将移除当前已登记的 ${devices.length} 台设备并立即释放全部槽位，客户端下次拉取时将重新登记。`,
+                confirmLabel: '确认清空',
+                danger: true,
+              });
+              if (!ok) return;
+              try {
+                const clearRes = await apiPost(`/api/subscriptions/${encodeURIComponent(currentSub.id)}/devices/clear`, {});
+                const removed = Number(clearRes?.removed ?? devices.length);
+                yamlLoaded = false;
+                toast(`已清空 ${removed} 台设备记录`, 'ok');
+                await loadDevicesPanel(false);
+                fetchAll(true);
+              } catch (err) {
+                toast(err?.message || '清空设备失败', 'danger');
+              }
+            });
+
+            wrap.querySelectorAll('[data-kick-device]').forEach((kickBtn) => {
+              kickBtn.addEventListener('click', async () => {
+                const deviceId = kickBtn.getAttribute('data-kick-device');
+                const devName = kickBtn.getAttribute('data-kick-name') || '该设备';
+                if (!deviceId) return;
+                kickBtn.disabled = true;
+                kickBtn.textContent = '踢出中…';
+                try {
+                  await apiDelete(
+                    `/api/subscriptions/${encodeURIComponent(currentSub.id)}/devices/${encodeURIComponent(deviceId)}`
+                  );
+                  yamlLoaded = false;
+                  toast(`已将「${devName}」踢出下线`, 'ok');
+                  await loadDevicesPanel(false);
+                  fetchAll(true);
+                } catch (err) {
+                  toast(err?.message || '踢出设备失败', 'danger');
+                  kickBtn.disabled = false;
+                  kickBtn.innerHTML = `${ICONS.kick} 踢出下线`;
+                }
+              });
+            });
+          } catch (err) {
+            wrap.innerHTML = emptyStateHtml({
+              title: '加载在线设备列表失败',
+              desc: err?.message || '请检查后端服务状态后重试',
+              actionHtml: '<button type="button" class="btn btn-primary btn-sm" id="btn-retry-devices">重新加载</button>',
+            });
+            wrap.querySelector('#btn-retry-devices')?.addEventListener('click', () => loadDevicesPanel(true));
+          }
+        }
 
         async function loadYamlPreview() {
           const wrap = drawerEl.querySelector('#sub-yaml-container');
           if (!wrap) return;
           wrap.innerHTML = skeletonCardsHtml(2, 'list');
           try {
-            const res = await apiGet(`/api/subscriptions/${encodeURIComponent(sub.id)}/yaml`);
+            const res = await apiGet(`/api/subscriptions/${encodeURIComponent(currentSub.id)}/yaml`);
             yamlLoaded = true;
-            const headers = res?.headers || {};
+            const rawHeaders = res?.headers || {};
             const yamlText = res?.yaml || '';
             const blocked = Boolean(res?.blocked);
             const reason = res?.reason || '';
 
-            const headerEntries = Object.entries(headers);
+            const mergedHeaders = { ...rawHeaders };
+            const lowerKeys = new Set(Object.keys(mergedHeaders).map((k) => k.toLowerCase()));
+            const curMax = subMaxDevices(currentSub);
+            const curActive = subActiveDeviceCount(currentSub);
+            if (!lowerKeys.has('x-device-limit')) {
+              mergedHeaders['X-Device-Limit'] = curMax > 0 ? String(curMax) : 'unlimited';
+            }
+            if (!lowerKeys.has('x-active-devices')) {
+              mergedHeaders['X-Active-Devices'] = String(curActive);
+            }
+
+            const headerEntries = Object.entries(mergedHeaders);
             wrap.innerHTML = `
               ${
                 blocked
@@ -2499,7 +2966,7 @@ export async function renderView(containerEl, ctx = {}) {
 
               <div style="margin-bottom:14px;">
                 <div class="code-block-header">
-                  <span>HTTP RESPONSE HEADERS (Subscription-Userinfo)</span>
+                  <span>HTTP RESPONSE HEADERS (Subscription-Userinfo · Device Gate)</span>
                   <span>200 OK</span>
                 </div>
                 <div class="code-block" style="white-space:pre-wrap;">${
@@ -2527,7 +2994,7 @@ export async function renderView(containerEl, ctx = {}) {
 
             wrap.querySelector('#btn-copy-yaml')?.addEventListener('click', () => copyText(yamlText, 'YAML 内容已复制'));
             wrap.querySelector('#btn-download-yaml')?.addEventListener('click', () => {
-              const safeName = String(sub.name || 'clash-verge').replace(/[^a-zA-Z0-9_\-\u4e00-\u9fa5]/g, '_');
+              const safeName = String(currentSub.name || 'clash-verge').replace(/[^a-zA-Z0-9_\-\u4e00-\u9fa5]/g, '_');
               downloadTextFile(`${safeName}.yaml`, yamlText);
               toast('已触发 YAML 文件下载', 'ok');
             });
@@ -2545,13 +3012,16 @@ export async function renderView(containerEl, ctx = {}) {
             const target = btn.getAttribute('data-sub-dtab');
             drawerEl.querySelectorAll('[data-sub-dtab]').forEach((b) => b.classList.toggle('active', b === btn));
             drawerEl.querySelector('#sub-dtab-config').style.display = target === 'config' ? '' : 'none';
+            drawerEl.querySelector('#sub-dtab-devices').style.display = target === 'devices' ? '' : 'none';
             drawerEl.querySelector('#sub-dtab-yaml').style.display = target === 'yaml' ? '' : 'none';
             bindSegmentedIndicators(drawerEl);
+            if (target === 'devices' && !devicesLoaded) loadDevicesPanel(true);
             if (target === 'yaml' && !yamlLoaded) loadYamlPreview();
           });
         });
 
-        if (initialTab === 'yaml') loadYamlPreview();
+        if (activeTabInit === 'devices') loadDevicesPanel(true);
+        if (activeTabInit === 'yaml') loadYamlPreview();
 
         drawerEl.querySelector('#btn-drawer-copy-sub')?.addEventListener('click', () => {
           copyText(subUrl, '订阅链接已复制');
@@ -2562,6 +3032,8 @@ export async function renderView(containerEl, ctx = {}) {
           const form = e.currentTarget;
           const fd = new FormData(form);
           const nextQuotaGb = Number(fd.get('quotaGb') || quotaGb);
+          const rawMaxDevices = Number(fd.get('maxDevices') || 0);
+          const nextMaxDevices = Number.isFinite(rawMaxDevices) && rawMaxDevices > 0 ? Math.floor(rawMaxDevices) : 0;
           const expireRaw = String(fd.get('expireAt') || '').trim();
           const nodeIds = Array.from(form.querySelectorAll('input[name="nodeIds"]:checked')).map((c) => c.value);
           const btn = drawerEl.querySelector('#btn-save-sub-cfg');
@@ -2570,18 +3042,20 @@ export async function renderView(containerEl, ctx = {}) {
             btn.textContent = '保存中…';
           }
           try {
-            const res = await apiPatch(`/api/subscriptions/${encodeURIComponent(sub.id)}`, {
+            const res = await apiPatch(`/api/subscriptions/${encodeURIComponent(currentSub.id)}`, {
               name: String(fd.get('name') || '').trim(),
               email: String(fd.get('email') || '').trim(),
               quotaBytes: Math.round(nextQuotaGb * GB),
               quotaGb: nextQuotaGb,
+              maxDevices: nextMaxDevices,
               expireAt: expireRaw ? new Date(`${expireRaw}T23:59:59.000Z`).toISOString() : null,
               ruleTemplate: String(fd.get('ruleTemplate') || 'standard'),
               nodeIds,
               notes: String(fd.get('notes') || '').trim(),
             });
-            toast('订阅配额与节点配置已保存', 'ok');
+            toast('订阅配额、设备上限与节点配置已保存', 'ok');
             yamlLoaded = false;
+            devicesLoaded = false;
             await fetchAll(true);
             if (res?.subscription) {
               closeDrawer(true);
@@ -2599,7 +3073,7 @@ export async function renderView(containerEl, ctx = {}) {
         drawerEl.querySelector('#btn-sub-toggle-pause')?.addEventListener('click', async () => {
           const nextStatus = effStatus === 'paused' ? 'active' : 'paused';
           try {
-            const res = await apiPatch(`/api/subscriptions/${encodeURIComponent(sub.id)}`, { status: nextStatus });
+            const res = await apiPatch(`/api/subscriptions/${encodeURIComponent(currentSub.id)}`, { status: nextStatus });
             toast(nextStatus === 'paused' ? '订阅已暂停' : '订阅已恢复启用', 'ok');
             await fetchAll(true);
             closeDrawer(true);
@@ -2611,13 +3085,13 @@ export async function renderView(containerEl, ctx = {}) {
 
         drawerEl.querySelector('#btn-sub-reset-drawer')?.addEventListener('click', async () => {
           const ok = await confirmAction({
-            title: `重置订阅「${sub.name}」流量？`,
+            title: `重置订阅「${currentSub.name}」流量？`,
             message: '已用上下行流量将清零并恢复正常状态。',
             confirmLabel: '确认重置',
           });
           if (!ok) return;
           try {
-            const res = await apiPost(`/api/subscriptions/${encodeURIComponent(sub.id)}/reset`, {});
+            const res = await apiPost(`/api/subscriptions/${encodeURIComponent(currentSub.id)}/reset`, {});
             toast('已重置订阅流量', 'ok');
             await fetchAll(true);
             closeDrawer(true);
@@ -2636,7 +3110,7 @@ export async function renderView(containerEl, ctx = {}) {
           });
           if (!ok) return;
           try {
-            const res = await apiPost(`/api/subscriptions/${encodeURIComponent(sub.id)}/rotate-token`, {});
+            const res = await apiPost(`/api/subscriptions/${encodeURIComponent(currentSub.id)}/rotate-token`, {});
             toast('已轮换订阅 Token，请复制新链接', 'ok');
             await fetchAll(true);
             closeDrawer(true);
@@ -2648,15 +3122,15 @@ export async function renderView(containerEl, ctx = {}) {
 
         drawerEl.querySelector('#btn-sub-delete-drawer')?.addEventListener('click', async () => {
           const ok = await confirmAction({
-            title: `删除订阅「${sub.name}」？`,
+            title: `删除订阅「${currentSub.name}」？`,
             message: '删除后该订阅链接立即失效且无法恢复。',
             confirmLabel: '永久删除',
             danger: true,
           });
           if (!ok) return;
           try {
-            await apiDelete(`/api/subscriptions/${encodeURIComponent(sub.id)}`);
-            toast(`已删除订阅「${sub.name}」`, 'ok');
+            await apiDelete(`/api/subscriptions/${encodeURIComponent(currentSub.id)}`);
+            toast(`已删除订阅「${currentSub.name}」`, 'ok');
             closeDrawer(false);
             await fetchAll(true);
           } catch (err) {

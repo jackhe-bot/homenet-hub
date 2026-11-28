@@ -14,8 +14,9 @@
 ### 1. VPS 节点与 Clash Verge 订阅流量引擎
 - **多协议节点纳管与一键导入**：支持 `VLESS (Reality / WS / TLS)`、`Hysteria2`、`Trojan`、`VMess` 节点管理；支持直接粘贴 `vless://`、`trojan://`、`hysteria2://`、`hy2://`、`vmess://` 链接或 Clash YAML 代理片段自动解析入库。
 - **双凭据分发模式**：支持节点静态凭据（`node_static`）与按订阅独立 UUID 分发（`per_subscription`），同时支持按节点绑定 `3x-ui`、`xray-stats`、`webhook` 或 `manual` 流量同步适配器。
-- **标准 Clash Verge / Mihomo 响应头**：动态下发 YAML 订阅并注入 `Subscription-Userinfo`、`Profile-Update-Interval`、`Profile-Web-Page-Url` 与 `Content-Disposition` 响应头，客户端自动展示已用/总流量与到期时间。
-- **超额自动熔断与隔离分享页**：支持按流量上限或到期时间自动熔断（返回 `403` 阻断或 `200` 占位提示 YAML）；提供完全隔离的 `/share/:token` 访客状态页（支持一键唤起 Clash Verge、下载 YAML、二维码扫码，零管理台暴露）。
+- **标准 Clash Verge / Mihomo 响应头**：动态下发 YAML 订阅并注入 `Subscription-Userinfo`、`Profile-Update-Interval`、`Profile-Web-Page-Url`、`X-Device-Limit`、`X-Active-Devices` 与 `Content-Disposition` 响应头，客户端自动展示已用/总流量、到期时间与设备槽位状态。
+- **单订阅设备数上限与在线设备踢出**：支持为每个订阅独立设置同时允许登录/使用设备数上限（`maxDevices`，`0` 为不限制），配合全局可调的活跃判定窗口（`deviceWindowHours`，默认 24 小时，填 `0` 为持久绑定）；订阅拉取端对所有节点即时执行设备指纹门控，绑定 `3x-ui` 适配器节点时还会自动同步 `limitIp` 实现数据面并发限制；控制台支持实时查看活跃/历史设备列表、来源 IP 与客户端类型，并支持一键踢出单台设备或清空全部设备。
+- **超额自动熔断与隔离分享页**：支持按流量上限或到期时间自动熔断（返回 `403` 阻断或 `200` 占位提示 YAML）；提供完全隔离的 `/share/:token` 访客状态页（展示剩余流量、允许设备数与活跃数、一键唤起 Clash Verge、下载 YAML、二维码扫码，零管理台暴露）。
 - **周期性 TCP 延迟探测与月度重置**：内置无依赖 `node:net` TCP RTT 探测与按 `resetDay` 自动清零节点月度流量。
 
 ### 2. Tailscale / Headscale 私有组网管理
@@ -273,15 +274,18 @@ Subscription-Userinfo: upload=13421772800; download=90409061580; total=536870912
 Profile-Web-Page-Url: https://homenet.example.com/share/<token>
 Cache-Control: no-store, no-cache, must-revalidate
 X-Subscription-Status: active
+X-Device-Limit: 3
+X-Active-Devices: 1
 ```
 
-客户端解析 `Subscription-Userinfo` 后，将在订阅卡片中实时显示已用流量、总配额和过期时间；点击卡片上的网页图标可直接打开隔离的 `/share/:token` 状态页。
+客户端解析 `Subscription-Userinfo` 后，将在订阅卡片中实时显示已用流量、总配额和过期时间；`X-Device-Limit` 与 `X-Active-Devices` 实时反馈当前订阅允许的同时在线设备上限与活跃设备数；点击卡片上的网页图标可直接打开隔离的 `/share/:token` 状态页。
 
-### 2. 超额自动熔断策略
+### 2. 超额自动熔断与设备数门控策略
 
 当订阅已用流量（`uploadBytes + downloadBytes`）达到或超过 `quotaBytes`（且全局设置 `autoCircuitBreak` 为开启状态），或达到 `expireAt` 时：
 - 订阅状态自动切换为 `exhausted` 或 `expired`，并记录审计日志；
 - 若关联 VPS 节点配置了 `3x-ui` 或 `webhook` 适配器，系统将同步尽力推送禁用对应客户端 UUID 的通知；
+- 若订阅设置了 `maxDevices > 0` 且在全局 `deviceWindowHours` 活跃窗口内（默认 `24` 小时，`0` 表示持久绑定）已占满设备槽位，新设备拉取 `/sub/:token` 时将触发设备数门控（`device_limit`）；管理员可在控制台订阅详情抽屉的「在线设备」标签页随时调整上限或一键踢出闲置设备，绑定 `3x-ui` 适配器节点时也会同步更新 `limitIp`；
 - 客户端再次拉取 `/sub/:token` 时，根据全局设置 `blockedSubBehavior`（或请求参数 `?fallback=notice`）执行两种策略之一：
   - **`reject`（默认）**：返回 `HTTP 403` JSON 错误并保留 `Subscription-Userinfo` 响应头，直接阻断拉取。
   - **`notice`**：返回 `HTTP 200` 的占位提示 YAML（节点名称展示熔断/过期原因与用量，所有流量回退 `DIRECT`），避免客户端拉取失败时保留旧节点缓存。

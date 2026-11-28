@@ -11,10 +11,17 @@ const DEFAULT_SETTINGS = {
   blockedSubBehavior: 'reject', // 'reject' (403) | 'notice' (200 placeholder yaml)
   sendUserInfoHeader: true,
   probeIntervalMin: 15,
+  deviceWindowHours: 24,
   openluckyPublicUrl: '',
   headplanePublicUrl: '',
   customDirectDomains: [],
 };
+
+function normalizeMaxDevices(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(1000, Math.round(n));
+}
 
 export function maskSecret(value) {
   const str = String(value || '').trim();
@@ -155,6 +162,7 @@ export class HubDatabase {
         expire_at TEXT,
         node_ids_json TEXT NOT NULL DEFAULT '[]',
         rule_template TEXT NOT NULL DEFAULT 'standard',
+        max_devices INTEGER NOT NULL DEFAULT 0,
         pull_count INTEGER NOT NULL DEFAULT 0,
         last_pull_at TEXT,
         revoked_at TEXT,
@@ -164,6 +172,24 @@ export class HubDatabase {
       );
 
       CREATE INDEX IF NOT EXISTS idx_sub_token ON subscriptions(token);
+
+      CREATE TABLE IF NOT EXISTS subscription_devices (
+        id TEXT PRIMARY KEY,
+        subscription_id TEXT NOT NULL,
+        device_fingerprint TEXT NOT NULL,
+        device_name TEXT NOT NULL DEFAULT '',
+        client_app TEXT NOT NULL DEFAULT '',
+        ip TEXT NOT NULL DEFAULT '',
+        user_agent TEXT NOT NULL DEFAULT '',
+        first_seen_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        pull_count INTEGER NOT NULL DEFAULT 1,
+        revoked INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(subscription_id, device_fingerprint),
+        FOREIGN KEY (subscription_id) REFERENCES subscriptions(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sub_devices_sub ON subscription_devices(subscription_id, last_seen_at DESC);
 
       CREATE TABLE IF NOT EXISTS traffic_samples (
         bucket_type TEXT NOT NULL,
@@ -194,6 +220,12 @@ export class HubDatabase {
         value_json TEXT NOT NULL
       );
     `);
+
+    // Smooth online migration for existing databases missing max_devices
+    const subCols = this.db.prepare('PRAGMA table_info(subscriptions)').all();
+    if (!subCols.some((c) => c.name === 'max_devices')) {
+      this.db.exec('ALTER TABLE subscriptions ADD COLUMN max_devices INTEGER NOT NULL DEFAULT 0;');
+    }
   }
 
   _ensureDefaultSettings() {
@@ -386,6 +418,7 @@ export class HubDatabase {
         expireAt: nextYear,
         nodeIds: ['node_us_demo', 'node_hk_demo', 'node_jp_demo'],
         ruleTemplate: 'standard',
+        maxDevices: 3,
         notes: 'Demo primary subscription',
       });
       this.createSubscription({
@@ -398,7 +431,31 @@ export class HubDatabase {
         expireAt: nextYear,
         nodeIds: ['node_hk_demo', 'node_jp_demo'],
         ruleTemplate: 'minimal',
+        maxDevices: 2,
         notes: 'Demo mobile subscription',
+      });
+
+      // Seed sanitized demo tracked devices (RFC 5737 TEST-NET IPs only)
+      this.recordOrCheckSubscriptionDevice('sub_main_demo', {
+        fingerprint: 'demo-clash-verge-mac',
+        deviceName: 'MacBook Pro · Clash Verge',
+        clientApp: 'Clash Verge',
+        ip: '198.51.100.42',
+        userAgent: 'clash-verge/v2.0.0',
+      });
+      this.recordOrCheckSubscriptionDevice('sub_main_demo', {
+        fingerprint: 'demo-shadowrocket-ios',
+        deviceName: 'iPhone · Shadowrocket',
+        clientApp: 'Shadowrocket',
+        ip: '203.0.113.28',
+        userAgent: 'Shadowrocket/2260',
+      });
+      this.recordOrCheckSubscriptionDevice('sub_mobile_demo', {
+        fingerprint: 'demo-flclash-android',
+        deviceName: 'Android · FlClash',
+        clientApp: 'FlClash',
+        ip: '192.0.2.55',
+        userAgent: 'FlClash/v0.8.0',
       });
     }
 
@@ -790,8 +847,74 @@ export class HubDatabase {
 
   // ==================== Subscriptions ====================
 
-  _rowToSubscription(row) {
+  _getDeviceWindowHours() {
+    const row = this.db.prepare("SELECT value_json FROM settings WHERE key = 'deviceWindowHours'").get();
+    if (!row) return DEFAULT_SETTINGS.deviceWindowHours;
+    try {
+      const n = Number(JSON.parse(row.value_json));
+      if (!Number.isFinite(n) || n < 0) return DEFAULT_SETTINGS.deviceWindowHours;
+      return Math.min(720, Math.round(n));
+    } catch {
+      return DEFAULT_SETTINGS.deviceWindowHours;
+    }
+  }
+
+  _isDeviceActive(row, windowHours, nowMs = Date.now()) {
+    if (!row || Number(row.revoked || 0) !== 0) return false;
+    if (windowHours <= 0) return true;
+    const seenMs = Date.parse(row.last_seen_at || '');
+    if (!Number.isFinite(seenMs)) return false;
+    return seenMs >= nowMs - windowHours * 3600 * 1000;
+  }
+
+  countActiveSubscriptionDevices(subscriptionId, windowHours = this._getDeviceWindowHours(), nowMs = Date.now()) {
+    if (windowHours <= 0) {
+      return Number(
+        this.db
+          .prepare('SELECT COUNT(*) AS cnt FROM subscription_devices WHERE subscription_id = ? AND revoked = 0')
+          .get(subscriptionId)?.cnt || 0
+      );
+    }
+    const cutoffIso = new Date(nowMs - windowHours * 3600 * 1000).toISOString();
+    return Number(
+      this.db
+        .prepare(
+          'SELECT COUNT(*) AS cnt FROM subscription_devices WHERE subscription_id = ? AND revoked = 0 AND last_seen_at >= ?'
+        )
+        .get(subscriptionId, cutoffIso)?.cnt || 0
+    );
+  }
+
+  _getActiveDeviceCountsMap() {
+    const windowHours = this._getDeviceWindowHours();
+    let rows;
+    if (windowHours <= 0) {
+      rows = this.db
+        .prepare(
+          'SELECT subscription_id, COUNT(*) AS cnt FROM subscription_devices WHERE revoked = 0 GROUP BY subscription_id'
+        )
+        .all();
+    } else {
+      const cutoffIso = new Date(Date.now() - windowHours * 3600 * 1000).toISOString();
+      rows = this.db
+        .prepare(
+          'SELECT subscription_id, COUNT(*) AS cnt FROM subscription_devices WHERE revoked = 0 AND last_seen_at >= ? GROUP BY subscription_id'
+        )
+        .all(cutoffIso);
+    }
+    const map = new Map();
+    for (const r of rows) {
+      map.set(r.subscription_id, Number(r.cnt || 0));
+    }
+    return map;
+  }
+
+  _rowToSubscription(row, activeDeviceCount = null) {
     if (!row) return null;
+    const activeCount =
+      activeDeviceCount !== null
+        ? Number(activeDeviceCount)
+        : this.countActiveSubscriptionDevices(row.id);
     return {
       id: row.id,
       name: row.name,
@@ -805,6 +928,8 @@ export class HubDatabase {
       expireAt: row.expire_at || null,
       nodeIds: parseJsonArray(row.node_ids_json),
       ruleTemplate: row.rule_template || 'standard',
+      maxDevices: Number(row.max_devices || 0),
+      activeDeviceCount: activeCount,
       pullCount: Number(row.pull_count || 0),
       lastPullAt: row.last_pull_at || null,
       revokedAt: row.revoked_at || null,
@@ -818,12 +943,17 @@ export class HubDatabase {
     const rows = this.db
       .prepare('SELECT * FROM subscriptions ORDER BY created_at ASC, name ASC')
       .all();
-    return rows.map((r) => this._rowToSubscription(r));
+    const countsMap = this._getActiveDeviceCountsMap();
+    return rows.map((r) => this._rowToSubscription(r, countsMap.get(r.id) || 0));
   }
 
   getSubscription(id) {
     const row = this.db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id);
     return this._rowToSubscription(row);
+  }
+
+  getSubscriptionById(id) {
+    return this.getSubscription(id);
   }
 
   getSubscriptionByToken(token) {
@@ -858,16 +988,17 @@ export class HubDatabase {
           ? Math.max(0, Math.round(Number(input.quotaGb) * 1024 ** 3))
           : 500 * 1024 ** 3;
     const nodeIds = Array.isArray(input.nodeIds) ? input.nodeIds.map(String) : [];
+    const maxDevices = normalizeMaxDevices(input.maxDevices ?? 0);
 
     this.db
       .prepare(`
         INSERT INTO subscriptions (
           id, name, email, token, uuid, status,
           quota_bytes, upload_bytes, download_bytes,
-          expire_at, node_ids_json, rule_template,
+          expire_at, node_ids_json, rule_template, max_devices,
           pull_count, last_pull_at, revoked_at, notes,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         id,
@@ -882,6 +1013,7 @@ export class HubDatabase {
         input.expireAt || null,
         JSON.stringify(nodeIds),
         input.ruleTemplate === 'minimal' ? 'minimal' : 'standard',
+        maxDevices,
         Math.max(0, Math.round(Number(input.pullCount ?? 0))),
         input.lastPullAt || null,
         input.revokedAt || null,
@@ -947,6 +1079,10 @@ export class HubDatabase {
       sets.push('rule_template = ?');
       params.push(patch.ruleTemplate === 'minimal' ? 'minimal' : 'standard');
     }
+    if (patch.maxDevices !== undefined) {
+      sets.push('max_devices = ?');
+      params.push(normalizeMaxDevices(patch.maxDevices));
+    }
     if (patch.pullCount !== undefined) {
       sets.push('pull_count = ?');
       params.push(Math.max(0, Math.round(Number(patch.pullCount))));
@@ -987,6 +1123,169 @@ export class HubDatabase {
       )
       .run(ts, ts, id);
     return this.getSubscription(id);
+  }
+
+  // ==================== Subscription Devices ====================
+
+  _rowToSubscriptionDevice(row, windowHours, nowMs = Date.now()) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      subscriptionId: row.subscription_id,
+      deviceFingerprint: row.device_fingerprint,
+      deviceName: row.device_name || '',
+      clientApp: row.client_app || '',
+      ip: row.ip || '',
+      userAgent: row.user_agent || '',
+      firstSeenAt: row.first_seen_at,
+      lastSeenAt: row.last_seen_at,
+      pullCount: Number(row.pull_count || 0),
+      revoked: Boolean(row.revoked),
+      active: this._isDeviceActive(row, windowHours, nowMs),
+    };
+  }
+
+  listSubscriptionDevices(subscriptionId) {
+    const windowHours = this._getDeviceWindowHours();
+    const nowMs = Date.now();
+    const rows = this.db
+      .prepare(
+        'SELECT * FROM subscription_devices WHERE subscription_id = ? ORDER BY last_seen_at DESC, first_seen_at DESC'
+      )
+      .all(subscriptionId);
+    return rows.map((r) => this._rowToSubscriptionDevice(r, windowHours, nowMs));
+  }
+
+  recordOrCheckSubscriptionDevice(
+    subscriptionId,
+    { fingerprint = '', deviceName = '', clientApp = '', ip = '', userAgent = '' } = {}
+  ) {
+    const cleanFp = String(fingerprint || '').trim().slice(0, 128) || 'unknown';
+    const cleanName = String(deviceName || '').trim().slice(0, 120);
+    const cleanApp = String(clientApp || '').trim().slice(0, 64);
+    const cleanIp = String(ip || '').trim().slice(0, 64);
+    const cleanUa = String(userAgent || '').trim().slice(0, 256);
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const subRow = this.db
+        .prepare('SELECT id, max_devices FROM subscriptions WHERE id = ?')
+        .get(subscriptionId);
+      if (!subRow) {
+        this.db.exec('ROLLBACK');
+        return { allowed: false, activeCount: 0, maxDevices: 0, notFound: true };
+      }
+
+      const maxDevices = Number(subRow.max_devices || 0);
+      const windowHours = this._getDeviceWindowHours();
+      const nowMs = Date.now();
+      const ts = new Date(nowMs).toISOString();
+
+      const existing = this.db
+        .prepare(
+          'SELECT * FROM subscription_devices WHERE subscription_id = ? AND device_fingerprint = ?'
+        )
+        .get(subscriptionId, cleanFp);
+
+      const activeCount = this.countActiveSubscriptionDevices(subscriptionId, windowHours, nowMs);
+      const existingIsActive = Boolean(existing && this._isDeviceActive(existing, windowHours, nowMs));
+
+      if (existing && existingIsActive) {
+        const nextName = cleanName || existing.device_name || '';
+        const nextApp = cleanApp || existing.client_app || '';
+        const nextIp = cleanIp || existing.ip || '';
+        const nextUa = cleanUa || existing.user_agent || '';
+        this.db
+          .prepare(`
+            UPDATE subscription_devices
+            SET last_seen_at = ?, ip = ?, user_agent = ?, client_app = ?, device_name = ?,
+                pull_count = pull_count + 1, revoked = 0
+            WHERE id = ?
+          `)
+          .run(ts, nextIp, nextUa, nextApp, nextName, existing.id);
+
+        const updatedRow = this.db
+          .prepare('SELECT * FROM subscription_devices WHERE id = ?')
+          .get(existing.id);
+        this.db.exec('COMMIT');
+        return {
+          allowed: true,
+          activeCount,
+          maxDevices,
+          device: this._rowToSubscriptionDevice(updatedRow, windowHours, nowMs),
+        };
+      }
+
+      // New device, previously revoked device, or expired outside active window -> needs a slot
+      if (maxDevices > 0 && activeCount >= maxDevices) {
+        this.db.exec('COMMIT');
+        return {
+          allowed: false,
+          activeCount,
+          maxDevices,
+        };
+      }
+
+      let deviceId;
+      if (existing) {
+        deviceId = existing.id;
+        const nextName = cleanName || existing.device_name || '';
+        const nextApp = cleanApp || existing.client_app || '';
+        const nextIp = cleanIp || existing.ip || '';
+        const nextUa = cleanUa || existing.user_agent || '';
+        this.db
+          .prepare(`
+            UPDATE subscription_devices
+            SET last_seen_at = ?, ip = ?, user_agent = ?, client_app = ?, device_name = ?,
+                pull_count = pull_count + 1, revoked = 0
+            WHERE id = ?
+          `)
+          .run(ts, nextIp, nextUa, nextApp, nextName, deviceId);
+      } else {
+        deviceId = generateId('dev');
+        this.db
+          .prepare(`
+            INSERT INTO subscription_devices (
+              id, subscription_id, device_fingerprint, device_name, client_app,
+              ip, user_agent, first_seen_at, last_seen_at, pull_count, revoked
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)
+          `)
+          .run(deviceId, subscriptionId, cleanFp, cleanName, cleanApp, cleanIp, cleanUa, ts, ts);
+      }
+
+      const nextActiveCount = this.countActiveSubscriptionDevices(subscriptionId, windowHours, nowMs);
+      const savedRow = this.db
+        .prepare('SELECT * FROM subscription_devices WHERE id = ?')
+        .get(deviceId);
+      this.db.exec('COMMIT');
+      return {
+        allowed: true,
+        activeCount: nextActiveCount,
+        maxDevices,
+        device: this._rowToSubscriptionDevice(savedRow, windowHours, nowMs),
+      };
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  removeSubscriptionDevice(subscriptionId, deviceId) {
+    const res = this.db
+      .prepare('DELETE FROM subscription_devices WHERE subscription_id = ? AND id = ?')
+      .run(subscriptionId, deviceId);
+    return res.changes > 0;
+  }
+
+  clearSubscriptionDevices(subscriptionId) {
+    const res = this.db
+      .prepare('DELETE FROM subscription_devices WHERE subscription_id = ?')
+      .run(subscriptionId);
+    return Number(res.changes || 0);
   }
 
   // ==================== Traffic Samples ====================
@@ -1110,7 +1409,17 @@ export class HubDatabase {
     `);
     for (const [key, val] of Object.entries(patch)) {
       if (!allowed.has(key)) continue;
-      upsert.run(key, JSON.stringify(val));
+      let cleanVal = val;
+      if (key === 'deviceWindowHours') {
+        const n = Number(val);
+        if (!Number.isFinite(n) || n < 0 || n > 720) {
+          const err = new Error('deviceWindowHours must be between 0 and 720');
+          err.statusCode = 400;
+          throw err;
+        }
+        cleanVal = Math.round(n);
+      }
+      upsert.run(key, JSON.stringify(cleanVal));
     }
     return this.getSettings();
   }
