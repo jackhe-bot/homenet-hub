@@ -525,12 +525,50 @@ export class OpenLuckyAdapter {
         ddns: this._demoDdns,
       };
     } else {
-      snapshot = await this._api('/api/v1/backup/export', {
-        method: 'POST',
-        body: JSON.stringify({
-          password: this.password || 'homenet-hub-backup',
-        }),
-      });
+      let exported = null;
+      let lastErr = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          exported = await this._api('/api/v1/backup/export', {
+            method: 'POST',
+            body: JSON.stringify({
+              password: this.password || 'homenet-hub-backup',
+            }),
+          });
+          break;
+        } catch (err) {
+          lastErr = err;
+          const msg = String(err?.message || '');
+          const isBusy = msg.includes('请等待任务结束') || msg.toLowerCase().includes('busy');
+          if (!isBusy || attempt === 2) break;
+          await new Promise((r) => setTimeout(r, attempt === 0 ? 800 : 1500));
+        }
+      }
+
+      if (exported) {
+        snapshot = exported;
+      } else {
+        const msg = String(lastErr?.message || '');
+        const isBusy = msg.includes('请等待任务结束') || msg.toLowerCase().includes('busy');
+        if (!isBusy) throw lastErr;
+        // Fallback: capture complete live resource JSON snapshot so pre-write backup always succeeds
+        const [webRes, certRes, ddnsRes, grpRes] = await Promise.all([
+          this._api('/api/v1/resources/web'),
+          this._api('/api/v1/resources/certificates'),
+          this._api('/api/v1/resources/ddns').catch(() => ({ items: [] })),
+          this._api('/api/v1/groups').catch(() => ({ items: [] })),
+        ]);
+        snapshot = {
+          exportedAt: new Date().toISOString(),
+          mode: 'live',
+          source: 'api-snapshot-fallback',
+          reason,
+          groups: grpRes,
+          web: webRes,
+          certificates: certRes,
+          ddns: ddnsRes,
+        };
+      }
     }
 
     const ts = new Date().toISOString().replace(/[:.]/g, '-');
@@ -993,6 +1031,7 @@ export class OpenLuckyAdapter {
     };
 
     const fullPutBody = {
+      ...(existing.revision !== undefined ? { revision: existing.revision } : {}),
       name: payload.name !== undefined ? String(payload.name) : String(existing.name || existing.domain || ''),
       domain: payload.domain !== undefined ? String(payload.domain).toLowerCase() : String(existing.domain || ''),
       listener: payload.listener !== undefined ? String(payload.listener) : String(existing.listener || 'default'),
@@ -1022,10 +1061,15 @@ export class OpenLuckyAdapter {
       method: 'PUT',
       body: JSON.stringify(fullPutBody),
     });
+    const returned = res?.item || res?.data || res?.resource || res;
+    const resolvedRule =
+      returned && typeof returned === 'object' && returned.domain && returned.target
+        ? returned
+        : { ...existing, ...fullPutBody, id: String(id) };
     return {
       ok: true,
       backupFile: backup.filename,
-      rule: this._normalizeWebRule(res.item || res.data || res),
+      rule: this._normalizeWebRule(resolvedRule),
     };
   }
 
