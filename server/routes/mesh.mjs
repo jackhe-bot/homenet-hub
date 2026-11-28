@@ -1,4 +1,14 @@
 import { readJsonBody, safeDecodeURIComponent, sendJson } from '../http-utils.mjs';
+import { buildRuleState, normalizeRules, previewTarget, isExit, compileDomainPolicies, matchingDomain } from '../mesh-routing.mjs';
+import { Resolver } from 'node:dns/promises';
+
+// Serialize route mutations in this process, including the legacy approval endpoint.
+const routeLocks = new Set();
+async function withRouteLock(id, fn) {
+  if (routeLocks.has(id)) throw Object.assign(new Error('此设备的路由正在保存，请稍后重试'), { statusCode: 409 });
+  routeLocks.add(id);
+  try { return await fn(); } finally { routeLocks.delete(id); }
+}
 
 const EXIT_ROUTES = new Set(['0.0.0.0/0', '::/0']);
 
@@ -109,9 +119,94 @@ function enrichMeshNode(node, vpsByTsIp) {
 }
 
 export async function handleMeshRoutes(ctx) {
-  const { req, res, pathname, db, headscale, user } = ctx;
+  const { req, res, pathname, db, headscale, headscaleDns, user } = ctx;
   const method = req.method;
   if (!user) return false;
+
+  if (method === 'POST' && pathname === '/api/mesh/validate-routing-rule') {
+    const body = await readJsonBody(req);
+    const [rule] = normalizeRules([{ cidr: body.cidr, label: '', domains: [], enabled: false }]);
+    return sendJson(res, 200, { cidr: rule.cidr });
+  }
+
+  async function liveOverview() {
+    const overview = await headscale.getOverview();
+    if (overview.status === 'error') throw Object.assign(new Error('无法获取控制端路由状态，请稍后刷新'), { statusCode: 503 });
+    return overview;
+  }
+
+  async function dnsStatus() {
+    try { return await headscaleDns.status(); }
+    catch (err) { return { configured: false, effective: {}, managed: {}, revision: null, error: err.message }; }
+  }
+  function ruleState(node, dns) {
+    const state = buildRuleState(node, db.getMeshRoutingRules(node.id));
+    return { ...state, dns, rules: state.rules.map((row) => ({ ...row,
+      domainStatus: !row.domains.length ? 'none' : !row.enabled ? 'disabled' : !dns.configured ? 'unavailable' : row.domains.every((d) => JSON.stringify(dns.effective[d]) === JSON.stringify(row.nameservers)) ? 'applied' : 'pending',
+    })) };
+  }
+
+  const rulesMatch = pathname.match(/^\/api\/mesh\/nodes\/([^/]+)\/routing-rules$/);
+  if (rulesMatch && (method === 'GET' || method === 'POST')) {
+    const id = safeDecodeURIComponent(rulesMatch[1]);
+    const getNode = (overview) => {
+      const node = overview.nodes.find((n) => n.id === id);
+      if (!node) throw Object.assign(new Error('设备不存在'), { statusCode: 404 });
+      return node;
+    };
+    if (method === 'GET') {
+      const [overview, dns] = await Promise.all([liveOverview(), dnsStatus()]);
+      return sendJson(res, 200, ruleState(getNode(overview), dns));
+    }
+    const body = await readJsonBody(req);
+    const rules = normalizeRules(body.rules);
+    return withRouteLock('domain-policy', () => withRouteLock(id, async () => {
+      const overview = await liveOverview();
+      const node = getNode(overview);
+      const before = buildRuleState(node, db.getMeshRoutingRules(id));
+      if (body.revision !== before.revision) throw Object.assign(new Error('路由状态已变更，请刷新规则后重新编辑'), { statusCode: 409 });
+      const routes = [...(node.approvedRoutes || []).filter(isExit), ...rules.filter((r) => r.enabled).map((r) => r.cidr)];
+      const desiredNodes = overview.nodes.map((n) => n.id === id ? { ...n, approvedRoutes: routes } : n);
+      const policies = compileDomainPolicies(desiredNodes, db.listMeshRoutingRules(), { nodeId: id, rules });
+      let dns = await dnsStatus();
+      const previousDns = dns;
+      const hasDomains = Object.keys(policies).length || Object.keys(dns.managed || {}).length;
+      if (hasDomains && !dns.configured) throw Object.assign(new Error(dns.error || 'DNS 配置服务不可用，规则尚未应用'), { statusCode: 503 });
+      const dnsChanged = hasDomains && (JSON.stringify(policies) !== JSON.stringify(dns.managed) || dns.overrideLocalDns || dns.globalNameservers?.length);
+      if (dnsChanged && body.dnsRevision !== dns.revision) throw Object.assign(new Error('DNS 状态已变更，请刷新规则后重新编辑'), { statusCode: 409 });
+      let result, appliedDns = false;
+      try {
+        result = await headscale.approveRoutes(id, routes);
+        if (dnsChanged) { dns = await headscaleDns.apply(policies, dns.revision); appliedDns = true; }
+        db.saveMeshRoutingRules(id, rules);
+      } catch (err) {
+        const rollbackErrors = [];
+        if (appliedDns) {
+          try { await headscaleDns.apply(previousDns.managed, dns.revision); } catch { rollbackErrors.push('DNS'); }
+        }
+        if (result) {
+          try { await headscale.approveRoutes(id, node.approvedRoutes || []); } catch { rollbackErrors.push('路由审批'); }
+        }
+        db.addAudit({ actor: user.username, module: 'mesh', action: 'save_routing_rules', target: id, detail: `规则应用失败；${rollbackErrors.length ? '恢复未确认：' + rollbackErrors.join('、') : '原路由审批已保留/恢复'}`, status: 'error' });
+        if (rollbackErrors.length) throw Object.assign(new Error(`规则应用未完成，${rollbackErrors.join('、')}恢复未确认，请刷新检查实际状态`), { statusCode: 502 });
+        throw err;
+      }
+      db.addAudit({ actor: user.username, module: 'mesh', action: 'save_routing_rules', target: id,
+        detail: `已应用子网审批：[${routes.join(', ')}]；域名 DNS：[${Object.keys(policies).join(', ')}]；公网地址沿用客户端网络`, status: 'ok' });
+      return sendJson(res, 200, ruleState(result.node, dns));
+    }));
+  }
+
+  if (method === 'POST' && pathname === '/api/mesh/routing-preview') {
+    const body = await readJsonBody(req);
+    const [overview, dns] = await Promise.all([liveOverview(), dnsStatus()]);
+    const domain = matchingDomain(body.target, dns.effective);
+    const servers = domain ? dns.effective[domain] : null;
+    let resolver;
+    if (servers?.length) { resolver = new Resolver({ timeout: 1800, tries: 1 }); resolver.setServers(servers); }
+    const result = await previewTarget(body.target, overview.nodes, resolver);
+    return sendJson(res, 200, { ...result, ...(domain ? { source: 'policy-dns', matchedDomain: domain, nameservers: servers } : {}) });
+  }
 
   // GET /api/mesh/overview
   if (method === 'GET' && pathname === '/api/mesh/overview') {
@@ -163,7 +258,25 @@ export async function handleMeshRoutes(ctx) {
     const id = safeDecodeURIComponent(approveMatch[1]);
     const body = await readJsonBody(req);
     const routes = Array.isArray(body.routes) ? body.routes : [];
-    const result = await headscale.approveRoutes(id, routes);
+    const result = await withRouteLock('domain-policy', () => withRouteLock(id, async () => {
+      const overview = await liveOverview();
+      const before = overview.nodes.find((n) => n.id === id);
+      if (!before) throw Object.assign(new Error('设备不存在'), { statusCode: 404 });
+      const result = await headscale.approveRoutes(id, routes);
+      try {
+        const nodes = overview.nodes.map((n) => n.id === id ? result.node : n);
+        const policies = compileDomainPolicies(nodes, db.listMeshRoutingRules());
+        const dns = await dnsStatus();
+        const hasDomains = Object.keys(policies).length || Object.keys(dns.managed || {}).length;
+        if (hasDomains && !dns.configured) throw Object.assign(new Error('DNS 服务不可用，无法同步域名规则'), { statusCode: 503 });
+        if (hasDomains && (JSON.stringify(policies) !== JSON.stringify(dns.managed) || dns.overrideLocalDns || dns.globalNameservers?.length)) await headscaleDns.apply(policies, dns.revision);
+      } catch (err) {
+        try { await headscale.approveRoutes(id, before.approvedRoutes || []); }
+        catch { throw Object.assign(new Error('审批与域名规则同步未完成，恢复未确认，请刷新检查'), { statusCode: 502 }); }
+        throw err;
+      }
+      return result;
+    }));
     const vpsByTsIp = buildVpsTailscaleIndex(db);
     if (result?.node) {
       result.node = enrichMeshNode(result.node, vpsByTsIp);

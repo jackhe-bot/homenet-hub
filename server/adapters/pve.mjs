@@ -1,6 +1,10 @@
+import {spawn} from 'node:child_process';
 import http from 'node:http';
 import https from 'node:https';
 import { isValidHttpUrl } from '../http-utils.mjs';
+import { applyGuestTelemetry } from './pve-metrics.mjs';
+import { validateGuestRename } from './pve-guest-name.mjs';
+import { createTelemetryCache } from './pve-telemetry-cache.mjs';
 
 const NODE_RE = /^[a-zA-Z0-9._-]{1,64}$/;
 const VALID_TYPES = new Set(['qemu', 'lxc']);
@@ -42,7 +46,7 @@ const SERVER_HOST_RE = /^[a-zA-Z0-9._:\[\]-]{1,128}$/;
 const CIFS_SHARE_RE = /^[a-zA-Z0-9._\- $]{1,128}$/;
 const DATASTORE_RE = /^[a-zA-Z0-9._-]{1,64}$/;
 const FILENAME_RE = /^[a-zA-Z0-9._-]{1,180}$/;
-const UPID_RE = /^UPID:[a-zA-Z0-9._:@/-]{8,240}$/;
+const UPID_RE = /^UPID:[a-zA-Z0-9._:!@/-]{8,240}$/;
 const BACKUP_JOB_ID_RE = /^[a-zA-Z0-9._:-]{1,64}$/;
 const SCHEDULE_RE = /^[a-zA-Z0-9:*.,\/\- ]{1,64}$/;
 const CORE_SERVICES = ['pveproxy', 'pvedaemon', 'pvestatd', 'pve-cluster', 'sshd', 'cron', 'corosync'];
@@ -53,6 +57,7 @@ const PVE_TIMEOUT_MS = 6000;
 function emptyCapabilities() {
   return {
     canAudit: false,
+    canRename: false,
     canPower: false,
     canSnapshot: false,
     canConsole: false,
@@ -294,6 +299,7 @@ export function parseCapabilities(permsData, vmid = null) {
       permsData['/nodes']?.['Sys.Audit'] ||
       checkPaths('VM.Audit')
   );
+  const canRename = checkPaths('VM.Config.Options');
   const canPower = checkPaths('VM.PowerMgmt');
   const canSnapshot = checkPaths('VM.Snapshot');
   const canConsole = checkPaths('VM.Console');
@@ -319,6 +325,7 @@ export function parseCapabilities(permsData, vmid = null) {
 
   return {
     canAudit,
+    canRename,
     canPower,
     canSnapshot,
     canConsole,
@@ -544,6 +551,7 @@ export class PveAdapter {
     // Dedicated per-TLS-policy HTTPS agents — NEVER touch process.env.NODE_TLS_REJECT_UNAUTHORIZED
     this._secureAgent = new https.Agent({ rejectUnauthorized: true, keepAlive: false });
     this._insecureAgent = new https.Agent({ rejectUnauthorized: false, keepAlive: false });
+    this._guestTelemetryCache = createTelemetryCache((context, operation) => this._loadGuestTelemetrySnapshot(context.host, context.node, operation));
     this._lastGuestHostIndex = new Map();
     this._lastNodeHostIndex = new Map();
     this._initDemoState();
@@ -554,6 +562,7 @@ export class PveAdapter {
     const gib = 1024 ** 3;
     this._demoCapabilities = {
       canAudit: true,
+      canRename: true,
       canPower: true,
       canSnapshot: true,
       canConsole: true,
@@ -1409,6 +1418,34 @@ export class PveAdapter {
     };
   }
 
+  async _getGuestTelemetry(host, node) {
+    const target = process.env.PVE_ISO_RENAME_HOST;
+    if (host.isDemo || !target || new URL(host.url).hostname !== target) return new Map();
+    return this._guestTelemetryCache.get(`${host.id}:${host.url}:${node}`, {host, node});
+  }
+
+  _loadGuestTelemetrySnapshot(host, node, operation) {
+    const target = process.env.PVE_ISO_RENAME_HOST;
+    return new Promise((resolve) => {
+      const child = spawn('ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=3', '-o', 'UserKnownHostsFile=/run/secrets/pve_iso_known_hosts', '-i', '/run/secrets/pve_iso_rename_key', 'root@' + target], {stdio: ['pipe', 'pipe', 'pipe']});
+      let output = '', settled = false;
+      const finish = (value = null) => { if (settled) return; settled = true; clearTimeout(timer); resolve(value); };
+      const timer = setTimeout(() => { child.kill('SIGKILL'); finish(); }, 6500);
+      child.stdout.on('data', (chunk) => { output += chunk; if (output.length > 262144) { child.kill('SIGKILL'); finish(); } });
+      child.stderr.resume();
+      child.on('error', () => finish());
+      child.on('close', (code) => {
+        try {
+          const data = JSON.parse(output);
+          if (code !== 0 || !data.ok || data.node !== node || !Array.isArray(data.guests)) return finish();
+          finish(new Map(data.guests.filter((g) => g.node === node && Number.isInteger(g.vmid)).map((g) => [g.vmid, g])));
+        } catch { finish(); }
+      });
+      child.stdin.on('error', () => {});
+      child.stdin.end(JSON.stringify({operation}));
+    });
+  }
+
   async _fetchSingleHostOverview(host) {
     const [versionRes, nodesRes, permsRes] = await Promise.all([
       this._requestHost(host, 'GET', '/api2/json/version').catch(() => null),
@@ -1473,13 +1510,14 @@ export class PveAdapter {
           cpuModel: String(statusRes?.cpuinfo?.model || ''),
         });
 
+        const telemetry = isOnline ? await this._getGuestTelemetry(host, nodeName) : new Map();
         const mapGuest = (g, type) => {
           const vmid = Number(g.vmid);
           if (!Number.isInteger(vmid)) return null;
           this._lastGuestHostIndex.set(`${nodeName}:${type}:${vmid}`, host.id);
           const gMem = Number(g.mem || 0);
           const gMaxMem = Number(g.maxmem || 0);
-          return {
+          return applyGuestTelemetry({
             hostId: host.id,
             hostName: host.name,
             node: nodeName,
@@ -1495,9 +1533,10 @@ export class PveAdapter {
             maxmem: gMaxMem,
             mem: gMem,
             maxdisk: Number(g.maxdisk || 0),
+            disk: g.disk,
             cpus: Number(g.cpus || 0),
             tags: String(g.tags || ''),
-          };
+          }, telemetry.get(vmid));
         };
 
         for (const q of Array.isArray(qemuRes) ? qemuRes : []) {
@@ -1664,6 +1703,7 @@ export class PveAdapter {
       canSnapshot: settled.some((s) => s.capabilities.canSnapshot),
       canConsole: settled.some((s) => s.capabilities.canConsole),
       canConfig: settled.some((s) => s.capabilities.canConfig),
+      canRename: settled.some((s) => s.capabilities.canRename),
       canBackup: settled.some((s) => s.capabilities.canBackup),
       canStorage: settled.some((s) => s.capabilities.canStorage),
       canSysModify: settled.some((s) => s.capabilities.canSysModify),
@@ -1841,13 +1881,14 @@ export class PveAdapter {
     const mem = Number(statusRes?.mem || 0);
     const maxmem = Number(statusRes?.maxmem || 0);
 
-    return {
+    const telemetry = await this._getGuestTelemetry(host, node);
+    return applyGuestTelemetry({
       hostId: host.id,
       hostName: host.name,
       node,
       type,
       vmid,
-      name: String(statusRes?.name || cfgRes?.name || cfgRes?.hostname || `${type}-${vmid}`),
+      name: String(cfgRes?.name || cfgRes?.hostname || statusRes?.name || `${type}-${vmid}`),
       status: String(statusRes?.status || 'unknown'),
       protected: protectedSet.has(vmid),
       ipHint: hint,
@@ -1858,12 +1899,13 @@ export class PveAdapter {
       maxmem,
       memPct: maxmem > 0 ? round1((mem / maxmem) * 100) : 0,
       maxdisk: Number(statusRes?.maxdisk || 0),
+      disk: statusRes?.disk,
       uptimeSec: Number(statusRes?.uptime || 0),
       tags: String(statusRes?.tags || cfgRes?.tags || ''),
       ...parsedCfg,
       snapshots: normalizeSnapshots(snapRes),
       capabilities: parseCapabilities(permsRes, vmid),
-    };
+    }, telemetry.get(vmid));
   }
 
   async _getLiveGuestMetaAndCaps(host, node, type, vmid) {
@@ -2317,6 +2359,37 @@ export class PveAdapter {
   }
 
   // ==================== 2. Single Guest Resource Management ====================
+
+  async renameGuest(rawNode, rawType, rawVmid, rawName, { hostId = '' } = {}) {
+    const node = validateNodeName(rawNode);
+    const type = validateGuestType(rawType);
+    const vmid = validateVmid(rawVmid);
+    const { name, field } = validateGuestRename(type, rawName);
+    const host = this._resolveTargetHost({ hostId, node, type, vmid });
+    const deny = () => createHttpError(403, 'PVE API token lacks VM.Config.Options privilege', {
+      errorCode: 'pve_permission_denied', extra: { missingPrivilege: 'VM.Config.Options' },
+    });
+    if (host.isDemo) {
+      if (!this._demoCapabilities.canRename) throw deny();
+      const guest = this._findDemoGuest(node, type, vmid);
+      const previousName = guest.name;
+      guest.name = name;
+      guest.config = { ...guest.config, [field]: name };
+      return { ok: true, hostId: host.id, node, type, vmid, previousName, name, vmName: name, changed: previousName !== name };
+    }
+    const { capabilities } = await this._getLiveGuestMetaAndCaps(host, node, type, vmid);
+    if (!capabilities.canRename) throw deny();
+    const path = `/api2/json/nodes/${encodeURIComponent(node)}/${type}/${vmid}/config`;
+    const current = await this._requestHost(host, 'GET', path);
+    const previousName = String(current?.[field] || '');
+    if (previousName !== name) {
+      // Only the name/hostname and the concurrency digest may reach PVE.
+      const payload = { [field]: name };
+      if (current?.digest) payload.digest = current.digest;
+      await this._requestHost(host, 'PUT', path, payload);
+    }
+    return { ok: true, hostId: host.id, node, type, vmid, previousName, name, vmName: name, changed: previousName !== name };
+  }
 
   async updateGuestConfig(rawNode, rawType, rawVmid, body = {}) {
     const node = validateNodeName(rawNode);
@@ -3188,6 +3261,24 @@ export class PveAdapter {
       form
     );
     return { ok: true, upid: String(upid || ''), filename, storage, hostId: host.id };
+  }
+
+  async renameStorageIso(rawNode, rawStorage, rawVolid, filename, {hostId=''}={}) {
+    const node=validateNodeName(rawNode),storage=validateStorageId(rawStorage);
+    const volid=String(rawVolid||'');filename=String(filename||'').trim();
+    if(!ISO_VOLID_RE.test(volid)||!volid.startsWith(storage+':iso/')||! /^[a-zA-Z0-9][a-zA-Z0-9._() +\-]{0,175}\.iso$/i.test(filename)||filename.includes('..')) throw createHttpError(400,'请输入有效的 .iso 文件名，不允许路径或 ..');
+    const host=this._resolveTargetHost({hostId,node});
+    if(host.isDemo) throw createHttpError(501,'演示模式不修改 ISO 文件');
+    const target=process.env.PVE_ISO_RENAME_HOST;
+    if(!target||new URL(host.url).hostname!==target) throw createHttpError(501,'此主机未配置受限 ISO 重命名通道');
+    return await new Promise((resolve,reject)=>{
+      const child=spawn('ssh',['-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=5','-o','UserKnownHostsFile=/run/secrets/pve_iso_known_hosts','-i','/run/secrets/pve_iso_rename_key','root@'+target],{stdio:['pipe','pipe','pipe']});
+      let out='',err='';const timer=setTimeout(()=>child.kill('SIGKILL'),25000);
+      child.stdout.on('data',d=>{out+=d;if(out.length>16384)child.kill();});child.stderr.on('data',d=>{err+=d;});
+      child.on('error',e=>{clearTimeout(timer);reject(createHttpError(502,'重命名通道不可用'));});
+      child.on('close',code=>{clearTimeout(timer);try{const r=JSON.parse(out);if(code!==0||!r.ok)reject(createHttpError(409,r.error||'ISO 重命名失败'));else resolve({...r,hostId:host.id});}catch{reject(createHttpError(502,'无法连接 ISO 重命名通道，请检查服务配置'));}});
+      child.stdin.on('error',()=>{});child.stdin.end(JSON.stringify({storage,volid,filename}));
+    });
   }
 
   async deleteStorageContent(rawNode, rawStorage, rawVolid, { hostId = '' } = {}) {

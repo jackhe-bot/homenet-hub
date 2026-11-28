@@ -27,8 +27,9 @@ export async function handleOpenLuckyRoutes(ctx) {
     const settings = db.getSettings();
     const wafRoutes = Array.isArray(wafStatus?.routes) ? wafStatus.routes : [];
 
+    const hits=new Map(db.db.prepare('SELECT lower(host) host, COUNT(*) n FROM security_events WHERE cleared_at = \'\' AND created_at >= ? GROUP BY lower(host)').all(new Date(Date.now()-86400000).toISOString()).map(r=>[r.host,Number(r.n)]));
     const enrichedWebRules = (overview.webRules || []).map((rule) =>
-      enrichRuleWithWaf(rule, waf, wafRoutes)
+      ({...enrichRuleWithWaf(rule, waf, wafRoutes),anomalyHits24h:hits.get(String(rule.domain).toLowerCase())||0})
     );
     const enrichedById = new Map(enrichedWebRules.map((r) => [r.id, r]));
     const enrichedPairedDomains = (overview.pairedDomains || []).map((pair) => ({

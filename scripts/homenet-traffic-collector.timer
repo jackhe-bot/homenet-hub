@@ -1,0 +1,11 @@
+[Unit]
+Description=Collect HomeNet traffic every 30 seconds
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=30s
+RandomizedDelaySec=2s
+Unit=homenet-traffic-collector.service
+
+[Install]
+WantedBy=timers.target

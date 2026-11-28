@@ -1,3 +1,5 @@
+import {paginateElements} from '../pagination.js';
+import { routingPanelHtml, mountRoutingPanel } from '../mesh-routing.js';
 import { apiGet, apiPost, apiDelete } from '../api.js';
 import { store } from '../state.js';
 import {
@@ -200,6 +202,7 @@ function buildFallbackCommands(controlUrl, key) {
 }
 
 export async function renderView(containerEl, ctx = {}) {
+  const pageMemory={};
   let destroyed = false;
   let shellMounted = false;
   let segCleanup = null;
@@ -511,11 +514,7 @@ export async function renderView(containerEl, ctx = {}) {
         <div class="section-actions">
           <button type="button" class="btn btn-primary" id="btn-open-preauth">+ 生成接入密钥（添加设备）</button>
           <button type="button" class="btn btn-tonal" id="btn-refresh-mesh">↻ 刷新状态</button>
-          ${
-            headplaneUrl
-              ? `<a class="btn btn-accent-outline" href="${esc(headplaneUrl)}" target="_blank" rel="noopener noreferrer">Headplane ↗</a>`
-              : ''
-          }
+
         </div>
       </div>
     `;
@@ -1061,6 +1060,7 @@ export async function renderView(containerEl, ctx = {}) {
         ? renderDeviceTable(list)
         : `<div class="bento-grid-3">${list.map(renderDeviceCard).join('')}</div>`;
 
+    paginateElements(stageEl,'.bento-grid-3 > article, .bento-grid-2 > article, tbody > tr','main',pageMemory,'列表分页');
     bindStageEvents(stageEl);
     bindPopoverMenus(stageEl);
 
@@ -1433,6 +1433,8 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
         </div>
 
+        ${routingPanelHtml()}
+
         <section class="mesh-inset-group">
           <div class="mesh-inset-header">
             <span class="mesh-inset-title">设备身份信息</span>
@@ -1494,7 +1496,8 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
         </section>
 
-        <form id="mesh-routes-form" style="display:flex;flex-direction:column;gap:12px;">
+        <details class="mr-advanced"><summary>高级：原始子网与出口节点审批</summary>
+        <form id="mesh-routes-form" style="display:flex;flex-direction:column;gap:12px;margin-top:12px;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
             <strong style="font-size:13.5px;">子网路由与出口节点审批（支持放行或取消撤销）</strong>
             ${
@@ -1512,21 +1515,29 @@ export async function renderView(containerEl, ctx = {}) {
             ${routesListHtml}
           </div>
 
-          <div class="drawer-foot" style="margin:8px -20px -18px;">
-            <button type="button" class="btn btn-tonal" id="btn-drawer-rename-node" style="margin-right:auto;">${ICONS.edit} 重命名设备</button>
-            <button type="button" class="btn btn-tonal" id="btn-close-route-drawer">关闭</button>
+          <div class="mr-save-row">
             ${allRoutes.length ? '<button type="submit" class="btn btn-primary" id="btn-save-routes">保存路由审批</button>' : ''}
           </div>
         </form>
+        </details>
+          <div class="drawer-foot" style="margin:8px -20px -18px;">
+            <button type="button" class="btn btn-tonal" id="btn-drawer-rename-node" style="margin-right:auto;">${ICONS.edit} 重命名设备</button>
+            <button type="button" class="btn btn-tonal" id="btn-close-route-drawer">关闭</button>
+          </div>
       </div>
     `;
 
     openDrawer({
-      title: `设备身份与 IP 清单 · ${displayName}`,
+      title: `设备与分流规则 · ${displayName}`,
       subtitle: `设备名 ${rawHostname} · ${node.ipv4 || '—'} · 用户 ${node.user || 'default'}`,
-      width: 600,
+      width: 760,
       contentHtml,
       onMount(drawerEl) {
+        mountRoutingPanel(drawerEl, node, async () => {
+          await fetchOverview(true);
+          const refreshed = state.data?.nodes?.find((item) => item.id === node.id);
+          if (refreshed && drawerEl.isConnected) openNodeRouteDrawer(refreshed);
+        });
         const triggerRename = () => {
           closeDrawer(true);
           openRenameModal(node, { reopenDrawer: true });
@@ -1716,6 +1727,8 @@ export async function renderView(containerEl, ctx = {}) {
       width: 680,
       contentHtml,
       onMount(drawerEl) {
+        const keysHost=drawerEl.querySelector('table.data-table')?.parentElement;
+        if(keysHost)paginateElements(keysHost,'tbody > tr','keys',pageMemory,'接入密钥分页');
         const form = drawerEl.querySelector('#create-preauth-form');
         const expInput = form.querySelector('[name="expirationHours"]');
         const resultPanel = drawerEl.querySelector('#preauth-result-panel');

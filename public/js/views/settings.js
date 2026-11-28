@@ -1,3 +1,5 @@
+import {auditTableHtml,bindAuditDetails} from '../audit-format.js';
+import {pageInfo,pagerHtml,bindPager} from '../pagination.js';
 /**
  * HomeNet Hub — System Settings, Appearance Theme, Integrations, Security, OIDC, Webhook & Audit Logs
  * Apple HIG × Google Material 3 Expressive Bento Grouped Layout.
@@ -36,6 +38,7 @@ function statusTone(st) {
 export async function renderView(containerEl, ctx) {
   let destroyed = false;
   let auditModule = '';
+  let auditPage=1,auditSize=20,auditSeq=0;
   containerEl.innerHTML = skeletonCardsHtml(4, 'kpi');
 
   const syncThemeCards = () => {
@@ -329,7 +332,7 @@ export async function renderView(containerEl, ctx) {
         </div>
         <div class="code-block-header">
           <span>POST ${esc(origin)}/api/webhook/usage</span>
-          <span class="mono">Header: X-Webhook-Secret</span>
+          <span class="mono webhook-header-label">Header: X-Webhook-Secret</span>
         </div>
         <pre class="code-block">${esc(webhookCurl)}</pre>
       </section>
@@ -345,7 +348,7 @@ export async function renderView(containerEl, ctx) {
                 ['auth', '认证'],
                 ['vps', 'VPS'],
                 ['sub', '订阅'],
-                ['mesh', 'Mesh'],
+                ['mesh', 'Mesh'], ['pve','PVE'],
                 ['openlucky', 'OpenLucky'],
                 ['settings', '设置'],
               ].map(([k, label]) => `
@@ -466,12 +469,16 @@ export async function renderView(containerEl, ctx) {
     async function loadAudits(initialLogs) {
       const host = containerEl.querySelector('#auditTableHost');
       if (!host) return;
-      let logs = initialLogs;
+      const seq=++auditSeq;
+      let pagination;
+      let logs;
       if (!logs) {
         host.innerHTML = `<div style="padding:18px 20px;">${skeletonHtml(4)}</div>`;
         try {
-          const res = await apiGet(`/api/audit-logs?limit=60${auditModule ? `&module=${encodeURIComponent(auditModule)}` : ''}`);
+          const res = await apiGet(`/api/audit-logs?page=${auditPage}&limit=${auditSize}${auditModule ? `&module=${encodeURIComponent(auditModule)}` : ''}`);
+          if(destroyed || seq!==auditSeq) return;
           logs = res?.logs || [];
+          pagination=pageInfo(res.total,res.page,auditSize);auditPage=pagination.page;
         } catch (err) {
           host.innerHTML = emptyStateHtml({ title: '审计日志读取失败', desc: err?.message });
           return;
@@ -481,41 +488,15 @@ export async function renderView(containerEl, ctx) {
         host.innerHTML = emptyStateHtml({ title: '暂无匹配的审计日志', desc: '切换筛选条件或执行管理操作后将自动记录。' });
         return;
       }
-      host.innerHTML = `
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>时间</th>
-                <th>模块</th>
-                <th>动作</th>
-                <th>目标</th>
-                <th>操作者</th>
-                <th>详情</th>
-                <th>结果</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${logs.map((row) => `
-                <tr>
-                  <td class="mono muted" title="${esc(fmtDate(row.createdAt))}">${esc(fmtRelative(row.createdAt))}</td>
-                  <td>${badgeHtml(row.module || 'system', 'neutral')}</td>
-                  <td style="font-weight:600;">${esc(row.action || '')}</td>
-                  <td class="mono text-accent">${esc(row.target || '—')}</td>
-                  <td class="mono">${esc(row.actor || 'system')}</td>
-                  <td class="text-secondary" style="max-width:340px;word-break:break-word;">${esc(row.detail || '—')}</td>
-                  <td>${badgeHtml(row.status === 'error' ? '失败' : '成功', row.status === 'error' ? 'danger' : 'ok')}</td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
-        </div>
-      `;
+      host.innerHTML=auditTableHtml(logs);
+      bindAuditDetails(host,logs);
+      host.insertAdjacentHTML('beforeend',pagerHtml(pagination,'操作审计分页'));
+      bindPager(host,pagination,(page,size)=>{auditPage=page;auditSize=size;loadAudits();});
     }
 
     containerEl.querySelectorAll('#auditModulePills .pill').forEach((pill) => {
       pill.addEventListener('click', () => {
-        auditModule = pill.getAttribute('data-audit-mod') || '';
+        auditModule = pill.getAttribute('data-audit-mod') || '';auditPage=1;
         containerEl.querySelectorAll('#auditModulePills .pill').forEach((p) => p.classList.toggle('active', p === pill));
         loadAudits(null);
       });

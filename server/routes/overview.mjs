@@ -437,7 +437,8 @@ export async function handleOverviewRoutes(ctx) {
     const limit = Number(url.searchParams.get('limit') || 50);
     const mod = url.searchParams.get('module') || '';
     return sendJson(res, 200, {
-      logs: db.listAudits({ limit, module: mod }),
+      ...db.auditPage({limit,module:mod,page:url.searchParams.get('page')||1}),
+      logs: db.auditPage({limit,module:mod,page:url.searchParams.get('page')||1}).items,
     });
   }
 

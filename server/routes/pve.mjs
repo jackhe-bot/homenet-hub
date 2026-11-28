@@ -435,6 +435,14 @@ export async function handlePveRoutes(ctx) {
     return sendJson(res, 200, result);
   }
 
+  const renameIsoMatch=pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/storage\/([^/]+)\/rename-iso$/);
+  if(method==='POST' && renameIsoMatch){
+    const body=await readJsonBody(req);
+    const result=await pve.renameStorageIso(safeDecodeURIComponent(renameIsoMatch[1]),safeDecodeURIComponent(renameIsoMatch[2]),body.volid,body.filename,{hostId:body.hostId||''});
+    db.addAudit({actor:user.username,module:'pve',action:'pve_iso_rename',target:result.volid,detail:'Renamed '+result.oldVolid+' to '+result.volid,status:'ok'});
+    return sendJson(res,200,result);
+  }
+
   // DELETE /api/pve/nodes/:node/storage/:storage/content/:volid?hostId=
   const storageDelContentMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/storage\/([^/]+)\/content\/(.+)$/);
   if (method === 'DELETE' && storageDelContentMatch) {
@@ -465,6 +473,27 @@ export async function handlePveRoutes(ctx) {
     const timeframe = String(url.searchParams.get('timeframe') || 'hour').trim();
     const hostId = String(url.searchParams.get('hostId') || '').trim();
     const result = await pve.getGuestRrd(node, type, vmid, { timeframe, hostId });
+    return sendJson(res, 200, result);
+  }
+
+  // PATCH /api/pve/nodes/:node/:type/:vmid/name — name only, never resources or power.
+  const renameMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/([^/]+)\/([^/]+)\/name$/);
+  if (method === 'PATCH' && renameMatch) {
+    const body = await readJsonBody(req);
+    if (!body || Array.isArray(body) || typeof body !== 'object' ||
+        Object.keys(body).some((key) => !['name', 'hostId'].includes(key))) {
+      return sendError(res, 400, '重命名只允许 name 和 hostId 字段');
+    }
+    const hostId = String(body.hostId || url.searchParams.get('hostId') || '').trim();
+    const result = await pve.renameGuest(
+      safeDecodeURIComponent(renameMatch[1]), safeDecodeURIComponent(renameMatch[2]),
+      safeDecodeURIComponent(renameMatch[3]), body.name, { hostId }
+    );
+    if (result.changed) db.addAudit({
+      actor: user.username, module: 'pve', action: 'pve_guest_rename',
+      target: `${result.hostId}/${result.node}/${result.type}/${result.vmid}`,
+      detail: `Renamed ${result.previousName || result.vmid} to ${result.name}`, status: 'ok',
+    });
     return sendJson(res, 200, result);
   }
 

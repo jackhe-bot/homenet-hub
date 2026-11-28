@@ -1,3 +1,4 @@
+import {auditTimelineRow,showAuditDetail} from '../audit-format.js';
 /**
  * HomeNet Hub — Overview Control Dashboard (Apple HIG × M3 Expressive Bento)
  * 4 Bento KPI Hero Cards (Pastel Icon Tiles + Ring Gauge / Sparkline) ·
@@ -267,21 +268,7 @@ export async function renderView(containerEl, ctx) {
         </div>
         <div class="audit-list">
           ${audits.length
-            ? audits.slice(0, 8).map((row) => `
-                <div class="audit-row">
-                  <span class="mono muted">${esc(fmtRelative(row.createdAt))}</span>
-                  <div style="min-width:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                    ${badgeHtml(row.module || 'system', 'neutral')}
-                    <span style="font-weight:600;color:var(--text-primary);">${esc(row.action || '')}</span>
-                    ${row.target ? `<span class="mono text-accent">${esc(row.target)}</span>` : ''}
-                    ${row.detail ? `<span class="text-secondary truncate" style="max-width:420px;">${esc(row.detail)}</span>` : ''}
-                  </div>
-                  <div style="display:flex;align-items:center;gap:8px;">
-                    <span class="mono muted" style="font-size:11.5px;">${esc(row.actor || 'system')}</span>
-                    ${badgeHtml(row.status === 'error' ? '失败' : '成功', row.status === 'error' ? 'danger' : 'ok')}
-                  </div>
-                </div>
-              `).join('')
+            ? audits.slice(0,8).map((row,index)=>auditTimelineRow(row,index)).join('')
             : emptyStateHtml({ title: '暂无审计记录', desc: '产生配置写入或管理操作后将自动在此归档。' })}
         </div>
       </section>
@@ -305,6 +292,7 @@ export async function renderView(containerEl, ctx) {
       btn.addEventListener('click', () => ctx.navigate(btn.getAttribute('data-alert-view')));
     });
 
+    containerEl.querySelectorAll('[data-audit-detail]').forEach(b=>b.addEventListener('click',()=>showAuditDetail(audits[Number(b.dataset.auditDetail)])));
     containerEl.querySelector('#btnJumpAllAudits')?.addEventListener('click', () => ctx.navigate('settings'));
     containerEl.querySelector('#btnOverviewRefresh')?.addEventListener('click', () => loadAndRender(true));
 

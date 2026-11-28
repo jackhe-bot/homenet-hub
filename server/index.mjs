@@ -1,3 +1,4 @@
+import {handleNative,upgradeNative} from './native-proxy.mjs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,6 +7,7 @@ import { loadConfig } from './config.mjs';
 import { HubDatabase } from './db.mjs';
 import { AuthManager } from './auth.mjs';
 import { HeadscaleAdapter } from './adapters/headscale.mjs';
+import { HeadscaleDnsAdapter } from './adapters/headscale-dns.mjs';
 import { OpenLuckyAdapter } from './adapters/openlucky.mjs';
 import { WafAdapter } from './adapters/waf.mjs';
 import { PveAdapter } from './adapters/pve.mjs';
@@ -67,6 +69,7 @@ export function createApp(configOverrides = {}) {
   const db = new HubDatabase(config);
   const auth = new AuthManager(config, db);
   const headscale = new HeadscaleAdapter(config);
+  const headscaleDns = new HeadscaleDnsAdapter(config);
   const openlucky = new OpenLuckyAdapter(config);
   const waf = new WafAdapter(config);
   const pve = new PveAdapter(config, db);
@@ -113,6 +116,7 @@ export function createApp(configOverrides = {}) {
       }
 
       const user = auth.authenticateRequest(req);
+      if(handleNative(req,res,{config,user,url}))return;
 
       const ctx = {
         req,
@@ -123,6 +127,7 @@ export function createApp(configOverrides = {}) {
         db,
         auth,
         headscale,
+        headscaleDns,
         openlucky,
         waf,
         pve,
@@ -148,7 +153,7 @@ export function createApp(configOverrides = {}) {
       if (
         pathname.startsWith('/sub/') ||
         pathname.startsWith('/api/share/') ||
-        pathname === '/api/webhook/usage'
+        pathname === '/api/webhook/usage' || pathname === '/api/webhook/usage-snapshot'
       ) {
         const handled = await handleVpsSubRoutes(ctx);
         if (handled !== false) return;
@@ -172,7 +177,7 @@ export function createApp(configOverrides = {}) {
           if (handled !== false) return;
         }
 
-        if (pathname.startsWith('/api/vps/') || pathname.startsWith('/api/subscriptions')) {
+        if (pathname.startsWith('/api/vps/') || pathname.startsWith('/api/subscriptions') || /^\/api\/rule-(?:groups|templates)(?:\/|$)/.test(pathname)) {
           const handled = await handleVpsSubRoutes(ctx);
           if (handled !== false) return;
         }
@@ -262,6 +267,7 @@ export function createApp(configOverrides = {}) {
   });
 
   server.on('upgrade', (req, socket, head) => {
+    if(upgradeNative(req,socket,head,{config,auth,db}))return;
     vncProxy.handleUpgrade(req, socket, head, { auth, pve, config, db });
   });
 
@@ -271,6 +277,7 @@ export function createApp(configOverrides = {}) {
     db,
     auth,
     headscale,
+    headscaleDns,
     openlucky,
     waf,
     pve,

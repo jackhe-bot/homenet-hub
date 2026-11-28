@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { finishSocket } from './socket-close.mjs';
 import net from 'node:net';
 import tls from 'node:tls';
 import { VncAuthHandshake } from './vnc-auth.mjs';
@@ -631,8 +632,16 @@ export class VncProxyManager {
       // 15-minute idle timeout
       socket.setTimeout(IDLE_TIMEOUT_MS, teardown);
       upstreamSocket.setTimeout(IDLE_TIMEOUT_MS, teardown);
-      socket.on('close', teardown);
-      upstreamSocket.on('close', teardown);
+      // Normal WebSocket shutdown must flush its close frame before FIN.
+      // Immediate destroy here turns a completed console session into a gateway reset.
+      const closePeer = (closed, peer, hadError) => {
+        this._activeSockets.delete(closed);
+        if (hadError) teardown(); else finishSocket(peer);
+      };
+      socket.once('end', () => finishSocket(upstreamSocket));
+      upstreamSocket.once('end', () => finishSocket(socket));
+      socket.once('close', hadError => closePeer(socket, upstreamSocket, hadError));
+      upstreamSocket.once('close', hadError => closePeer(upstreamSocket, socket, hadError));
 
       if (entry.kind === 'term') {
         // Server-side termproxy auth: inject RFC 6455 masked "<user>:<ticket>\n" BEFORE relaying browser frames,

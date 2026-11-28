@@ -1,0 +1,27 @@
+import { esc } from './components.js';
+export function pageInfo(total, page = 1, size = 10) {
+  total = Math.max(0, Number(total) || 0);
+  size = [10, 20, 50].includes(Number(size)) ? Number(size) : 10;
+  const pages = Math.max(1, Math.ceil(total / size));
+  page = Math.max(1, Math.min(pages, Math.floor(Number(page)) || 1));
+  return {total, page, size, pages, offset:(page-1)*size};
+}
+export function pagerHtml(p, label='列表分页') {
+  return `<nav class="list-pagination" aria-label="${esc(label)}"><span class="muted">共 ${p.total} 条 · ${p.total ? p.offset+1 : 0}–${Math.min(p.offset+p.size,p.total)}</span><div><label>每页 <select data-page-size aria-label="每页条数">${[10,20,50].map(n=>`<option ${n===p.size?'selected':''}>${n}</option>`).join('')}</select> 条</label><button type="button" class="btn btn-tonal btn-sm" data-page="1" ${p.page===1?'disabled':''}>首页</button><button type="button" class="btn btn-tonal btn-sm" data-page="${p.page-1}" ${p.page===1?'disabled':''}>上一页</button><span aria-live="polite">${p.page} / ${p.pages}</span><button type="button" class="btn btn-tonal btn-sm" data-page="${p.page+1}" ${p.page===p.pages?'disabled':''}>下一页</button></div></nav>`;
+}
+export function bindPager(host, p, change) {
+  host.querySelectorAll('[data-page]').forEach(b=>b.addEventListener('click',()=>change(Number(b.dataset.page),p.size)));
+  host.querySelector('[data-page-size]')?.addEventListener('change',e=>change(1,Number(e.target.value)));
+}
+export function paginateElements(host, selector, key, memory, label) {
+  const rows=[...host.querySelectorAll(selector)];
+  if(!rows.length) return;
+  const old=memory[key]||{};
+  const signature=rows.map(r=>r.getAttribute('data-mesh-card')||r.getAttribute('data-node-card')||r.getAttribute('data-service-domain')||r.getAttribute('data-card-key')||r.querySelector('[data-toggle-node]')?.getAttribute('data-toggle-node')||r.textContent).join('|');
+  const p=pageInfo(rows.length,old.signature===signature?old.page:1,old.size);
+  rows.forEach((r,i)=>r.hidden=i<p.offset||i>=p.offset+p.size);
+  host.querySelectorAll('.ol-subsec').forEach(group=>{const children=[...group.querySelectorAll('.ol-row')];if(children.length)group.hidden=children.every(r=>r.hidden);});
+  const wrap=document.createElement('div');wrap.innerHTML=pagerHtml(p,label);host.append(wrap);
+  memory[key]={...p,signature};
+  bindPager(wrap,p,(page,size)=>{memory[key]={page,size,signature};wrap.remove();paginateElements(host,selector,key,memory,label);});
+}

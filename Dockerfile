@@ -11,7 +11,7 @@ COPY package.json LICENSE ./
 COPY server ./server
 COPY public ./public
 
-RUN mkdir -p /app/data && chown -R node:node /app
+RUN apk add --no-cache openssh-client && mkdir -p /app/data && chown -R node:node /app
 
 USER node
 

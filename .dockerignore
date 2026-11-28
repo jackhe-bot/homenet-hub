@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+!.env.example
+data
+secrets
+backups
+node_modules
+**/__pycache__
+*.sqlite*
+*.pem
+*.key

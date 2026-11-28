@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { isValidHttpUrl } from './http-utils.mjs';
+import { BUILTIN_RULE_TEMPLATES, PRIVATE_DIRECT_CIDRS, normalizeRuleTemplate, normalizeRuleGroup, composeTemplateGroups } from './rule-templates.mjs';
 
 const SAFE_DIRECT_DOMAIN_RE = /^[a-z0-9*._-]{1,253}$/i;
 
@@ -18,6 +19,7 @@ const DEFAULT_SETTINGS = {
   openluckyPublicUrl: '',
   headplanePublicUrl: '',
   customDirectDomains: [],
+  defaultRuleTemplate: 'standard',
   certAutoRenewEnabled: true,
   certRenewBeforeDays: 15,
   logRetentionDays: 7,
@@ -321,6 +323,28 @@ export class HubDatabase {
       CREATE INDEX IF NOT EXISTS idx_sec_events_cat ON security_events(category, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_sec_events_ret ON security_events(retention_tier, pinned, created_at);
 
+      CREATE TABLE IF NOT EXISTS rule_groups (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        description TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT 'direct',
+        content_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS rule_templates (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        description TEXT NOT NULL DEFAULT '',
+        base_template TEXT NOT NULL DEFAULT 'standard',
+        direct_domains_json TEXT NOT NULL DEFAULT '[]',
+        direct_cidrs_json TEXT NOT NULL DEFAULT '[]',
+        group_ids_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS pve_hosts (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -336,10 +360,19 @@ export class HubDatabase {
       );
     `);
 
+    this.db.exec("CREATE TABLE IF NOT EXISTS security_event_clear_marks (dedupe_hash TEXT PRIMARY KEY, cleared_at TEXT NOT NULL)");
+    const eventCols = this.db.prepare('PRAGMA table_info(security_events)').all();
+    for (const name of ['cleared_at', 'cleared_by', 'clear_reason']) {
+      if (!eventCols.some(c => c.name === name)) this.db.exec(`ALTER TABLE security_events ADD COLUMN ${name} TEXT NOT NULL DEFAULT '';`);
+    }
+
     // Smooth online migration for existing databases missing max_devices
     const subCols = this.db.prepare('PRAGMA table_info(subscriptions)').all();
     if (!subCols.some((c) => c.name === 'max_devices')) {
       this.db.exec('ALTER TABLE subscriptions ADD COLUMN max_devices INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!this.db.prepare('PRAGMA table_info(rule_templates)').all().some((column) => column.name === 'group_ids_json')) {
+      this.db.exec("ALTER TABLE rule_templates ADD COLUMN group_ids_json TEXT NOT NULL DEFAULT '[]';");
     }
   }
 
@@ -1277,6 +1310,117 @@ export class HubDatabase {
     return this._rowToSubscription(row);
   }
 
+  listRuleTemplates() {
+    const siteDomains = this.getSettings().customDirectDomains || [];
+    const counts = new Map(this.db.prepare('SELECT rule_template, COUNT(*) n FROM subscriptions GROUP BY rule_template').all().map((row) => [row.rule_template, Number(row.n)]));
+    const builtins = BUILTIN_RULE_TEMPLATES.map((item) => ({ ...item, directDomains: siteDomains, directCidrs: [], privateCidrs: PRIVATE_DIRECT_CIDRS, inUseCount: counts.get(item.id) || 0 }));
+    const groups = this.listRuleGroups();
+    const custom = this.db.prepare('SELECT * FROM rule_templates ORDER BY created_at, id').all().map((row) => composeTemplateGroups({
+      id: row.id, name: row.name, description: row.description, baseTemplate: row.base_template,
+      directDomains: parseJsonArray(row.direct_domains_json), directCidrs: parseJsonArray(row.direct_cidrs_json),
+      groupIds: parseJsonArray(row.group_ids_json),
+      builtin: false, privateCidrs: PRIVATE_DIRECT_CIDRS, inUseCount: counts.get(row.id) || 0,
+      createdAt: row.created_at, updatedAt: row.updated_at,
+    }, groups));
+    return [...builtins, ...custom];
+  }
+
+  getRuleTemplate(id) {
+    return this.listRuleTemplates().find((item) => item.id === String(id)) || null;
+  }
+
+  requireRuleTemplate(id) {
+    const template = this.getRuleTemplate(id);
+    if (!template) throw Object.assign(new Error('所选规则模板不存在，请刷新后重新选择'), { statusCode: 400 });
+    return template.id;
+  }
+
+  createRuleTemplate(input) {
+    const value = normalizeRuleTemplate(input);
+    composeTemplateGroups(value, this.listRuleGroups());
+    if (this.listRuleTemplates().some((item) => item.name.toLowerCase() === value.name.toLowerCase())) {
+      throw Object.assign(new Error('模板名称已存在，请换一个名称'), { statusCode: 409 });
+    }
+    const id = generateId('tpl'), ts = nowIso();
+    this.db.prepare('INSERT INTO rule_templates (id,name,description,base_template,direct_domains_json,direct_cidrs_json,group_ids_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(id, value.name, value.description, value.baseTemplate, JSON.stringify(value.directDomains), JSON.stringify(value.directCidrs), JSON.stringify(value.groupIds), ts, ts);
+    return this.getRuleTemplate(id);
+  }
+
+  updateRuleTemplate(id, patch) {
+    const before = this.getRuleTemplate(id);
+    if (!before) return null;
+    if (before.builtin) throw Object.assign(new Error('内置模板不能修改，请复制为新模板'), { statusCode: 409 });
+    const stored = this.db.prepare('SELECT * FROM rule_templates WHERE id=?').get(id);
+    const value = normalizeRuleTemplate({ ...before, directDomains: parseJsonArray(stored.direct_domains_json), directCidrs: parseJsonArray(stored.direct_cidrs_json), ...patch });
+    composeTemplateGroups(value, this.listRuleGroups());
+    if (this.listRuleTemplates().some((item) => item.id !== id && item.name.toLowerCase() === value.name.toLowerCase())) {
+      throw Object.assign(new Error('模板名称已存在，请换一个名称'), { statusCode: 409 });
+    }
+    this.db.prepare('UPDATE rule_templates SET name=?,description=?,base_template=?,direct_domains_json=?,direct_cidrs_json=?,group_ids_json=?,updated_at=? WHERE id=?')
+      .run(value.name, value.description, value.baseTemplate, JSON.stringify(value.directDomains), JSON.stringify(value.directCidrs), JSON.stringify(value.groupIds), nowIso(), id);
+    return this.getRuleTemplate(id);
+  }
+
+  deleteRuleTemplate(id) {
+    const existing = this.getRuleTemplate(id);
+    if (!existing) return false;
+    if (existing.builtin || existing.inUseCount > 0 || this.getSettings().defaultRuleTemplate === id) {
+      throw Object.assign(new Error('内置、默认或正在使用的模板不能删除，请先切换引用它的订阅和默认模板'), { statusCode: 409 });
+    }
+    this.db.prepare('DELETE FROM rule_templates WHERE id=?').run(id);
+    return true;
+  }
+
+  listRuleGroups() {
+    const templates = this.db.prepare('SELECT id,group_ids_json FROM rule_templates').all();
+    return this.db.prepare('SELECT * FROM rule_groups ORDER BY created_at, id').all().map((row) => ({
+      ...JSON.parse(row.content_json), id: row.id, name: row.name, description: row.description, kind: row.kind,
+      templateCount: templates.filter((template) => parseJsonArray(template.group_ids_json).includes(row.id)).length,
+      createdAt: row.created_at, updatedAt: row.updated_at,
+    }));
+  }
+
+  getRuleGroup(id) { return this.listRuleGroups().find((item) => item.id === id) || null; }
+
+  _groupValue(input, validatedSources) {
+    const value = normalizeRuleGroup(input);
+    if (value.kind === 'remote') {
+      if (!Array.isArray(validatedSources) || validatedSources.length !== value.remoteSources.length || !validatedSources.every((source) => source.ruleCount > 0 && Number.isFinite(Date.parse(source.checkedAt)))) {
+        throw Object.assign(new Error('请先校验全部 GitHub 规则源'), { statusCode: 400 });
+      }
+      value.remoteSources = validatedSources;
+    }
+    return value;
+  }
+
+  createRuleGroup(input, validatedSources) {
+    const value = this._groupValue(input, validatedSources);
+    if (this.listRuleGroups().some((item) => item.name.toLowerCase() === value.name.toLowerCase())) throw Object.assign(new Error('规则分组名称已存在'), { statusCode: 409 });
+    const id = generateId('grp'), ts = nowIso();
+    this.db.prepare('INSERT INTO rule_groups (id,name,description,kind,content_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?)')
+      .run(id, value.name, value.description, value.kind, JSON.stringify(value), ts, ts);
+    return this.getRuleGroup(id);
+  }
+
+  updateRuleGroup(id, patch, validatedSources) {
+    const before = this.getRuleGroup(id); if (!before) return null;
+    const value = this._groupValue({ ...before, ...patch }, validatedSources);
+    if (this.listRuleGroups().some((item) => item.id !== id && item.name.toLowerCase() === value.name.toLowerCase())) throw Object.assign(new Error('规则分组名称已存在'), { statusCode: 409 });
+    const groups = this.listRuleGroups().map((item) => item.id === id ? { ...value, id } : item);
+    for (const template of this.db.prepare('SELECT * FROM rule_templates').all()) {
+      composeTemplateGroups({ groupIds: parseJsonArray(template.group_ids_json) }, groups);
+    }
+    this.db.prepare('UPDATE rule_groups SET name=?,description=?,kind=?,content_json=?,updated_at=? WHERE id=?').run(value.name, value.description, value.kind, JSON.stringify(value), nowIso(), id);
+    return this.getRuleGroup(id);
+  }
+
+  deleteRuleGroup(id) {
+    const existing = this.getRuleGroup(id); if (!existing) return false;
+    if (existing.templateCount) throw Object.assign(new Error('该分组已被模板使用，请先在模板中移除它'), { statusCode: 409 });
+    this.db.prepare('DELETE FROM rule_groups WHERE id=?').run(id); return true;
+  }
+
   createSubscription(input) {
     const id = input.id || generateId('sub');
     const ts = nowIso();
@@ -1296,6 +1440,7 @@ export class HubDatabase {
           : 500 * 1024 ** 3;
     const nodeIds = Array.isArray(input.nodeIds) ? input.nodeIds.map(String) : [];
     const maxDevices = normalizeMaxDevices(input.maxDevices ?? 0);
+    const ruleTemplate = this.requireRuleTemplate(input.ruleTemplate ?? this.getSettings().defaultRuleTemplate ?? 'standard');
 
     this.db
       .prepare(`
@@ -1319,7 +1464,7 @@ export class HubDatabase {
         Math.max(0, Math.round(Number(input.downloadBytes ?? 0))),
         input.expireAt || null,
         JSON.stringify(nodeIds),
-        input.ruleTemplate === 'minimal' ? 'minimal' : 'standard',
+        ruleTemplate,
         maxDevices,
         Math.max(0, Math.round(Number(input.pullCount ?? 0))),
         input.lastPullAt || null,
@@ -1335,6 +1480,7 @@ export class HubDatabase {
   updateSubscription(id, patch = {}) {
     const existing = this.getSubscription(id);
     if (!existing) return null;
+    if (patch.ruleTemplate !== undefined) this.requireRuleTemplate(patch.ruleTemplate);
 
     const sets = [];
     const params = [];
@@ -1384,7 +1530,7 @@ export class HubDatabase {
     }
     if (patch.ruleTemplate !== undefined) {
       sets.push('rule_template = ?');
-      params.push(patch.ruleTemplate === 'minimal' ? 'minimal' : 'standard');
+      params.push(String(patch.ruleTemplate));
     }
     if (patch.maxDevices !== undefined) {
       sets.push('max_devices = ?');
@@ -1667,6 +1813,19 @@ export class HubDatabase {
       );
   }
 
+  auditPage({page=1, limit=20, module='', search='', hours=0}={}) {
+    limit=Math.max(1,Math.min(200,Math.floor(Number(limit)||20)));
+    const clauses=[], args=[];
+    if(module){clauses.push('module = ?');args.push(module);}
+    if(search){clauses.push("lower(actor || ' ' || module || ' ' || action || ' ' || target || ' ' || detail) LIKE ?");args.push('%'+String(search).toLowerCase()+'%');}
+    if(Number(hours)>0){clauses.push('created_at >= ?');args.push(new Date(Date.now()-Number(hours)*3600000).toISOString());}
+    const where=clauses.length?'WHERE '+clauses.join(' AND '):'';
+    const total=Number(this.db.prepare(`SELECT COUNT(*) n FROM audit_logs ${where}`).get(...args).n);
+    page=Math.max(1,Math.min(Math.max(1,Math.ceil(total/limit)),Math.floor(Number(page)||1)));
+    const rows=this.db.prepare(`SELECT * FROM audit_logs ${where} ORDER BY id DESC LIMIT ? OFFSET ?`).all(...args,limit,(page-1)*limit);
+    return {page,limit,total,items:rows.map(r=>({id:r.id,createdAt:r.created_at,actor:r.actor,module:r.module,action:r.action,target:r.target,detail:r.detail,status:r.status}))};
+  }
+
   listAudits({ limit = 50, module = '' } = {}) {
     const safeLimit = Math.min(200, Math.max(1, Number(limit || 50)));
     let rows;
@@ -1771,6 +1930,14 @@ export class HubDatabase {
       ? rawDedupe.slice(0, 220)
       : `${id}:${crypto.randomBytes(4).toString('hex')}`;
 
+    const dedupeHash = crypto.createHash('sha256').update(dedupeKey).digest('hex');
+    if (this.db.prepare('SELECT 1 FROM security_event_clear_marks WHERE dedupe_hash = ?').get(dedupeHash)) {
+      if (retentionTier !== 'permanent' && !evt.pinned) return {id, dedupeKey, inserted:false, cleared:true};
+      // A later security escalation must never be hidden by an earlier ordinary cleanup.
+      this.db.prepare("UPDATE security_events SET cleared_at = '', cleared_by = '', clear_reason = '', retention_tier = ?, category = ?, source = ?, pinned = ? WHERE dedupe_key = ?").run(retentionTier, category, source, evt.pinned ? 1 : 0, dedupeKey);
+      this.db.prepare('DELETE FROM security_event_clear_marks WHERE dedupe_hash = ?').run(dedupeHash);
+    }
+
     const rawCreatedAt = evt.createdAt ?? evt.created_at;
     let createdAt = nowIso();
     if (rawCreatedAt) {
@@ -1870,7 +2037,7 @@ export class HubDatabase {
           SUM(CASE WHEN category = 'proxy_error' THEN 1 ELSE 0 END) AS proxy_errors,
           SUM(CASE WHEN category IN ('auth_fail', 'vps_offline', 'sub_limit', 'cert', 'system') THEN 1 ELSE 0 END) AS infra_auth_errors
         FROM security_events
-        WHERE created_at >= ?
+        WHERE created_at >= ? AND cleared_at = ''
       `)
       .get(cutoff24h);
 
@@ -1900,7 +2067,9 @@ export class HubDatabase {
     severity = 'all',
     retentionTier = 'all',
     search = '',
+    host = '',
     limit = 200,
+    page = 1,
   } = {}) {
     const safeLimit = Math.min(500, Math.max(1, Math.round(Number(limit) || 200)));
     const parsedHours =
@@ -1914,7 +2083,7 @@ export class HubDatabase {
       effectiveHours > 0 ? new Date(Date.now() - effectiveHours * 3600 * 1000).toISOString() : '';
 
     // Window-scoped summary (so KPI cards & insight strip always reflect the selected time window)
-    const winWhere = [];
+    const winWhere = ["cleared_at = ''"];
     const winParams = [];
     if (cutoffIso) {
       winWhere.push('created_at >= ?');
@@ -2015,6 +2184,7 @@ export class HubDatabase {
       where.push("(retention_tier = 'standard' AND pinned = 0)");
     }
 
+    if(host){where.push('lower(host) = ?');params.push(String(host).toLowerCase());}
     const q = String(search || '').trim();
     if (q) {
       const like = `%${q.toLowerCase()}%`;
@@ -2036,13 +2206,16 @@ export class HubDatabase {
       .prepare(`SELECT COUNT(*) AS cnt FROM security_events ${whereSql}`)
       .get(...params);
 
+    const total = Number(filteredCountRow?.cnt || 0);
+    page = Math.max(1, Math.min(Math.max(1, Math.ceil(total / safeLimit)), Math.floor(Number(page) || 1)));
     const rows = this.db
       .prepare(
-        `SELECT * FROM security_events ${whereSql} ORDER BY created_at DESC, id DESC LIMIT ?`
+        `SELECT * FROM security_events ${whereSql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
       )
-      .all(...params, safeLimit);
+      .all(...params, safeLimit, (page - 1) * safeLimit);
 
     return {
+      page, limit: safeLimit, total,
       hours: effectiveHours,
       retentionDays: this._getLogRetentionDays(),
       summary: {
@@ -2066,6 +2239,44 @@ export class HubDatabase {
       },
       items: rows.map((r) => this._rowToSecurityEvent(r)),
     };
+  }
+
+  previewSecurityEventClear(filters = {}) {
+    const ids = [];
+    let skipped = 0, total = 0;
+    for (let page = 1; page <= 20; page++) {
+      const result = this.listSecurityEvents({...filters, page, limit:500});
+      total = result.total;
+      for (const event of result.items) {
+        if (event.retentionTier === 'permanent' || event.pinned || event.category === 'attack' || event.source === 'waf') skipped++;
+        else ids.push(event.id);
+      }
+      if (page * 500 >= total) break;
+    }
+    return {ids, count:ids.length, skipped, total, truncated:total > 10000};
+  }
+
+  clearSecurityEvents(ids, {actor = '', reason = '手动清理'} = {}) {
+    if (!Array.isArray(ids) || ids.length > 10000 || ids.some(id => typeof id !== 'string' || !id || id.length > 200)) throw new Error('Invalid event selection');
+    const unique = [...new Set(ids)];
+    const update = this.db.prepare("UPDATE security_events SET cleared_at = ?, cleared_by = ?, clear_reason = ? WHERE id = ? AND cleared_at = '' AND retention_tier = 'standard' AND pinned = 0 AND category != 'attack' AND source != 'waf'");
+    let cleared = 0;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const stamp = nowIso();
+      const mark = this.db.prepare('INSERT OR IGNORE INTO security_event_clear_marks (dedupe_hash, cleared_at) VALUES (?, ?)');
+      const lookup = this.db.prepare('SELECT dedupe_key FROM security_events WHERE id = ?');
+      for (const id of unique) {
+        const changed = Number(update.run(stamp, String(actor).slice(0,100), String(reason).slice(0,500), id).changes);
+        if (changed) {
+          const row = lookup.get(id);
+          mark.run(crypto.createHash('sha256').update(row.dedupe_key).digest('hex'), stamp);
+          cleared += changed;
+        }
+      }
+      this.db.exec('COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    return {cleared, skipped:unique.length - cleared};
   }
 
   pruneExpiredLogs(nowMs = Date.now()) {
@@ -2370,6 +2581,23 @@ export class HubDatabase {
 
   // ==================== Settings ====================
 
+  getMeshRoutingRules(nodeId) {
+    this.db.exec('CREATE TABLE IF NOT EXISTS mesh_routing_rules (node_id TEXT PRIMARY KEY, rules_json TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 0)');
+    const row = this.db.prepare('SELECT rules_json, version FROM mesh_routing_rules WHERE node_id=?').get(String(nodeId));
+    return row ? { rules: JSON.parse(row.rules_json), version: row.version } : { rules: [], version: 0 };
+  }
+
+  saveMeshRoutingRules(nodeId, rules) {
+    this.getMeshRoutingRules(nodeId);
+    this.db.prepare(`INSERT INTO mesh_routing_rules(node_id,rules_json,version) VALUES(?,?,1)
+      ON CONFLICT(node_id) DO UPDATE SET rules_json=excluded.rules_json,version=mesh_routing_rules.version+1`).run(String(nodeId), JSON.stringify(rules));
+  }
+
+  listMeshRoutingRules() {
+    this.getMeshRoutingRules('');
+    return this.db.prepare('SELECT node_id, rules_json FROM mesh_routing_rules').all().map((row) => ({ nodeId: row.node_id, rules: JSON.parse(row.rules_json) }));
+  }
+
   getSettings() {
     const rows = this.db.prepare('SELECT key, value_json FROM settings').all();
     const out = { ...DEFAULT_SETTINGS };
@@ -2384,6 +2612,7 @@ export class HubDatabase {
   }
 
   updateSettings(patch = {}) {
+    if (patch.defaultRuleTemplate !== undefined) this.requireRuleTemplate(patch.defaultRuleTemplate);
     const allowed = new Set(Object.keys(DEFAULT_SETTINGS));
     const upsert = this.db.prepare(`
       INSERT INTO settings (key, value_json) VALUES (?, ?)

@@ -1,0 +1,17 @@
+[Unit]
+Description=HomeNet per-credential traffic accounting (read-only sources)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/homenet-traffic/homenet-traffic-collector.py --config /etc/homenet-traffic/config.json
+TimeoutStartSec=50
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/run/lock
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectControlGroups=true
+

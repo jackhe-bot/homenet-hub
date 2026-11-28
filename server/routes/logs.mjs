@@ -44,18 +44,37 @@ export async function handleLogsRoutes(ctx) {
       severity,
       retentionTier,
       search,
+      host: url.searchParams.get('host') || '',
       limit,
+      page: url.searchParams.get('page') || 1,
     });
 
-    const audits = includeAudits ? db.listAudits({ limit: Math.min(120, limit) }) : [];
+    const auditPage = includeAudits ? db.auditPage({limit,page:url.searchParams.get('page')||1,search,hours}) : null;
+    const audits = auditPage?.items || [];
 
     return sendJson(res, 200, {
+      pagination: includeAudits ? auditPage : {page:result.page,limit:result.limit,total:result.total},
       hours: result.hours,
       retentionDays: result.retentionDays,
       summary: result.summary,
       items: result.items,
       audits,
     });
+  }
+
+  // Preview captures IDs so later arrivals are never included in a confirmed cleanup.
+  if (method === 'POST' && pathname === '/api/logs/clear-preview') {
+    const body = await readJsonBody(req);
+    const f = body.filters || {};
+    const filters = {hours:f.hours ?? 24, category:f.category || 'all', source:f.source || 'all', severity:f.severity || 'all', retentionTier:f.retention || 'all', host:f.host || '', search:f.search || ''};
+    return sendJson(res, 200, db.previewSecurityEventClear(filters));
+  }
+  if (method === 'POST' && pathname === '/api/logs/clear') {
+    const body = await readJsonBody(req);
+    if (!Array.isArray(body.ids) || body.ids.length > 10000 || body.ids.some(id => typeof id !== 'string' || !id || id.length > 200)) return sendError(res, 400, '请选择有效的异常记录');
+    const result = db.clearSecurityEvents(body.ids, {actor:user.username, reason:'手动清理当前筛选的普通异常'});
+    db.addAudit({actor:user.username, module:'logs', action:'clear_security_events', target:'普通异常', detail:`从异常列表清理 ${result.cleared} 条，跳过 ${result.skipped} 条；保留原记录及去重标记`, status:'ok'});
+    return sendJson(res, 200, {ok:true, ...result});
   }
 
   // POST /api/logs/prune

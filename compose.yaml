@@ -51,8 +51,18 @@ services:
       # PVE_PUBLIC_URL: "${PVE_PUBLIC_URL:-https://pve.example.com}"
       # PVE_PROTECTED_VMIDS: "${PVE_PROTECTED_VMIDS:-100,101}"
       # PVE_VM_IP_HINTS: "${PVE_VM_IP_HINTS:-100=10.0.0.2,101=10.0.0.11}"
+      # Optional restricted helpers: see docs/DEPLOYMENT.md
+      # PVE_ISO_RENAME_HOST: "${PVE_ISO_RENAME_HOST:-}"
+      # HEADSCALE_DNS_HOST: "${HEADSCALE_DNS_HOST:-}"
+      # HEADSCALE_DNS_KEY_FILE: "/run/secrets/headscale_dns_key"
+      # HEADSCALE_DNS_KNOWN_HOSTS_FILE: "/run/secrets/headscale_dns_known_hosts"
     volumes:
       - ./data:/app/data
       # - ./secrets/headscale_api_key:/run/secrets/headscale_api_key:ro
       # - ./secrets/pve_api_token:/run/secrets/pve_api_token:ro
       # - ./waf/routes.json:/run/waf/routes.json:ro
+
+      # - ./secrets/pve_iso_rename_key:/run/secrets/pve_iso_rename_key:ro
+      # - ./secrets/pve_iso_known_hosts:/run/secrets/pve_iso_known_hosts:ro
+      # - ./secrets/headscale_dns_key:/run/secrets/headscale_dns_key:ro
+      # - ./secrets/headscale_dns_known_hosts:/run/secrets/headscale_dns_known_hosts:ro

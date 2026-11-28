@@ -10,3 +10,10 @@ logs/
 node_modules/
 .DS_Store
 Thumbs.db
+
+secrets/
+backups/
+__pycache__/
+*.pyc
+*.pem
+*.key

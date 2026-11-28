@@ -1,3 +1,4 @@
+import {paginateElements,pageInfo,pagerHtml,bindPager} from '../pagination.js';
 import { apiGet, apiPost, apiPatch, apiPut, apiDelete } from '../api.js';
 import { store } from '../state.js';
 import {
@@ -345,6 +346,7 @@ function renderServiceIdentityHtml({
   dotAttr = 'data-row-dot',
   soloTagHtml = '',
   extTitle = '',
+  showDomain = true,
 }) {
   const av = getServiceAvatarSpec(title, domain);
   const href = safeHttpsDomainUrl(domain);
@@ -359,9 +361,9 @@ function renderServiceIdentityHtml({
         <div class="ol-service-name-row">
           ${prefix ? `<span class="ol-prefix-tag">${esc(prefix)}</span>` : ''}
           <span class="ol-service-name truncate" title="${esc(rawName || title)}">${esc(title)}</span>
-          ${soloTagHtml}
+
         </div>
-        <div class="ol-domain-row">
+        ${showDomain ? `        <div class="ol-domain-row">
           <button type="button" class="ol-domain-copy truncate" data-copy-url="${esc(copyVal)}"
             title="点击复制 https://${esc(domain)}">${renderFormattedDomainHtml(domain)}</button>
           ${
@@ -370,7 +372,7 @@ function renderServiceIdentityHtml({
                   title="${esc(extTitle || `在新标签页打开 https://${domain}`)}">${ICONS.extLink}</a>`
               : ''
           }
-        </div>
+        </div>` : ''}
       </div>
     </div>
   `;
@@ -662,6 +664,7 @@ function isRuleChanged(existing, next) {
  * Main View Entry
  * ============================================================================ */
 export async function renderView(containerEl, ctx = {}) {
+  const pageMemory={};
   let destroyed = false;
   let searchDebounceTimer = null;
   let isComposing = false;
@@ -964,7 +967,7 @@ export async function renderView(containerEl, ctx = {}) {
       lst === 'home' ? 'home lan 内网' : 'default wan 公网',
       sec.waf ? 'waf 防护' : '',
       sec.sso ? 'sso' : '',
-      sec.sanitize ? '清洗头 sanitize' : '',
+      sec.sanitize ? '防伪造鉴权 sanitize' : '',
       isSplit ? '分流 异于公网 split' : '',
     ]
       .filter(Boolean)
@@ -1029,7 +1032,7 @@ export async function renderView(containerEl, ctx = {}) {
         p.homeRule?.wafRealUpstream,
         defSec.waf || homeSec.waf ? 'waf 防护' : '',
         defSec.sso ? 'sso' : '',
-        defSec.sanitize ? '清洗头 sanitize' : '',
+        defSec.sanitize ? '防伪造鉴权 sanitize' : '',
         isSplit ? '分流 split' : '',
       ]
         .filter(Boolean)
@@ -1304,7 +1307,7 @@ export async function renderView(containerEl, ctx = {}) {
   function buildHeaderHtml(m) {
     const d = state.data || {};
     const appState = store?.get ? store.get() : store;
-    const publicUrl = safeUrl(d.publicUrl || appState?.app?.openluckyPublicUrl || '');
+    const publicUrl = '/native/openlucky/';
 
     const isErr = d.status === 'error';
     const isDemo = !isErr && (d.mode === 'demo' || d.status === 'demo');
@@ -1414,7 +1417,7 @@ export async function renderView(containerEl, ctx = {}) {
           <div class="muted" style="font-size:11.5px;margin-top:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span>🛡 公网 <strong class="mono" style="color:var(--ok-text);">${m.wafWanCount}</strong></span>
             <span>· 内网 <strong class="mono" style="color:var(--accent-text);">${m.wafLanCount}</strong></span>
-            <span>· 清洗头 <strong class="mono" style="color:var(--text-secondary);">${m.sanitizeCount}</strong></span>
+            <span>· 防伪造鉴权 <strong class="mono" style="color:var(--text-secondary);">${m.sanitizeCount}</strong></span>
           </div>
         </div>
 
@@ -1995,33 +1998,7 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   function renderRuleTargetHtml(rule, extraCls = '') {
-    if (!rule) return `<span class="muted mono" style="font-size:11.5px;">—</span>`;
-    if (rule.viaWaf && rule.wafRealUpstream) {
-      const parsedReal = parseTargetUrl(rule.wafRealUpstream);
-      const displayHostPort = parsedReal ? parsedReal.compact : rule.wafRealUpstream;
-      const fullPathTip = `OpenLucky → WAF (${rule.target || ''}) → ${rule.wafRealUpstream}（点击复制真实后端地址）`;
-      return `
-        <button type="button" class="ol-target-waf-btn ${extraCls}" data-copy-target="${esc(rule.wafRealUpstream)}"
-          title="${esc(fullPathTip)}">
-          <span class="ol-target-waf-tag">🛡 WAF</span>
-          <span class="ol-target-waf-arrow">→</span>
-          ${parsedReal?.isHttps ? `<span class="ol-https-lock" title="HTTPS 真实后端">${ICONS.lock}</span>` : ''}
-          <span class="truncate">${esc(displayHostPort)}</span>
-        </button>
-      `;
-    }
-    if (rule.viaWaf) {
-      const parsedWaf = parseTargetUrl(rule.target);
-      return `
-        <button type="button" class="ol-target-waf-btn ${extraCls}" data-copy-target="${esc(rule.target || '')}"
-          title="OpenLucky → WAF (${esc(rule.target || '')})（点击复制地址）">
-          <span class="ol-target-waf-tag">🛡 WAF</span>
-          <span class="ol-target-waf-arrow">→</span>
-          <span class="truncate">${esc(parsedWaf ? parsedWaf.compact : rule.target || '—')}</span>
-        </button>
-      `;
-    }
-    return renderCompactTargetBtn(rule.target, extraCls);
+    return renderCompactTargetBtn(rule ? getEffectiveUpstream(rule) : '',extraCls);
   }
 
   function renderWafToggleBtnHtml(rule, { compact = false } = {}) {
@@ -2037,8 +2014,8 @@ export async function renderView(containerEl, ctx = {}) {
         data-toggle-waf-rule="${esc(rule.id)}"
         data-waf-next="${isOn ? '0' : '1'}"
         ${busy ? 'disabled' : ''}
-        title="${esc(title)}">
-        ${busy ? '切换中…' : isOn ? '🛡 WAF 开' : 'WAF 关'}
+        aria-label="${isOn ? 'WAF已开启，点击关闭' : 'WAF未开启，点击开启'}" aria-pressed="${isOn}" title="${esc(title)}">
+        ${ICONS.shield}
       </button>
     `;
   }
@@ -2189,17 +2166,11 @@ export async function renderView(containerEl, ctx = {}) {
         </label>
 
         <!-- Service Name & Domain -->
-        ${renderServiceIdentityHtml({
-          title,
-          rawName: rule.name || title,
-          prefix,
-          domain,
-          dotTone: rule.enabled ? 'ok' : 'muted',
-          dotAttr: 'data-row-dot',
-          soloTagHtml: !hasSibling
-            ? `<span class="ol-solo-tag ${isHome ? 'lan' : 'wan'}">${isHome ? '仅内网' : '仅公网'}</span>`
-            : '',
-        })}
+        ${renderServiceIdentityHtml({title,rawName:rule.name||title,prefix,domain,dotTone:rule.enabled?'ok':'muted',dotAttr:'data-row-dot',showDomain:false})}
+        <div class="ol-cell-domain ol-domain-row">
+          <button type="button" class="ol-domain-copy truncate" data-copy-url="${esc(safeHttpsDomainUrl(domain)||domain)}" title="点击复制 ${esc(domain)}">${renderFormattedDomainHtml(domain)}</button>
+          ${safeHttpsDomainUrl(domain)?`<a class="ol-domain-ext" href="${esc(safeHttpsDomainUrl(domain))}" target="_blank" rel="noopener noreferrer" title="打开 ${esc(domain)}">${ICONS.extLink}</a>`:''}
+        </div>
 
         <!-- Upstream Target (WAF real upstream perspective) -->
         <div class="ol-cell-target">
@@ -2216,7 +2187,7 @@ export async function renderView(containerEl, ctx = {}) {
           !isHome
             ? `<div class="ol-cell-sec">
                 ${renderWafToggleBtnHtml(rule)}
-                ${sec.sanitize ? '<span class="ol-micro-badge neutral" title="自动清洗外部伪造内网鉴权头">🛡 清洗头</span>' : ''}
+                ${sec.sanitize ? '<span class="ol-micro-badge neutral" title="清除公网请求携带的内网免登录凭据，防止伪装成内网访问">🛡 防伪造鉴权</span>' : ''}
                 ${sec.sso ? '<span class="ol-micro-badge accent" title="已启用 SSO 身份认证">🔐 SSO</span>' : ''}
               </div>`
             : `<div class="ol-cell-sec">
@@ -2235,6 +2206,7 @@ export async function renderView(containerEl, ctx = {}) {
           ${renderCertPillHtml(cid, cert?.name || '', cert?.daysLeft ?? null)}
         </div>
 
+        <div class="ol-col-center ol-cell-hits"><button type="button" class="btn btn-ghost btn-sm" data-anomaly-host="${esc(domain)}" title="近24小时该域名已采集的异常事件，包含所有入口"><span class="ol-hits-mobile-label">近24h 异常：</span>${Number(rule.anomalyHits24h||0)} 次 ↗</button></div>
         <!-- Toggle Switch -->
         <div class="ol-cell-switch">
           <label class="switch switch-sm" title="${rule.enabled ? '已启用，点击停用' : '已停用，点击启用'}">
@@ -2267,6 +2239,12 @@ export async function renderView(containerEl, ctx = {}) {
     const allChecked = visibleIds.length > 0 && selectedInTable === visibleIds.length;
     const someChecked = selectedInTable > 0 && selectedInTable < visibleIds.length;
 
+    const key='rules-'+side;
+    const signature=JSON.stringify([filteredSideRules.map(r=>r.id),state.search,state.groupFilter,state.scenarioFilter,state.certFilter,state.groupBy,state.sortKey,state.sortDir]);
+    const old=pageMemory[key]||{};
+    const page=pageInfo(filteredSideRules.length,old.signature===signature?old.page:1,old.size);
+    pageMemory[key]={...page,signature};
+    filteredSideRules=bucketRules(filteredSideRules,state.groupBy,certMap).flatMap(b=>b.items).slice(page.offset,page.offset+page.size);
     const buckets = bucketRules(filteredSideRules, state.groupBy, certMap);
     const hasSubsections = state.groupBy === 'group' || state.groupBy === 'host';
 
@@ -2276,11 +2254,12 @@ export async function renderView(containerEl, ctx = {}) {
           <input type="checkbox" class="ol-chk" data-select-scope="table:${side}"
             ${allChecked ? 'checked' : ''} data-indeterminate="${someChecked ? '1' : '0'}" />
         </label>
-        <div>${renderSortButtonHtml('domain', '规则名 / 域名')}</div>
+        <div>服务名称</div><div>${renderSortButtonHtml('domain', '域名')}</div>
         <div>${renderSortButtonHtml('target', '服务地址')}</div>
         <div>${isHome ? 'WAF 防护' : '安全与 WAF'}</div>
         <div>服务分组</div>
         <div>${renderSortButtonHtml('certDays', 'SSL 证书')}</div>
+        <div title="按域名聚合，包含所有入口已采集事件">异常 · 24h</div>
         <div class="ol-col-center">${renderSortButtonHtml('status', '启停')}</div>
         <div class="ol-col-right">操作</div>
       </div>
@@ -2374,6 +2353,7 @@ export async function renderView(containerEl, ctx = {}) {
           ${filteredSideRules.length > 0 ? colHeaderHtml : ''}
           ${bodyContentHtml}
         </div>
+        ${page.total > 0 ? `<div data-rules-pager="${side}">${pagerHtml(page,'反代规则分页 '+side)}</div>` : ''}
       </section>
     `;
   }
@@ -2439,7 +2419,7 @@ export async function renderView(containerEl, ctx = {}) {
                   ${renderRuleTargetHtml(def)}
                   <div class="ol-entry-meta-row">
                     ${renderWafToggleBtnHtml(def, { compact: true })}
-                    ${defSec.sanitize ? '<span class="ol-micro-badge neutral">清洗头</span>' : ''}
+                    ${defSec.sanitize ? '<span class="ol-micro-badge neutral" title="清除公网请求携带的内网免登录凭据，防止伪装成内网访问">防伪造鉴权</span>' : ''}
                     ${defSec.sso ? '<span class="ol-micro-badge accent">SSO</span>' : ''}
                   </div>
                 </div>`
@@ -2635,7 +2615,7 @@ export async function renderView(containerEl, ctx = {}) {
               ${isHome ? '内网 home' : '公网 default'}
             </span>
             ${renderWafToggleBtnHtml(rule, { compact: true })}
-            ${!isHome && sec.sanitize ? '<span class="ol-micro-badge neutral">清洗头</span>' : ''}
+            ${!isHome && sec.sanitize ? '<span class="ol-micro-badge neutral" title="清除公网请求携带的内网免登录凭据，防止伪装成内网访问">防伪造鉴权</span>' : ''}
             ${!isHome && sec.sso ? '<span class="ol-micro-badge accent">SSO</span>' : ''}
             ${isSplit ? '<span class="ol-micro-badge warn">⇄ 异于公网</span>' : ''}
             ${isSameTarget ? `<span class="muted" style="font-size:11px;">${pair.defaultRule?.viaWaf ? '直连 · 同真实后端' : '同公网目标'}</span>` : ''}
@@ -2779,7 +2759,7 @@ export async function renderView(containerEl, ctx = {}) {
           )
         );
       }
-      if (state.viewMode === 'dual-tables' || state.viewMode === 'lan-only') {
+      if ((state.viewMode === 'dual-tables' && allLan.length > 0) || state.viewMode === 'lan-only') {
         tables.push(
           renderListenerTableCardHtml(
             'home',
@@ -3511,6 +3491,18 @@ export async function renderView(containerEl, ctx = {}) {
       chk.indeterminate = true;
     });
 
+    if(state.activeTab==='rules' && ['cards','paired'].includes(state.viewMode)){paginateElements(stageEl,'[data-service-domain].ol-row,article[data-service-domain]','rule-cards-'+state.viewMode,pageMemory,'反代服务分页');}
+    if(state.activeTab==='certs'){paginateElements(stageEl,'.bento-grid-2 > article','certs',pageMemory,'证书分页');}
+    if(state.activeTab==='ddns') {
+      const snap=stageEl.querySelector('#ol-snapshots-section .bento-card');
+      if(snap) paginateElements(snap, '.reveal-item','snapshots',pageMemory,'备份快照分页');
+      const grid=stageEl.querySelector('.bento-grid-3');
+      if(grid) paginateElements(grid.parentElement,'.bento-grid-3 > article','ddns',pageMemory,'DDNS 分页');
+    }
+    stageEl.querySelectorAll('[data-rules-pager]').forEach(el=>{
+      const key='rules-'+el.dataset.rulesPager,p=pageMemory[key];
+      bindPager(el,p,(page,size)=>{pageMemory[key]={...p,page,size};renderStage();});
+    });
     bindStageEvents(stageEl);
     renderBatchBar();
 
@@ -3535,6 +3527,9 @@ export async function renderView(containerEl, ctx = {}) {
    * Stage Event Bindings
    * -------------------------------------------------------------------------- */
   function bindStageEvents(stageEl) {
+    stageEl.querySelectorAll('[data-anomaly-host]').forEach(b=>b.addEventListener('click',()=>{
+      sessionStorage.setItem('homenet.logHost',b.dataset.anomalyHost);location.hash='/logs';
+    }));
     bindPopoverMenus(stageEl);
 
     const pairs = computePairedDomains();
@@ -4769,7 +4764,7 @@ export async function renderView(containerEl, ctx = {}) {
           const homeExists = Boolean(existingHome) || homeOn;
 
           const defBadges = [`🔒 ${certShort}`];
-          if (form.querySelector('[name="sanitizeLanAuthHeader"]')?.checked) defBadges.push('🛡清洗头');
+          if (form.querySelector('[name="sanitizeLanAuthHeader"]')?.checked) defBadges.push('🛡防伪造鉴权');
           if (existingDef?.viaWaf || form.querySelector('[name="waf"]')?.checked) defBadges.push('🛡WAF');
           if (form.querySelector('[name="sso"]')?.checked) defBadges.push('🔐SSO');
 

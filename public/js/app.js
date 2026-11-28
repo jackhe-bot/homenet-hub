@@ -1,3 +1,4 @@
+import {installUnifiedSelects} from './unified-select.js';
 /**
  * HomeNet Hub — Main Application Shell, Router, Theme Manager, Spotlight & Lifecycle
  */
@@ -64,7 +65,7 @@ const NAV_ITEMS = [
     id: 'pve',
     label: '虚拟机 PVE',
     desc: 'Proxmox VE 多主机管理、VM/LXC 电源、快照与原生 VNC 控制台',
-    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="6.5" rx="2"/><rect x="2.5" y="14" width="19" height="6.5" rx="2"/><circle cx="7" cy="6.75" r="0.9" fill="currentColor"/><circle cx="7" cy="17.25" r="0.9" fill="currentColor"/><line x1="11.5" y1="6.75" x2="17" y2="6.75"/><line x1="11.5" y1="17.25" x2="17" y2="17.25"/></svg>`,
+    icon: `<svg class="pve-brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="m5 4 14 16M19 4 5 20M3 4l8 8-8 8M21 4l-8 8 8 8"/></svg>`,
   },
   {
     id: 'logs',
@@ -132,8 +133,8 @@ function openCommandPalette() {
 
   const isDark = getTheme() === 'dark';
 
-  const openluckyExtUrl = safeUrl(state.app?.openluckyPublicUrl || '');
-  const pveExtUrl = safeUrl(state.app?.pvePublicUrl || '');
+  const openluckyExtUrl = '/native/openlucky/';
+  const pveExtUrl = '/native/pve/';
 
   const actions = [
     ...NAV_ITEMS.map((item) => ({
@@ -208,7 +209,7 @@ function openCommandPalette() {
       <div class="cmd-box" role="dialog" aria-modal="true" aria-label="Spotlight 快捷命令">
         <div class="cmd-input-row">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input id="cmdSearchInput" type="text" placeholder="搜索模块、主题或快捷操作..." autocomplete="off" />
+          <input id="cmdSearchInput" type="text" placeholder="搜索模块、主题或操作…" aria-label="搜索模块、主题或快捷操作" autocomplete="off" />
           <span class="kbd">ESC</span>
         </div>
         <div class="cmd-list" id="cmdList"></div>
@@ -300,7 +301,8 @@ async function handleLogout() {
   runCleanup(currentCleanup);
   currentCleanup = null;
   store.set({ authenticated: false, user: null, overview: null });
-  await bootstrap();
+  await installUnifiedSelects();
+bootstrap();
 }
 
 /* ============================================================================
@@ -760,7 +762,8 @@ async function bootstrap() {
       getTheme,
       toggleTheme,
       onAuthenticated: async () => {
-        await bootstrap();
+        await installUnifiedSelects();
+bootstrap();
       },
     });
     return;
@@ -821,4 +824,5 @@ window.addEventListener('homenet:unauthorized', (e) => {
   });
 });
 
+installUnifiedSelects();
 bootstrap();

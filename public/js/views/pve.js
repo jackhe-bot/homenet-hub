@@ -1,3 +1,4 @@
+import {paginateElements} from '../pagination.js';
 /**
  * HomeNet Hub — Proxmox VE (PVE) Full-Featured Personal HomeLab Control Plane
  * Apple Porcelain (Light) × Apple Graphite (Dark) Expressive Bento Design System
@@ -29,6 +30,9 @@ import {
 import { animateCountUps, staggerReveal } from '../effects.js';
 import { VncClient } from '../vnc-client.js';
 import { PveTermClient } from '../term-client.js';
+import { createPollingLoop, createRefreshQueue } from '../pve-refresh-loop.mjs';
+import { patchLiveHtml, updateGuestUsage } from '../pve-live-dom.mjs';
+import { guestMemoryCompactHtml, guestDiskMeterHtml, guestResourceDetailHtml } from './pve-usage.js';
 
 const STORAGE_VIEW_MODE = 'homenet.pve.viewMode';
 const STORAGE_ACTIVE_HOST = 'homenet.pve.activeHostId';
@@ -679,6 +683,7 @@ function renderDualRrdChart(hostEl, rrd, seriesA, seriesB, { unit = '%', fixedMa
  * Main PVE View Entry Point
  * ============================================================================ */
 export async function renderView(containerEl, ctx = {}) {
+  const pageMemory={};
   let destroyed = false;
   let shellMounted = false;
   let segCleanup = null;
@@ -689,6 +694,8 @@ export async function renderView(containerEl, ctx = {}) {
   let activeTermClient = null;
   let activeTermCleanup = null;
   let activeTaskLogTimer = null;
+  let lastRenderedGuestSignature = '';
+  const overviewQueue = createRefreshQueue(performOverviewFetch);
 
   const state = {
     data: null,
@@ -702,6 +709,8 @@ export async function renderView(containerEl, ctx = {}) {
     loading: true,
     refreshing: false,
     error: null,
+    lastSuccessfulAt: 0,
+    lastRefreshError: '',
     busyGuests: new Set(),
     didInitialAnimate: false,
 
@@ -831,20 +840,24 @@ export async function renderView(containerEl, ctx = {}) {
     }
   }
 
-  async function fetchOverview({ silent = false, showToast = false } = {}) {
+  function fetchOverview(options = {}) { return overviewQueue.request(options); }
+
+  async function performOverviewFetch({ silent = false, showToast = false, automatic = false } = {}) {
+    const requestedHost = state.activeHostId;
+    const hadData = Boolean(state.data);
     if (!silent) {
       state.loading = true;
       state.error = null;
     }
     state.refreshing = true;
-    updateRefreshBtn();
+    if (!automatic) updateRefreshBtn();
 
     try {
       const [, overviewRes] = await Promise.all([
-        fetchHostsSilent(),
-        apiGet(withHostQuery('/api/pve/overview', state.activeHostId)),
+        automatic && state.hosts.length ? Promise.resolve(state.hosts) : fetchHostsSilent(),
+        apiGet(withHostQuery('/api/pve/overview', requestedHost)),
       ]);
-      if (destroyed) return;
+      if (destroyed || requestedHost !== state.activeHostId) return;
 
       const data = overviewRes || {
         mode: 'demo',
@@ -893,17 +906,63 @@ export async function renderView(containerEl, ctx = {}) {
       }
       state.loading = false;
       state.refreshing = false;
+      state.lastSuccessfulAt = Date.now();
+      state.lastRefreshError = '';
       syncStoreSummary(data);
-      renderAll();
+      if (automatic && hadData && shellMounted) renderLiveOverview();
+      else renderAll();
+      updateRefreshHint();
 
       if (showToast) toast('PVE 集群与宿主机状态已刷新', 'ok');
     } catch (err) {
       if (destroyed) return;
       state.loading = false;
       state.refreshing = false;
+      if (automatic && state.data) {
+        state.lastRefreshError = err?.message || '自动刷新失败';
+        updateRefreshHint();
+        return; // Keep existing controls/dialogs and their last valid values alive.
+      }
       state.error = err?.message || '获取 PVE 集群状态失败';
       shellMounted = false;
       renderError();
+    } finally {
+      if (!destroyed) {
+        state.refreshing = false;
+        if (!automatic) updateRefreshBtn();
+        updateRefreshHint();
+      }
+    }
+  }
+
+  function updateRefreshHint() {
+    const button = containerEl.querySelector('#btn-pve-refresh');
+    if (!button) return;
+    const samples = (state.data?.vms || []).flatMap((vm) => [vm.memoryUsage?.sampledAt || vm.memoryUsage?.checkedAt]).filter(Boolean);
+    const latest = samples.map(Date.parse).filter(Number.isFinite).sort((a,b) => b-a)[0];
+    const clock = (value) => value ? new Date(value).toLocaleTimeString() : '尚未读取';
+    button.title = `前台约5秒更新CPU/内存；磁盘约25秒；后台30秒。最近刷新 ${clock(state.lastSuccessfulAt)}；最近内存采样 ${clock(latest)}${state.lastRefreshError ? `。自动刷新失败，保留上次数据：${state.lastRefreshError}` : ''}`;
+  }
+
+  function guestRenderSignature() {
+    return JSON.stringify({caps:getCaps(),guests:getVms().map((vm) => [vm.node,vm.type,vm.vmid,vm.name,vm.status,vm.protected,vm.cpus,vm.ipHint,vm.tags])});
+  }
+
+  function structuralRefreshBlocked() {
+    if (state.busyGuests.size) return true;
+    if (document.querySelector('#pveVncBackdrop,#pveTermBackdrop,#activeDrawerBackdrop,#activeModalBackdrop,.popover-menu.open,[role="combobox"][aria-expanded="true"]')) return true;
+    return Boolean(document.activeElement?.matches?.('input,textarea,select,[contenteditable="true"]'));
+  }
+
+  function renderLiveOverview() {
+    renderKpis({live:true});
+    updateTabLabels();
+    updateGuestFilterCounts();
+    if (state.mainTab === 'guests') {
+      if (guestRenderSignature() !== lastRenderedGuestSignature && !structuralRefreshBlocked()) renderGuestsStage();
+      else updateGuestUsage(containerEl.querySelector('#pve-stage'), getVms(), {
+        renderMemory:guestMemoryCompactHtml, renderDisk:guestDiskMeterHtml, fmtPct, fmtUptime,
+      });
     }
   }
 
@@ -938,6 +997,7 @@ export async function renderView(containerEl, ctx = {}) {
     const isDemo = state.data?.mode === 'demo' || state.data?.status === 'demo';
     return {
       canAudit: c.canAudit !== false,
+      canRename: c.canRename !== undefined ? Boolean(c.canRename) : isDemo,
       canPower: Boolean(c.canPower),
       canSnapshot: Boolean(c.canSnapshot),
       canConsole: Boolean(c.canConsole),
@@ -1014,7 +1074,7 @@ export async function renderView(containerEl, ctx = {}) {
           <button type="button" role="tab" class="${state.mainTab === 'guests' ? 'active' : ''}" data-pve-tab="guests" id="pve-tab-btn-guests">虚拟机与容器 (0)</button>
           <button type="button" role="tab" class="${state.mainTab === 'storage' ? 'active' : ''}" data-pve-tab="storage" id="pve-tab-btn-storage">存储与外置盘</button>
           <button type="button" role="tab" class="${state.mainTab === 'backups' ? 'active' : ''}" data-pve-tab="backups" id="pve-tab-btn-backups">备份与计划</button>
-          <button type="button" role="tab" class="${state.mainTab === 'system' ? 'active' : ''}" data-pve-tab="system" id="pve-tab-btn-system">宿主机运维</button>
+          <button type="button" role="tab" class="${state.mainTab === 'system' ? 'active' : ''}" data-pve-tab="system" id="pve-tab-btn-system">宿主机运维</button><button type="button" role="tab" data-pve-tab="tasks">任务日志</button>
         </div>
       </div>
 
@@ -1024,7 +1084,7 @@ export async function renderView(containerEl, ctx = {}) {
             <div class="toolbar-group" style="flex:1;min-width:240px;">
               <div class="search-box">
                 ${ICONS.search}
-                <input id="pve-search" type="search" autocomplete="off" placeholder="搜索 VMID、名称、节点、IP 或标签…" value="${esc(state.search)}" />
+                <input id="pve-search" type="search" autocomplete="off" placeholder="搜索名称、VMID 或 IP…" value="${esc(state.search)}" />
               </div>
               <div class="filter-pills">
                 ${[
@@ -1120,7 +1180,7 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   function switchMainTab(nextTab) {
-    state.mainTab = ['guests', 'storage', 'backups', 'system'].includes(nextTab) ? nextTab : 'guests';
+    state.mainTab = ['guests', 'storage', 'backups', 'system', 'tasks'].includes(nextTab) ? nextTab : 'guests';
     containerEl.querySelectorAll('[data-pve-tab]').forEach((b) => {
       b.classList.toggle('active', b.getAttribute('data-pve-tab') === state.mainTab);
     });
@@ -1129,9 +1189,10 @@ export async function renderView(containerEl, ctx = {}) {
       storage: containerEl.querySelector('#pve-storage-pane'),
       backups: containerEl.querySelector('#pve-backups-pane'),
       system: containerEl.querySelector('#pve-system-pane'),
+      tasks: containerEl.querySelector('#pve-system-pane'),
     };
     for (const [k, el] of Object.entries(panes)) {
-      if (el) el.style.display = state.mainTab === k ? '' : 'none';
+      if (el) el.style.display = (k==='system'||k==='tasks') ? (['system','tasks'].includes(state.mainTab)?'':'none') : (state.mainTab===k?'':'none');
     }
 
     rebindSegments(containerEl);
@@ -1139,7 +1200,7 @@ export async function renderView(containerEl, ctx = {}) {
       ensureStorageTabLoaded();
     } else if (state.mainTab === 'backups') {
       ensureBackupsTabLoaded();
-    } else if (state.mainTab === 'system') {
+    } else if (['system','tasks'].includes(state.mainTab)) {
       ensureSystemTabLoaded();
     } else {
       renderGuestsStage();
@@ -1153,6 +1214,7 @@ export async function renderView(containerEl, ctx = {}) {
     renderPermBanner();
     renderKpis();
     updateTabLabels();
+    containerEl.querySelectorAll('[data-pve-tab]').forEach(b=>{const active=b.dataset.pveTab===state.mainTab;b.classList.toggle('active',active);b.setAttribute('aria-selected',String(active));});
 
     if (state.mainTab === 'guests') {
       renderGuestsStage();
@@ -1169,6 +1231,9 @@ export async function renderView(containerEl, ctx = {}) {
       state.didInitialAnimate = true;
       staggerReveal(containerEl);
       animateCountUps(containerEl);
+    } else {
+      // Explicit refreshes replace KPI nodes; reveal them without replaying entry motion.
+      containerEl.querySelectorAll('.reveal-item').forEach((item) => item.classList.add('revealed'));
     }
   }
 
@@ -1191,31 +1256,23 @@ export async function renderView(containerEl, ctx = {}) {
     const d = state.data || {};
     const nodes = Array.isArray(d.nodes) ? d.nodes : [];
     const primaryNode = nodes[0] || null;
-    const publicHref = safeUrl(d.publicUrl || '');
+    const publicHref = '/native/pve/';
     const activeHost = state.hosts.find((h) => h.id === state.activeHostId);
     const hasHosts = state.hosts.length > 0;
 
     const uptimeSec = primaryNode?.uptimeSec ?? primaryNode?.uptime ?? 0;
     const uptimeText = uptimeSec ? `已运行 ${fmtUptime(uptimeSec)}` : '';
-    const subParts = [];
-    if (primaryNode?.node) subParts.push(`宿主机 ${primaryNode.node}`);
-    if (primaryNode?.cpuModel) subParts.push(primaryNode.cpuModel);
-    if (primaryNode?.kernel) subParts.push(`Kernel ${primaryNode.kernel}`);
-
     const pveVerStr = formatPveVersion(d.version);
     hostEl.innerHTML = `
       <div class="pve-header-row">
         <div class="pve-header-left">
           <div class="pve-title-line">
-            <h1 class="pve-page-title">虚拟机与宿主机 (PVE)</h1>
+            <h1 class="pve-page-title"><svg class="pve-brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="m5 4 14 16M19 4 5 20M3 4l8 8-8 8M21 4l-8 8 8 8"/></svg>虚拟机与宿主机 (PVE)</h1>
             ${modeBadge(d.mode, d.status)}
             ${pveVerStr ? `<span class="badge badge-indigo mono">PVE ${esc(pveVerStr)}</span>` : ''}
             ${uptimeText ? `<span class="badge badge-neutral mono">${esc(uptimeText)}</span>` : ''}
           </div>
-          <div class="section-sub" style="margin-top:4px;">
-            ${subParts.length ? esc(subParts.join(' · ')) : '个人 HomeLab 控制平面 · 虚拟机配置、外置存储、定时备份、宿主机终端与 VNC 控制台'}
-            ${activeHost ? ` · 当前主机：<strong>${esc(activeHost.name)}</strong>` : ''}
-          </div>
+
         </div>
         <div class="section-actions">
           <button type="button" class="btn ${hasHosts ? 'btn-tonal' : 'btn-primary'}" id="btn-pve-manage-hosts">
@@ -1228,7 +1285,7 @@ export async function renderView(containerEl, ctx = {}) {
           </button>
           ${
             publicHref
-              ? `<a class="btn btn-accent-outline" href="${esc(publicHref)}" target="_blank" rel="noopener noreferrer">${ICONS.extLink}<span>PVE 原生面板 ↗</span></a>`
+              ? `<a class="btn btn-accent-outline" href="/native/pve/" target="_blank" rel="noopener noreferrer">${ICONS.extLink}<span>PVE 原生面板 ↗</span></a>`
               : ''
           }
         </div>
@@ -1403,7 +1460,7 @@ export async function renderView(containerEl, ctx = {}) {
   /* ==========================================================================
    * 3. Four Bento Hero KPI Cards
    * ========================================================================== */
-  function renderKpis() {
+  function renderKpis({live = false} = {}) {
     const hostEl = containerEl.querySelector('#pve-kpi-host');
     if (!hostEl) return;
 
@@ -1445,7 +1502,7 @@ export async function renderView(containerEl, ctx = {}) {
     const cpuTone = pctTone(cpuPct, true);
     const storageTone = storageOffline > 0 ? 'danger' : pctTone(maxStoragePct, true);
 
-    hostEl.innerHTML = `
+    const markup = `
       <article class="bento-card bento-kpi interactive reveal-item" id="pve-kpi-sys-jump" title="点击查看宿主机运维与性能趋势">
         <div class="bento-kpi-top">
           <span class="icon-tile tone-blue" aria-hidden="true">${ICONS.cpu}</span>
@@ -1540,6 +1597,9 @@ export async function renderView(containerEl, ctx = {}) {
       </article>
     `;
 
+    if (live) { patchLiveHtml(hostEl, markup); return; }
+    hostEl.innerHTML = markup;
+
     hostEl.querySelector('#pve-kpi-storage-jump')?.addEventListener('click', () => {
       switchMainTab('storage');
     });
@@ -1572,6 +1632,7 @@ export async function renderView(containerEl, ctx = {}) {
     const stageEl = containerEl.querySelector('#pve-stage');
     if (!stageEl) return;
 
+    lastRenderedGuestSignature = guestRenderSignature();
     const list = getFilteredVms();
     if (!list.length) {
       stageEl.innerHTML = `
@@ -1607,6 +1668,7 @@ export async function renderView(containerEl, ctx = {}) {
       renderGuestsCards(stageEl, list);
     }
 
+    paginateElements(stageEl,'[data-card-key],tbody > tr','guests-'+state.filter,pageMemory,'虚拟机分页');
     bindGuestStageActions(stageEl, list);
     bindPopoverMenus(stageEl);
   }
@@ -1635,6 +1697,7 @@ export async function renderView(containerEl, ctx = {}) {
     // Normal instance lifecycle actions (separated from forced/destructive power actions)
     const normalPowerItems = [];
     if (isRunning) {
+      normalPowerItems.push(menuBtn({icon: ICONS.power, label: '优雅关机', attrs: `data-pve-power="shutdown" data-guest-key="${esc(key)}" ${disabledPower}`}));
       normalPowerItems.push(
         menuBtn({
           icon: ICONS.reboot,
@@ -1749,7 +1812,7 @@ export async function renderView(containerEl, ctx = {}) {
 
   function renderGuestsCards(stageEl, list) {
     const caps = getCaps();
-    const publicHref = safeUrl(state.data?.publicUrl || '');
+    const publicHref = '/native/pve/';
 
     stageEl.innerHTML = `
       <div class="bento-grid-3">
@@ -1792,7 +1855,7 @@ export async function renderView(containerEl, ctx = {}) {
                         <span class="pve-vm-node-tag mono">${esc(vm.node)}</span>
                         ${
                           vm.protected
-                            ? `<span class="pve-protected-badge" title="核心保护锁：执行关机/重启/回滚/销毁需手工输入名称确认">${ICONS.shield}<span>核心保护</span></span>`
+                            ? `<span class="pve-protection-status" role="img" aria-label="已启用核心保护" title="已启用核心保护">${ICONS.shield}</span>`
                             : ''
                         }
                         ${
@@ -1803,10 +1866,9 @@ export async function renderView(containerEl, ctx = {}) {
                       </div>
                     </div>
                   </div>
-                  <span class="badge badge-${st.badge} pve-vm-status-badge">
-                    <span class="pulse-dot ${st.dot}"></span>
-                    <span>${esc(st.label)}</span>
-                  </span>
+                  <div class="pve-vm-state-meta"><span class="badge badge-${st.badge} pve-vm-status-badge">
+                    <span class="pulse-dot ${st.dot}"></span><span>${esc(st.label)}</span>
+                  </span><span class="pve-vm-uptime mono" title="运行时长">${esc(uptimeDisplay)}</span></div>
                 </div>
 
                 <div class="tonal-panel pve-vm-telemetry">
@@ -1821,31 +1883,17 @@ export async function renderView(containerEl, ctx = {}) {
                       </div>
                     </div>
 
-                    <div class="pve-metric-row">
-                      <div class="pve-metric-head">
-                        <span>内存</span>
-                        <span class="mono">${esc(fmtBytes(vm.mem))} / ${esc(fmtBytes(vm.maxmem))} (${Math.round(memPct)}%)</span>
-                      </div>
-                      <div class="progress-bar">
-                        <div class="progress-fill ${memBarCls}" style="width:${Math.round(memPct)}%;"></div>
-                      </div>
-                    </div>
+                    <div class="pve-metric-row">${guestMemoryCompactHtml(vm)}</div>
+                    <div class="pve-metric-row">${guestDiskMeterHtml(vm)}</div>
                   </div>
 
                   <div class="pve-spec-grid">
-                    <div class="pve-spec-cell">
-                      <span class="pve-spec-label">分配磁盘</span>
-                      <span class="pve-spec-val mono" title="分配磁盘上限">${esc(fmtBytes(vm.maxdisk))}</span>
-                    </div>
-                    <div class="pve-spec-cell">
-                      <span class="pve-spec-label">运行时长</span>
-                      <span class="pve-spec-val mono ${!isRunning ? 'is-muted' : ''}" title="运行时长">${esc(uptimeDisplay)}</span>
-                    </div>
+
                     <div class="pve-spec-cell is-full">
                       <span class="pve-spec-label">IP 地址</span>
                       ${
                         vm.ipHint
-                          ? `<button type="button" class="pve-ip-chip mono" data-pve-copy-ip="${esc(vm.ipHint)}" title="点击复制 IP 地址"><span class="truncate">${esc(vm.ipHint)}</span> ${ICONS.copy}</button>`
+                          ? `<button type="button" class="pve-ip-chip mono" data-pve-copy-ip="${esc(vm.ipHint)}" title="点击复制 IP 地址"><span class="pve-ip-full">${esc(vm.ipHint)}</span> ${ICONS.copy}</button>`
                           : '<span class="pve-spec-val is-muted mono">未配置</span>'
                       }
                     </div>
@@ -1891,25 +1939,9 @@ export async function renderView(containerEl, ctx = {}) {
                   </div>
 
                   <div class="pve-card-actions-right">
-                    ${
-                      isRunning
-                        ? `
-                          <button type="button" class="btn btn-tonal btn-sm" data-pve-power="shutdown" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''} title="${caps.canPower ? '发送 ACPI 优雅关机信号' : '需要 VM.PowerMgmt 权限'}">
-                            ${isBusy ? ICONS.spinner : '优雅关机'}
-                          </button>
-                        `
-                        : isPaused && isQemu
-                          ? `
-                            <button type="button" class="btn btn-accent-outline btn-sm" data-pve-power="resume" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''} title="${caps.canPower ? '恢复运行' : '需要 VM.PowerMgmt 权限'}">
-                              ${isBusy ? ICONS.spinner : ICONS.play}<span>恢复</span>
-                            </button>
-                          `
-                          : `
-                            <button type="button" class="btn btn-accent-outline btn-sm" data-pve-power="start" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''} title="${caps.canPower ? '启动虚拟机' : '需要 VM.PowerMgmt 权限'}">
-                              ${isBusy ? ICONS.spinner : ICONS.play}<span>开机</span>
-                            </button>
-                          `
-                    }
+                    ${!isRunning ? (isPaused && isQemu
+                      ? `<button type="button" class="btn btn-accent-outline btn-sm" data-pve-power="resume" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''}>${isBusy ? ICONS.spinner : ICONS.play}<span>恢复</span></button>`
+                      : `<button type="button" class="btn btn-accent-outline btn-sm" data-pve-power="start" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''}>${isBusy ? ICONS.spinner : ICONS.play}<span>开机</span></button>`) : ''}
                     <button type="button" class="btn btn-ghost btn-sm" data-pve-open-detail="${esc(key)}">详情</button>
                     ${renderGuestPopoverHtml(vm, caps, publicHref)}
                   </div>
@@ -1924,7 +1956,7 @@ export async function renderView(containerEl, ctx = {}) {
 
   function renderGuestsTable(stageEl, list) {
     const caps = getCaps();
-    const publicHref = safeUrl(state.data?.publicUrl || '');
+    const publicHref = '/native/pve/';
 
     stageEl.innerHTML = `
       <section class="band-flush pve-table-band">
@@ -1935,8 +1967,8 @@ export async function renderView(containerEl, ctx = {}) {
                 <th>VMID / 名称</th>
                 <th>状态</th>
                 <th>CPU</th>
-                <th>内存</th>
-                <th>磁盘 / 运行时长</th>
+                <th title="系统已用 / 当前分配；动态范围与上限见悬浮说明和详情。">内存</th>
+                <th title="磁盘已用 / 分配容量；映射前缀表示宿主存储映射量，详细口径见详情。">磁盘占用 / 分配</th>
                 <th>IP 地址</th>
                 <th style="text-align:right;">操作</th>
               </tr>
@@ -1963,9 +1995,9 @@ export async function renderView(containerEl, ctx = {}) {
                             <div style="font-weight:650;color:var(--text-primary);display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                               <span>${esc(vm.name || `VM ${vm.vmid}`)}</span>
                               <span class="badge ${isQemu ? 'badge-accent' : 'badge-teal'}" style="padding:1px 6px;font-size:10px;">${isQemu ? 'QEMU' : 'LXC'}</span>
-                              ${vm.protected ? `<span class="pve-protected-badge">${ICONS.shield}<span>保护</span></span>` : ''}
+                              ${vm.protected ? `<span class="pve-protection-status" role="img" aria-label="已启用核心保护" title="已启用核心保护">${ICONS.shield}</span>` : ''}
                             </div>
-                            <div class="muted mono" style="font-size:11px;">${esc(vm.node)}</div>
+                            <div class="muted mono pve-table-identity-meta" style="font-size:11px;">${esc(vm.node)} · ${esc(isRunning ? fmtUptime(uptimeVal) : '—')}</div>
                           </div>
                         </div>
                       </td>
@@ -1982,14 +2014,10 @@ export async function renderView(containerEl, ctx = {}) {
                         </div>
                       </td>
                       <td>
-                        <div class="mono" style="font-size:12px;">${esc(fmtBytes(vm.mem))} <span class="muted">/ ${esc(fmtBytes(vm.maxmem))}</span></div>
-                        <div class="progress-bar" style="width:92px;margin-top:4px;">
-                          <div class="progress-fill ${memPct >= 90 ? 'danger' : memPct >= 75 ? 'warn' : 'ok'}" style="width:${Math.round(memPct)}%;"></div>
-                        </div>
+                        ${guestMemoryCompactHtml(vm, {table:true})}
                       </td>
                       <td>
-                        <div class="mono" style="font-size:12px;">${esc(fmtBytes(vm.maxdisk))}</div>
-                        <div class="muted mono" style="font-size:11px;">${esc(isRunning ? fmtUptime(uptimeVal) : '—')}</div>
+                        ${guestDiskMeterHtml(vm, {table:true})}
                       </td>
                       <td>
                         ${
@@ -2011,17 +2039,15 @@ export async function renderView(containerEl, ctx = {}) {
                               ? `<button type="button" class="btn btn-accent-outline btn-sm" data-pve-term-lxc="${esc(key)}" ${!caps.canConsole ? 'disabled' : ''}>Shell</button>`
                               : ''
                           }
-                          ${
-                            isRunning
-                              ? `<button type="button" class="btn btn-tonal btn-sm" data-pve-power="shutdown" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''}>关机</button>`
-                              : `<button type="button" class="btn btn-accent-outline btn-sm" data-pve-power="start" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''}>开机</button>`
-                          }
+                          ${!isRunning ? `<button type="button" class="btn btn-accent-outline btn-sm" data-pve-power="start" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''}>开机</button>` : ''}
                           <button
                             type="button"
-                            class="btn ${vm.protected ? 'btn-danger' : 'btn-tonal'} btn-sm"
+                            class="btn btn-tonal btn-sm pve-protection-toggle ${vm.protected ? 'is-protected' : ''}"
+                            aria-pressed="${Boolean(vm.protected)}"
+                            aria-label="${vm.protected ? '已保护，取消核心保护' : '未保护，启用核心保护'}"
                             data-pve-toggle-protect="${esc(key)}"
-                            title="${vm.protected ? '点击取消核心保护锁' : '设为核心保护节点，防误关机'}"
-                          >${vm.protected ? ICONS.unlock : ICONS.shield}<span>${vm.protected ? '取消保护' : '保护'}</span></button>
+                            title="${vm.protected ? '已保护 · 点击取消核心保护' : '未保护 · 点击启用核心保护'}"
+                          >${ICONS.shield}</button>
                           <button type="button" class="btn btn-ghost btn-sm" data-pve-open-detail="${esc(key)}">详情</button>
                           ${renderGuestPopoverHtml(vm, caps, publicHref)}
                         </div>
@@ -2113,6 +2139,7 @@ export async function renderView(containerEl, ctx = {}) {
       });
     });
   }
+
 
   async function toggleGuestProtection(vm, { onUpdated } = {}) {
     const vmidNum = Number(vm.vmid);
@@ -2484,7 +2511,7 @@ export async function renderView(containerEl, ctx = {}) {
         const session = await apiPost(sessionUrl, hostId ? { hostId } : {});
         if (modalClosed) return;
 
-        const safeNative = safeUrl(session?.nativeConsoleUrl || state.data?.publicUrl || '');
+        const safeNative = '/native/pve/';
         if (nativeExtEl) {
           if (safeNative) {
             nativeExtEl.href = safeNative;
@@ -3090,7 +3117,7 @@ export async function renderView(containerEl, ctx = {}) {
               <span>CPU & 内存趋势</span>
               <div class="pve-rrd-legend">
                 <span class="pve-leg-item"><i style="background:var(--accent);"></i>CPU</span>
-                <span class="pve-leg-item"><i style="background:var(--indigo);"></i>内存</span>
+                <span class="pve-leg-item" title="PVE 历史原始上报，包含缓存与虚拟机开销，与上方系统已用不同。"><i style="background:var(--indigo);"></i>PVE 内存</span>
               </div>
             </div>
             <div id="pve-guest-rrd-cm"></div>
@@ -3113,7 +3140,7 @@ export async function renderView(containerEl, ctx = {}) {
         guestRrdData,
         { label: 'CPU', colorVar: '--accent', getter: (d) => d.cpuPct ?? (Number(d.cpu || 0) * 100) },
         {
-          label: '内存',
+          label: 'PVE 内存（含缓存 / 开销）',
           colorVar: '--indigo',
           getter: (d) => d.memPct ?? (d.maxmem ? (Number(d.mem || 0) / Number(d.maxmem)) * 100 : 0),
         },
@@ -3215,6 +3242,11 @@ export async function renderView(containerEl, ctx = {}) {
         );
         detailData = await apiGet(url);
         if (!document.body.contains(el)) return;
+        if (detailData?.name) {
+          vm.name = detailData.name;
+          const title = el.closest('.drawer')?.querySelector('.drawer-title');
+          if (title) title.textContent = detailData.name;
+        }
         renderDrawerStage(el);
       } catch (err) {
         if (!document.body.contains(el)) return;
@@ -3295,6 +3327,12 @@ export async function renderView(containerEl, ctx = {}) {
 
         stage.innerHTML = `
           <div style="display:flex;flex-direction:column;gap:16px;">
+            <form id="pve-detail-name-form" class="pve-detail-name-form">
+              <label for="pve-detail-name-input">${isQemu ? '虚拟机名称' : '容器主机名'}</label>
+              <div class="pve-detail-name-row"><input id="pve-detail-name-input" type="text" value="${esc(detailData.name || vm.name || '')}" maxlength="255" required autocomplete="off" spellcheck="false" ${effectiveCaps.canRename ? '' : 'disabled'} /><button type="submit" class="btn btn-primary btn-sm" ${effectiveCaps.canRename ? '' : 'disabled'}>保存名称</button></div>
+              <p class="pve-detail-name-feedback" role="status">${effectiveCaps.canRename ? (isQemu ? '仅修改显示名称，保存不会重启。' : '修改容器主机名配置，保存不会重启。') : '需要 VM.Config.Options 权限才能修改名称。'}</p>
+            </form>
+            ${guestResourceDetailHtml(info.guest)}
             <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;">
               <div class="stat-mini">
                 <span class="stat-mini-label">处理器拓扑</span>
@@ -3435,6 +3473,36 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
         `;
 
+        const nameForm = stage.querySelector('#pve-detail-name-form');
+        nameForm.addEventListener('submit', async (event) => {
+          event.preventDefault();
+          const input = nameForm.querySelector('input');
+          const save = nameForm.querySelector('button');
+          const feedback = nameForm.querySelector('.pve-detail-name-feedback');
+          if (save.disabled) return;
+          const name = input.value.trim();
+          if (!name || name.length > 255 || !/^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(name)) {
+            feedback.textContent = '使用英文字母、数字、连字符或点，每段以字母或数字开头和结尾。';
+            feedback.classList.add('is-error'); input.focus(); return;
+          }
+          save.disabled = true; input.disabled = true; save.textContent = '保存中…';
+          feedback.classList.remove('is-error'); feedback.textContent = '';
+          try {
+            const result = await apiPatch(`/api/pve/nodes/${encodeURIComponent(vm.node)}/${encodeURIComponent(vm.type)}/${encodeURIComponent(vm.vmid)}/name`, {name, hostId});
+            vm.name = result.name; detailData.name = result.name;
+            if (detailData.guest) detailData.guest.name = result.name;
+            if (detailData.config) detailData.config[isQemu ? 'name' : 'hostname'] = result.name;
+            const title = el.closest('.drawer')?.querySelector('.drawer-title');
+            if (title) title.textContent = result.name;
+            for (const item of state.data?.vms || []) if (item.node === vm.node && item.type === vm.type && Number(item.vmid) === Number(vm.vmid)) item.name = result.name;
+            input.value = result.name; feedback.textContent = '名称已保存';
+            if (!destroyed && state.mainTab === 'guests') renderGuestsStage();
+          } catch (error) {
+            feedback.classList.add('is-error'); feedback.textContent = error?.message || '名称保存失败';
+          } finally {
+            input.disabled = false; save.disabled = false; save.textContent = '保存名称';
+          }
+        });
         bindSegmentedIndicators(stage);
         stage.querySelectorAll('[data-guest-rrd-tf]').forEach((btn) => {
           btn.addEventListener('click', () => {
@@ -4606,6 +4674,7 @@ export async function renderView(containerEl, ctx = {}) {
                                 <td class="mono muted" style="font-size:12px;">${esc(fmtEpoch(it.ctime))}</td>
                                 <td style="text-align:right;">
                                   <div class="table-actions">
+                                    ${cType==='iso'?`<button type="button" class="btn btn-tonal btn-sm" data-st-iso-rename="${idx}">重命名</button>`:''}
                                     ${
                                       cType === 'backup'
                                         ? `<button type="button" class="btn btn-accent-outline btn-sm" data-st-vol-restore="${idx}">还原</button>`
@@ -4634,6 +4703,7 @@ export async function renderView(containerEl, ctx = {}) {
       </section>
     `;
 
+    paginateElements(host,'tbody > tr','storage-'+curSt.storage+'-'+state.storageContentFilter,pageMemory,'存储文件分页');
     host.querySelectorAll('[data-st-content-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.storageContentFilter = btn.getAttribute('data-st-content-filter') || 'all';
@@ -4648,6 +4718,16 @@ export async function renderView(containerEl, ctx = {}) {
     host.querySelector('#btnPveDownloadIso')?.addEventListener('click', () => {
       openDownloadIsoModal(curSt);
     });
+
+    host.querySelectorAll('[data-st-iso-rename]').forEach(btn=>btn.addEventListener('click',()=>{
+      const item=filtered[Number(btn.dataset.stIsoRename)];if(!item)return;
+      openModal({title:'重命名 ISO',contentHtml:`<form id="isoRenameForm"><label class="muted">新文件名（保留 .iso）</label><input class="iso-rename-input" name="filename" aria-label="ISO 新文件名" value="${esc(shortVolName(item.volid))}" required maxlength="180" style="width:100%;margin:12px 0;"><p class="muted">已挂载或被快照引用的镜像不能改名；目标文件存在时不会覆盖。</p><div role="alert" id="isoRenameError" class="text-danger"></div><button type="submit" class="btn btn-primary">保存名称</button></form>`,onMount:(el)=>{
+        el.querySelector('form').addEventListener('submit',async e=>{e.preventDefault();const b=el.querySelector('[type=submit]');b.disabled=true;
+          try{await apiPost(`/api/pve/nodes/${encodeURIComponent(curSt.node||getPrimaryNodeName())}/storage/${encodeURIComponent(curSt.storage)}/rename-iso`,{hostId:state.activeHostId,volid:item.volid,filename:el.querySelector('[name=filename]').value});closeModal();toast('ISO 已重命名','ok');await loadStorageContent(curSt.storage,curSt.node||getPrimaryNodeName());}
+          catch(err){el.querySelector('#isoRenameError').textContent=err.message;b.disabled=false;}
+        });
+      }});
+    }));
 
     host.querySelectorAll('[data-st-vol-restore]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -5473,6 +5553,10 @@ export async function renderView(containerEl, ctx = {}) {
       </div>
     `;
 
+    const archive=pane.querySelector('table.data-table')?.closest('section');
+    if(archive)paginateElements(archive,'tbody > tr','backup-archives-'+state.backupVmidFilter+'-'+state.backupSearch,pageMemory,'备份归档分页');
+    const plans=pane.querySelector('.pve-job-card')?.closest('section');
+    if(plans)paginateElements(plans,'.pve-job-card','backup-plans',pageMemory,'备份计划分页');
     pane.querySelector('#btnPveQuickBackupNow')?.addEventListener('click', () => openImmediateBackupModal());
     pane.querySelector('#btnPveAddBackupJob')?.addEventListener('click', () => openBackupJobDrawer(null));
     pane.querySelector('#btnPveEmptyAddJob')?.addEventListener('click', () => openBackupJobDrawer(null));
@@ -6106,7 +6190,7 @@ export async function renderView(containerEl, ctx = {}) {
     if (loads.length) {
       renderSystemPane();
       await Promise.all(loads);
-      if (!destroyed && state.mainTab === 'system') {
+      if (!destroyed && ['system','tasks'].includes(state.mainTab)) {
         renderSystemPane();
       }
     }
@@ -6117,7 +6201,7 @@ export async function renderView(containerEl, ctx = {}) {
     state.hostRrdTimeframe = timeframe;
     if (!nodeName) return;
     state.hostRrdLoading = true;
-    if (rerender && state.mainTab === 'system') renderSystemPane();
+    if (rerender && ['system','tasks'].includes(state.mainTab)) renderSystemPane();
 
     try {
       const url = withHostQuery(
@@ -6146,7 +6230,6 @@ export async function renderView(containerEl, ctx = {}) {
     const sys = state.systemInfo || {};
     const disks = normalizeArrayResponse(sys.disks, 'disks', 'items');
     const services = normalizeArrayResponse(sys.services, 'services', 'items');
-    const aptUpdates = normalizeArrayResponse(sys.aptUpdates ?? sys.updates, 'updates', 'items');
     const rrd = Array.isArray(state.hostRrdData) && state.hostRrdData.length
       ? state.hostRrdData
       : state.hostRrdTimeframe === 'hour' && Array.isArray(state.data?.rrd)
@@ -6315,8 +6398,8 @@ export async function renderView(containerEl, ctx = {}) {
           }
         </section>
 
-        <!-- Core Services & APT Updates (2-Column Bento Grid) -->
-        <section class="split-grid">
+        <!-- Core Services -->
+        <section class="pve-core-services">
           <div class="split-pane">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
               <div>
@@ -6356,44 +6439,6 @@ export async function renderView(containerEl, ctx = {}) {
             }
           </div>
 
-          <div class="split-pane">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
-              <div>
-                <div style="font-weight:700;font-size:14.5px;">系统更新概览 (APT)</div>
-                <div class="muted" style="font-size:11.5px;margin-top:2px;">只读安全预览 · 建议通过宿主机终端手动核验后升级</div>
-              </div>
-              <div style="display:flex;align-items:center;gap:6px;">
-                ${badgeHtml((sys.aptUpdatesCount ?? aptUpdates.length) ? `${sys.aptUpdatesCount ?? aptUpdates.length} 个可更新` : '已是最新', (sys.aptUpdatesCount ?? aptUpdates.length) ? 'warn' : 'ok')}
-                <button type="button" class="btn btn-tonal btn-sm" id="btnPveAptRefreshInline">刷新列表</button>
-              </div>
-            </div>
-            ${
-              aptUpdates.length
-                ? `
-                  <div class="pve-apt-list">
-                    ${aptUpdates
-                      .slice(0, 30)
-                      .map(
-                        (pkg) => `
-                          <div class="pve-apt-row">
-                            <span class="mono" style="font-size:12px;font-weight:650;color:var(--text-primary);">${esc(pkg.pkg || pkg.Package || pkg.package || pkg.name || '')}</span>
-                            <span class="mono muted" style="font-size:11px;text-align:right;">
-                              ${esc(pkg.oldVersion || pkg.OldVersion || '')} → <strong class="text-accent">${esc(pkg.newVersion || pkg.Version || pkg.version || '')}</strong>
-                            </span>
-                          </div>
-                        `
-                      )
-                      .join('')}
-                    ${
-                      (sys.aptUpdatesCount ?? aptUpdates.length) > 30
-                        ? `<div class="muted mono" style="font-size:11px;text-align:center;padding:8px 0;">仅展示前 30 项，共 ${sys.aptUpdatesCount ?? aptUpdates.length} 个待更新软件包</div>`
-                        : ''
-                    }
-                  </div>
-                `
-                : `<div class="empty-state" style="padding:36px 12px;"><div class="empty-state-title" style="font-size:13.5px;">系统软件包均处于最新状态</div><div class="empty-state-desc">点击「刷新列表」执行 apt update 检查新版本</div></div>`
-            }
-          </div>
         </section>
 
         <!-- Clickable Live Task Log Stream Table -->
@@ -6496,6 +6541,12 @@ export async function renderView(containerEl, ctx = {}) {
       </div>
     `;
 
+    if(['system','tasks'].includes(state.mainTab)) {
+      const sections=[...pane.querySelectorAll(':scope > div > section')];
+      const tasks=sections.find(el=>el.textContent.includes('实时任务日志'));
+      sections.forEach(el=>el.hidden=state.mainTab==='tasks'?el!==tasks:el===tasks);
+      if(tasks) paginateElements(tasks,'tbody > tr','tasks-'+state.taskFilter,pageMemory,'任务日志分页');
+    }
     bindSegmentedIndicators(pane);
 
     // Render Host RRD Charts
@@ -6532,7 +6583,7 @@ export async function renderView(containerEl, ctx = {}) {
           openTaskLogDrawer({ node: nodeName, upid: res.upid, type: 'aptupdate', hostId: state.activeHostId });
         }
         setTimeout(() => {
-          if (!destroyed && state.mainTab === 'system') ensureSystemTabLoaded(true);
+          if (!destroyed && ['system','tasks'].includes(state.mainTab)) ensureSystemTabLoaded(true);
         }, 2500);
       } catch (err) {
         toast(err?.message || '检查系统更新失败', 'danger');
@@ -6579,7 +6630,7 @@ export async function renderView(containerEl, ctx = {}) {
             openTaskLogDrawer({ node: nodeName, upid: res.upid, type: 'srvrestart', id: svc, hostId: state.activeHostId });
           }
           setTimeout(() => {
-            if (!destroyed && state.mainTab === 'system') ensureSystemTabLoaded(true);
+            if (!destroyed && ['system','tasks'].includes(state.mainTab)) ensureSystemTabLoaded(true);
           }, 1500);
         } catch (err) {
           toast(err?.message || `重启服务 ${svc} 失败`, 'danger');
@@ -7137,10 +7188,18 @@ export async function renderView(containerEl, ctx = {}) {
   window.addEventListener('homenet:theme-change', onThemeChange);
   window.addEventListener('homenet:pve-open-hosts', onOpenHostsEvent);
 
+  const polling = createPollingLoop({
+    request: () => fetchOverview({silent:true, automatic:true}),
+    visibilityTarget: document,
+    isVisible: () => document.visibilityState !== 'hidden',
+  });
   await fetchOverview({ silent: false });
+  if (!destroyed) polling.start();
 
   return () => {
     destroyed = true;
+    polling.stop();
+    overviewQueue.stop();
     clearTimeout(searchTimer);
     stopTaskLogPolling();
     closeActiveVnc();

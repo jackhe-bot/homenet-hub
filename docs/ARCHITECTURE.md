@@ -6,6 +6,8 @@
 
 ## 1. 设计目标与技术选型
 
+域名与子网规则的 API、DNS 下发和恢复流程详见 [MESH-ROUTING.md](MESH-ROUTING.md)。配置保存在 `mesh_routing_rules`，通过受限 SSH helper 实际写入 Headscale Split DNS；子网审批仍由 Headscale 管理，不修改现有代理配置。
+
 HomeNet Hub 坚持 **“零外部依赖、单进程可运维、最小权限集成、默认纵深防御”** 的工程原则：
 
 - **运行时**：Node.js 24 LTS（兼容 `>= 22.0.0`），ESM（`"type": "module"`），零第三方 `dependencies`。
@@ -446,3 +448,15 @@ class CustomPanelNodeAdapter {
 
 - **Clash 规则与协议扩展**：在 `server/clash-builder.mjs` 的 `renderProxyItem()` 中扩展新协议输出，或在 `renderRules()` 中增加自定义模板分支；用户侧常用直连域名可通过系统设置 `customDirectDomains`（经安全域名正则校验）动态追加，无需改代码。
 - **后台定时任务**：在 `server/scheduler.mjs` 的 `HubScheduler.start()` 中新增 `setInterval(...).unref()` 周期任务，并在 `stop()` 中统一清理，保证进程接收 `SIGINT` / `SIGTERM` 时能够平滑关闭。
+
+### PVE 只读资源采集
+
+`server/adapters/pve-metrics.mjs` 规范化系统内存可用量和 LVM thin 映射数据；`public/js/views/pve-usage.js` 统一卡片、表格、详情呈现。通过现有来源限制的 SSH forced command 执行固定 `guest-metrics` 操作，复用认证，不新增凭据、不执行任意命令。详见 [PVE-RESOURCE-USAGE.md](PVE-RESOURCE-USAGE.md)。
+
+
+### PVE 实例重命名
+
+- 重命名统一放在「详情 → 概览与监控」的名称表单中，直接编辑并保存；卡片名称与更多菜单不提供重复入口。保存后卡片、列表、详情同步更新，刷新后仍保留。
+- 专用鉴权接口 `PATCH /api/pve/nodes/:node/:type/:vmid/name` 仅接受 `{name, hostId}`；名称遵循 PVE DNS 名称格式，界面限制为 1–255 字符。禁止中文、空格、下划线及命令字符。
+- QEMU 仅写配置 `name`（显示名称）；LXC 仅写 `hostname`（容器主机名配置，后续启动可能应用到容器）。不调用关机、重启、迁移或网络配置接口。
+- 重命名要求 `VM.Config.Options`；PUT 使用读取到的配置 digest 检测并发冲突，失败保留详情表单及输入且不写成功审计。成功且名称发生变化记录 `pve_guest_rename`。

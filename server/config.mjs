@@ -179,6 +179,11 @@ export function loadConfig(overrides = {}) {
       ips: parseCsv(get('TRUSTED_PROXY_IPS', '')),
     },
 
+    headscaleDns: {
+      host: String(get('HEADSCALE_DNS_HOST', '')).trim(),
+      keyFile: String(get('HEADSCALE_DNS_KEY_FILE', '')).trim(),
+      knownHostsFile: String(get('HEADSCALE_DNS_KNOWN_HOSTS_FILE', '')).trim(),
+    },
     headscale: {
       url: String(get('HEADSCALE_URL', '')).trim().replace(/\/+$/, ''),
       controlUrl: String(get('HEADSCALE_CONTROL_URL', '')).trim().replace(/\/+$/, ''),

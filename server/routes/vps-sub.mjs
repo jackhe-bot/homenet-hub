@@ -8,6 +8,9 @@ import {
   parseNodeImport,
 } from '../clash-builder.mjs';
 import { generateToken } from '../db.mjs';
+import { normalizeRuleGroup } from '../rule-templates.mjs';
+import { validateRuleSources } from '../rule-source-validation.mjs';
+import { applyUsageSnapshot, getUsageAccounting, resetUsagePeriod, invalidateSharedUsageSources } from '../usage-accounting.mjs';
 import { createNodeAdapter, probeNodeTcp } from '../adapters/vps-providers.mjs';
 import {
   getClientIp,
@@ -285,7 +288,7 @@ export async function handleVpsSubRoutes(ctx) {
       maxDevices: deviceCheck.maxDevices,
     });
     const nodes = db.listNodesWithSecrets();
-    const yaml = buildClashYaml(sub, nodes, settings);
+    const yaml = buildClashYaml(sub, nodes, settings, db.listRuleTemplates());
     return sendText(res, 200, yaml, 'text/yaml; charset=utf-8', headers);
   }
 
@@ -342,6 +345,14 @@ export async function handleVpsSubRoutes(ctx) {
       },
       nodes: visibleNodes,
     });
+  }
+
+  // Cumulative snapshots: authoritative server counters, persistent baseline and replay safety.
+  if (method === 'POST' && pathname === '/api/webhook/usage-snapshot') {
+    const provided = String(req.headers['x-webhook-secret'] || '').trim();
+    if (!config.webhookSecret || !provided || !safeEqualString(provided,config.webhookSecret)) return sendError(res,401,'Invalid or missing X-Webhook-Secret');
+    const result = applyUsageSnapshot(db,await readJsonBody(req));
+    return sendJson(res,200,{ok:true,...result});
   }
 
   // POST /api/webhook/usage (authenticated via X-Webhook-Secret)
@@ -628,16 +639,70 @@ export async function handleVpsSubRoutes(ctx) {
     }
   }
 
+  // --- Reusable routing templates (authenticated admin API) ---
+  if (pathname === '/api/rule-groups') {
+    if (method === 'GET') return sendJson(res, 200, { groups: db.listRuleGroups() });
+    if (method === 'POST') {
+      const value = normalizeRuleGroup(await readJsonBody(req));
+      const sources = value.kind === 'remote' ? await validateRuleSources(value.remoteSources) : [];
+      const group = db.createRuleGroup(value, sources);
+      db.addAudit({ actor: user.username, module: 'sub', action: 'create_rule_group', target: group.id, detail: `Created rule group "${group.name}"` });
+      return sendJson(res, 201, { group });
+    }
+  }
+  const groupMatch = pathname.match(/^\/api\/rule-groups\/([^/]+)$/);
+  if (groupMatch) {
+    const id = safeDecodeURIComponent(groupMatch[1]);
+    if (method === 'PATCH') {
+      const existing = db.getRuleGroup(id); if (!existing) return sendError(res, 404, '规则分组不存在');
+      const value = normalizeRuleGroup({ ...existing, ...await readJsonBody(req) });
+      const sources = value.kind === 'remote' ? await validateRuleSources(value.remoteSources) : [];
+      const group = db.updateRuleGroup(id, value, sources);
+      if (!group) return sendError(res, 404, '规则分组不存在');
+      db.addAudit({ actor: user.username, module: 'sub', action: 'update_rule_group', target: id, detail: `Updated rule group "${group.name}" (${group.templateCount} templates)` });
+      return sendJson(res, 200, { group });
+    }
+    if (method === 'DELETE') {
+      if (!db.deleteRuleGroup(id)) return sendError(res, 404, '规则分组不存在');
+      db.addAudit({ actor: user.username, module: 'sub', action: 'delete_rule_group', target: id, detail: 'Deleted unused rule group' });
+      return sendJson(res, 200, { ok: true });
+    }
+  }
+  if (pathname === '/api/rule-templates') {
+    if (method === 'GET') return sendJson(res, 200, { templates: db.listRuleTemplates(), defaultTemplateId: db.getSettings().defaultRuleTemplate || 'standard' });
+    if (method === 'POST') {
+      const template = db.createRuleTemplate(await readJsonBody(req));
+      db.addAudit({ actor: user.username, module: 'sub', action: 'create_rule_template', target: template.id, detail: `Created routing template "${template.name}"` });
+      return sendJson(res, 201, { template });
+    }
+  }
+  const templateMatch = pathname.match(/^\/api\/rule-templates\/([^/]+)$/);
+  if (templateMatch) {
+    const id = safeDecodeURIComponent(templateMatch[1]);
+    if (method === 'PATCH') {
+      const template = db.updateRuleTemplate(id, await readJsonBody(req));
+      if (!template) return sendError(res, 404, '规则模板不存在');
+      db.addAudit({ actor: user.username, module: 'sub', action: 'update_rule_template', target: id, detail: `Updated routing template "${template.name}" (${template.inUseCount} subscriptions)` });
+      return sendJson(res, 200, { template });
+    }
+    if (method === 'DELETE') {
+      if (!db.deleteRuleTemplate(id)) return sendError(res, 404, '规则模板不存在');
+      db.addAudit({ actor: user.username, module: 'sub', action: 'delete_rule_template', target: id, detail: 'Deleted unused routing template' });
+      return sendJson(res, 200, { ok: true });
+    }
+  }
+
   // --- Subscriptions ---
 
   if (method === 'GET' && pathname === '/api/subscriptions') {
-    const subs = db.listSubscriptions();
+    const subs = db.listSubscriptions().map(sub => ({...sub,usageAccounting:getUsageAccounting(db,sub)}));
     return sendJson(res, 200, { subscriptions: subs, summary: summarizeSubscriptions(subs) });
   }
 
   if (method === 'POST' && pathname === '/api/subscriptions') {
     const body = await readJsonBody(req);
     const subscription = db.createSubscription(body);
+    invalidateSharedUsageSources(db);
     db.addAudit({
       actor: user.username,
       module: 'sub',
@@ -678,11 +743,7 @@ export async function handleVpsSubRoutes(ctx) {
     }
 
     if (action === 'reset' && method === 'POST') {
-      const subscription = db.updateSubscription(id, {
-        uploadBytes: 0,
-        downloadBytes: 0,
-        status: 'active',
-      });
+      const subscription = resetUsagePeriod(db,id);
       db.addAudit({
         actor: user.username,
         module: 'sub',
@@ -719,7 +780,7 @@ export async function handleVpsSubRoutes(ctx) {
       const reason = blocked ? getBlockedReason(sub) : '';
       const yaml = blocked
         ? buildNoticeClashYaml(sub, settings, reason)
-        : buildClashYaml(sub, db.listNodesWithSecrets(), settings);
+        : buildClashYaml(sub, db.listNodesWithSecrets(), settings, db.listRuleTemplates());
       return sendJson(res, 200, { yaml, headers, blocked, reason });
     }
   }
@@ -777,6 +838,13 @@ export async function handleVpsSubRoutes(ctx) {
     });
   }
 
+  const accountingMatch = pathname.match(/^\/api\/subscriptions\/([^/]+)\/accounting$/);
+  if (method === 'GET' && accountingMatch) {
+    const sub = db.getSubscription(safeDecodeURIComponent(accountingMatch[1]));
+    if (!sub) return sendError(res,404,'Subscription not found');
+    return sendJson(res,200,{accounting:getUsageAccounting(db,sub)});
+  }
+
   const subIdMatch = pathname.match(/^\/api\/subscriptions\/([^/]+)$/);
   if (subIdMatch) {
     const id = safeDecodeURIComponent(subIdMatch[1]);
@@ -784,7 +852,10 @@ export async function handleVpsSubRoutes(ctx) {
       const prev = db.getSubscription(id);
       if (!prev) return sendError(res, 404, 'Subscription not found');
       const body = await readJsonBody(req);
-      const subscription = db.updateSubscription(id, body);
+      const before = db.getSubscription(id);
+      const decreasesTraffic = before && ((body.uploadBytes !== undefined && Number(body.uploadBytes) < before.uploadBytes) || (body.downloadBytes !== undefined && Number(body.downloadBytes) < before.downloadBytes));
+      const subscription = decreasesTraffic ? resetUsagePeriod(db,id,body) : db.updateSubscription(id, body);
+      invalidateSharedUsageSources(db);
       if (!subscription) return sendError(res, 404, 'Subscription not found');
 
       const maxDevicesChanged = prev.maxDevices !== subscription.maxDevices;

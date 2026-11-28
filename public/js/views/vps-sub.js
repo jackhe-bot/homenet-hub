@@ -1,3 +1,4 @@
+import {paginateElements} from '../pagination.js';
 import { apiGet, apiPost, apiPatch, apiDelete } from '../api.js';
 import { store } from '../state.js';
 import {
@@ -24,6 +25,7 @@ import {
 } from '../components.js';
 import { renderAreaChart, animateCountUps, staggerReveal } from '../effects.js';
 import { renderQrSvg } from '../qrcode.js';
+import { createRoutingTemplateManager, routingSummary } from './routing-templates.js';
 
 const GB = 1024 * 1024 * 1024;
 const MB = 1024 * 1024;
@@ -471,6 +473,7 @@ function downloadTextFile(filename, content, mime = 'text/yaml;charset=utf-8') {
 }
 
 export async function renderView(containerEl, ctx = {}) {
+  const pageMemory={};
   ensureSpinKeyframes();
 
   let destroyed = false;
@@ -487,6 +490,9 @@ export async function renderView(containerEl, ctx = {}) {
     nodes: [],
     nodesSummary: {},
     subscriptions: [],
+    ruleTemplates: [],
+    ruleGroups: [],
+    defaultTemplateId: 'standard',
     subsSummary: {},
     trafficSeries: { h24: [], d7: [] },
     chartRange: 'h24',
@@ -500,6 +506,8 @@ export async function renderView(containerEl, ctx = {}) {
     error: null,
     didInitialAnimate: false,
   };
+
+  const routingManager = createRoutingTemplateManager({ state, refresh: () => fetchAll(true) });
 
   containerEl.innerHTML = `${skeletonCardsHtml(4, 'kpi')}${skeletonCardsHtml(6, 'card')}`;
 
@@ -526,16 +534,21 @@ export async function renderView(containerEl, ctx = {}) {
       state.error = null;
     }
     try {
-      const [nodesRes, subsRes, overviewRes] = await Promise.all([
+      const [nodesRes, subsRes, overviewRes, templatesRes, groupsRes] = await Promise.all([
         apiGet('/api/vps/nodes'),
         apiGet('/api/subscriptions'),
         apiGet('/api/overview').catch(() => null),
+        apiGet('/api/rule-templates'),
+        apiGet('/api/rule-groups'),
       ]);
       if (destroyed) return;
       state.nodes = Array.isArray(nodesRes?.nodes) ? nodesRes.nodes : [];
       state.nodesSummary = nodesRes?.summary || {};
       state.subscriptions = Array.isArray(subsRes?.subscriptions) ? subsRes.subscriptions : [];
       state.subsSummary = subsRes?.summary || {};
+      state.ruleTemplates = templatesRes.templates || [];
+      state.ruleGroups = groupsRes.groups || [];
+      state.defaultTemplateId = templatesRes.defaultTemplateId || 'standard';
       if (overviewRes?.trafficSeries) {
         state.trafficSeries = {
           h24: Array.isArray(overviewRes.trafficSeries.h24) ? overviewRes.trafficSeries.h24 : [],
@@ -677,6 +690,7 @@ export async function renderView(containerEl, ctx = {}) {
             <button type="button" class="${state.activeTab === 'subs' ? 'active' : ''}" data-main-tab="subs">
               Clash Verge 订阅管理 <span class="mono muted" id="vs-tab-subs-cnt" style="margin-left:4px;">0</span>
             </button>
+            <button type="button" class="${state.activeTab === 'templates' ? 'active' : ''}" data-main-tab="templates">规则与模板</button>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-tonal btn-sm" id="btn-refresh-vps-sub">↻ 刷新数据</button>
@@ -1301,7 +1315,7 @@ export async function renderView(containerEl, ctx = {}) {
             <div style="min-width:0;flex:1;">
               <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
                 <strong class="truncate" style="font-size:15.5px;color:var(--text-primary);">${esc(sub.name)}</strong>
-                ${badgeHtml(sub.ruleTemplate === 'minimal' ? '极简规则' : '标准分流', 'neutral')}
+                ${badgeHtml(templateName(sub.ruleTemplate), 'neutral')}
               </div>
               <div class="muted mono truncate" style="font-size:11.5px;margin-top:2px;">${esc(sub.email || sub.id)}</div>
             </div>
@@ -1390,6 +1404,10 @@ export async function renderView(containerEl, ctx = {}) {
   function renderStage() {
     const stageEl = containerEl.querySelector('#vs-stage');
     if (!stageEl) return;
+    if (state.activeTab === 'templates') {
+      renderRuleTemplates(stageEl);
+      return;
+    }
 
     if (state.activeTab === 'nodes') {
       const list = filteredNodes();
@@ -1429,6 +1447,7 @@ export async function renderView(containerEl, ctx = {}) {
       }
     }
 
+    paginateElements(stageEl,'.bento-grid-3 > article, .bento-grid-2 > article, tbody > tr','main',pageMemory,'列表分页');
     bindStageEvents(stageEl);
     bindPopoverMenus(stageEl);
 
@@ -2267,6 +2286,34 @@ export async function renderView(containerEl, ctx = {}) {
     });
   }
 
+  function templateName(id) {
+    return state.ruleTemplates.find((item) => item.id === id)?.name || (id === 'minimal' ? '极简分流' : id === 'standard' ? '标准分流' : '模板不可用');
+  }
+
+  function templateSummary(template) { return routingSummary(template); }
+
+  function renderTemplateSelector(selectedId, prefix) {
+    const exists = state.ruleTemplates.some((item) => item.id === selectedId);
+    return `<div class="field field-full">
+      <label for="${prefix}-select">规则模板</label>
+      <select name="ruleTemplate" id="${prefix}-select" required aria-describedby="${prefix}-preview">
+        ${exists ? '' : '<option value="" selected disabled>请选择规则模板</option>'}
+        ${state.ruleTemplates.map((item) => `<option value="${esc(item.id)}" ${item.id === selectedId ? 'selected' : ''}>${esc(item.name)}${item.id === state.defaultTemplateId ? '（新订阅默认）' : ''}</option>`).join('')}
+      </select>
+      <div class="rt-preview" id="${prefix}-preview" aria-live="polite">${templateSummary(state.ruleTemplates.find((item) => item.id === selectedId))}</div>
+      <span class="hint">可在「规则与模板」页维护分组和组合；更新订阅时会沿用所选模板。</span>
+    </div>`;
+  }
+
+  function bindTemplateSelector(root, prefix) {
+    const select = root.querySelector(`#${prefix}-select`), preview = root.querySelector(`#${prefix}-preview`);
+    select?.addEventListener('change', () => {
+      if (preview) preview.innerHTML = templateSummary(state.ruleTemplates.find((item) => item.id === select.value));
+    });
+  }
+
+  function renderRuleTemplates(stageEl) { routingManager.render(stageEl); }
+
   function renderNodeCheckboxes(selectedIds = []) {
     const selectedSet = new Set(selectedIds);
     if (!state.nodes.length) {
@@ -2313,13 +2360,7 @@ export async function renderView(containerEl, ctx = {}) {
             <label>到期日期</label>
             <input name="expireAt" type="date" value="${esc(defaultExpire)}" />
           </div>
-          <div class="field">
-            <label>Clash 规则模板</label>
-            <select name="ruleTemplate">
-              <option value="standard" selected>标准分流 (standard)</option>
-              <option value="minimal">极简模式 (minimal)</option>
-            </select>
-          </div>
+          ${renderTemplateSelector(state.defaultTemplateId, 'create-sub-template')}
           <div class="field">
             <label>备注</label>
             <input name="notes" placeholder="设备归属或说明" />
@@ -2359,6 +2400,7 @@ export async function renderView(containerEl, ctx = {}) {
       contentHtml,
       onMount(modalEl) {
         const form = modalEl.querySelector('#create-sub-form');
+        bindTemplateSelector(form, 'create-sub-template');
         bindDevicePresetControl(modalEl, form.querySelector('#create-sub-max-devices'), 'create-sub');
         modalEl.querySelector('#btn-cancel-create-sub')?.addEventListener('click', () => closeModal(false));
         modalEl.querySelector('#btn-sub-select-all')?.addEventListener('click', () => {
@@ -2600,13 +2642,7 @@ export async function renderView(containerEl, ctx = {}) {
                   ${renderDevicePresetChips(initMaxDevices, 'edit-sub', false)}
                 </div>
               </div>
-              <div class="field">
-                <label>规则模板</label>
-                <select name="ruleTemplate">
-                  <option value="standard" ${currentSub.ruleTemplate !== 'minimal' ? 'selected' : ''}>标准分流 (standard)</option>
-                  <option value="minimal" ${currentSub.ruleTemplate === 'minimal' ? 'selected' : ''}>极简模式 (minimal)</option>
-                </select>
-              </div>
+              ${renderTemplateSelector(currentSub.ruleTemplate, 'edit-sub-template')}
               <div class="field">
                 <label>备注</label>
                 <input name="notes" value="${esc(currentSub.notes || '')}" />
@@ -2663,6 +2699,7 @@ export async function renderView(containerEl, ctx = {}) {
         let quickLimitOpen = false;
         const editMaxInput = drawerEl.querySelector('#edit-sub-max-devices');
         bindDevicePresetControl(drawerEl, editMaxInput, 'edit-sub');
+        bindTemplateSelector(drawerEl, 'edit-sub-template');
         bindSegmentedIndicators(drawerEl);
 
         function syncDeviceCounters(activeCount, maxDevices) {

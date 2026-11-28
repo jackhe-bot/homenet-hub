@@ -1,3 +1,5 @@
+import {auditTableHtml,bindAuditDetails} from '../audit-format.js';
+import {pageInfo,pagerHtml,bindPager} from '../pagination.js';
 /**
  * HomeNet Hub — Unified Security & Anomaly Logs Center
  * Apple Porcelain / Graphite Bento Layout · 7-Day Rolling / Permanent Attack Archive · Zero-IME-Break Search
@@ -75,11 +77,13 @@ function formatDuration(ms) {
 }
 
 export async function renderView(containerEl, ctx) {
+  let exactHost=sessionStorage.getItem('homenet.logHost')||'';sessionStorage.removeItem('homenet.logHost');
   let destroyed = false;
   let segCleanup = null;
   let searchDebounce = null;
   let isComposing = false;
   let fetchSeq = 0;
+  let page=1, pageSize=20, lastFilter='';
 
   const filterState = {
     hours: 24,
@@ -123,13 +127,14 @@ export async function renderView(containerEl, ctx) {
             </div>
           </div>
           <div class="logs-hero-actions">
+            <button type="button" class="btn btn-tonal btn-sm" id="btnLogsClear" title="按当前筛选清理普通异常，保留攻击及标星记录">手动清理</button>
             <button type="button" class="btn btn-tonal btn-sm" id="btnLogsPrune" title="清理超过保留天数的普通日志（攻击事件与标星日志永不删除）">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
               立即清理过期
             </button>
             <button type="button" class="btn btn-tonal btn-sm" id="btnLogsExport">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              导出 JSON
+              导出当前页 JSON
             </button>
             <button type="button" class="btn btn-primary btn-sm" id="btnLogsRefresh">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
@@ -206,31 +211,6 @@ export async function renderView(containerEl, ctx) {
         </button>
       </section>
 
-      <!-- 3. Bento Insight Strip: Top 5 Hosts + Status Code Pills -->
-      <section class="split-grid ratio-60-40 logs-insight-grid">
-        <div class="split-pane reveal-item">
-          <div class="section-head" style="margin-bottom:12px;">
-            <div class="section-head-left">
-              <div class="section-title" style="font-size:14px;">Top 5 异常命中域名 / 目标</div>
-              <div class="section-sub">点击任意目标快速填入检索过滤</div>
-            </div>
-            <span class="badge badge-neutral mono" id="insightWindowBadge">近 24 小时</span>
-          </div>
-          <div class="logs-host-bars" id="logsTopHostsHost"></div>
-        </div>
-
-        <div class="split-pane reveal-item">
-          <div class="section-head" style="margin-bottom:12px;">
-            <div class="section-head-left">
-              <div class="section-title" style="font-size:14px;">状态码分布胶囊</div>
-              <div class="section-sub">点击状态码按对应响应码筛选</div>
-            </div>
-            <button type="button" class="btn btn-ghost btn-sm" id="btnLogsClearFilters" style="display:none;">清除筛选</button>
-          </div>
-          <div class="logs-status-pills" id="logsStatusPillsHost"></div>
-        </div>
-      </section>
-
       <!-- 4. Persistent Unified Search & Filter Bar + Stream Host -->
       <section class="band-flush reveal-item">
         <div class="logs-filter-bar">
@@ -249,12 +229,13 @@ export async function renderView(containerEl, ctx) {
             </div>
 
             <div class="logs-filter-right">
-              <select class="logs-sev-select" id="logsSevSelect" aria-label="告警级别">
-                <option value="all">全部级别</option>
-                <option value="danger">严重 (Danger)</option>
-                <option value="warn">告警 (Warn)</option>
-                <option value="info">提示 (Info)</option>
-              </select>
+              <div class="logs-level-control">
+                <select hidden id="logsSevSelect" aria-hidden="true"><option value="all">全部级别</option><option value="danger">严重</option><option value="warn">告警</option><option value="info">提示</option></select>
+                <button type="button" class="logs-level-trigger" id="logsLevelTrigger" aria-label="告警级别" aria-haspopup="listbox" aria-expanded="false"><span>全部级别</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></button>
+                <div class="logs-level-options" id="logsLevelOptions" role="listbox" aria-label="告警级别选项" hidden>
+                  ${[['all','全部级别'],['danger','严重'],['warn','告警'],['info','提示']].map(([v,label])=>`<button type="button" role="option" aria-selected="${v==='all'}" data-level="${v}"><span class="level-dot level-${v}"></span><span>${label}</span><span class="level-check">✓</span></button>`).join('')}
+                </div>
+              </div>
 
               <div class="filter-pills" id="logsModePills">
                 <button type="button" class="pill active" data-tab="events">异常事件流</button>
@@ -269,7 +250,7 @@ export async function renderView(containerEl, ctx) {
               <input
                 id="logsSearchInput"
                 type="text"
-                placeholder="搜索域名、路径、来源 IP、状态码或详情摘要..."
+                placeholder="搜索域名、IP 或事件" title="支持域名、路径、来源 IP、状态码或详情摘要"
                 autocomplete="off"
                 spellcheck="false"
               />
@@ -279,6 +260,7 @@ export async function renderView(containerEl, ctx) {
           </div>
         </div>
 
+        <div id="logsPagerHost"></div>
         <div id="logsStreamHost" style="padding:16px;">${skeletonHtml(5)}</div>
       </section>
     </div>
@@ -515,7 +497,8 @@ export async function renderView(containerEl, ctx) {
             return `
               <button type="button" class="logs-status-pill tone-${tone} ${active ? 'active' : ''}" data-filter-code="${esc(codeStr)}">
                 <span class="mono" style="font-weight:700;">${esc(codeStr)}</span>
-                <span class="logs-status-pill-cnt mono">${esc(sc.count)}</span>
+                <span class="logs-status-pill-cnt mono">${esc(sc.count)} 次 · ${Math.round(Number(sc.count)/Math.max(1,codes.reduce((n,c)=>n+Number(c.count),0))*100)}%</span>
+                <span class="logs-code-track"><span style="width:${Math.max(2,Number(sc.count)/Math.max(1,...codes.map(c=>Number(c.count)))*100)}%"></span></span>
               </button>
             `;
           })
@@ -543,14 +526,9 @@ export async function renderView(containerEl, ctx) {
 
     if (filterState.tab === 'audits') {
       const audits = Array.isArray(data.audits) ? data.audits : [];
-      const q = filterState.search.trim().toLowerCase();
-      const visible = q
-        ? audits.filter((a) =>
-            `${a.actor} ${a.module} ${a.action} ${a.target} ${a.detail}`.toLowerCase().includes(q)
-          )
-        : audits;
+      const visible = audits;
 
-      if (metaEl) metaEl.textContent = `操作审计 ${visible.length} 条`;
+      if (metaEl) metaEl.textContent = `操作审计 ${data.pagination?.total ?? visible.length} 条`;
 
       if (!visible.length) {
         host.innerHTML = emptyStateHtml({
@@ -560,36 +538,8 @@ export async function renderView(containerEl, ctx) {
         return;
       }
 
-      host.innerHTML = `
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>时间</th>
-                <th>模块</th>
-                <th>动作</th>
-                <th>目标</th>
-                <th>操作者</th>
-                <th>详情</th>
-                <th>结果</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${visible.map((row) => `
-                <tr>
-                  <td class="mono muted" title="${esc(fmtDate(row.createdAt))}">${esc(fmtRelative(row.createdAt))}</td>
-                  <td>${badgeHtml(row.module || 'system', 'neutral')}</td>
-                  <td style="font-weight:600;">${esc(row.action || '')}</td>
-                  <td class="mono text-accent">${esc(row.target || '—')}</td>
-                  <td class="mono">${esc(row.actor || 'system')}</td>
-                  <td class="text-secondary" style="max-width:340px;word-break:break-word;">${esc(row.detail || '—')}</td>
-                  <td>${badgeHtml(row.status === 'error' ? '失败' : '成功', row.status === 'error' ? 'danger' : 'ok')}</td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
-        </div>
-      `;
+      host.innerHTML=auditTableHtml(visible);
+      bindAuditDetails(host,visible);
       return;
     }
 
@@ -717,6 +667,7 @@ export async function renderView(containerEl, ctx) {
   async function fetchLogs(forceRefresh = false) {
     const seq = ++fetchSeq;
     const params = new URLSearchParams();
+    if(exactHost) params.set('host',exactHost);
     params.set('hours', String(filterState.hours));
     params.set('category', filterState.category);
     params.set('retention', filterState.retention);
@@ -724,6 +675,9 @@ export async function renderView(containerEl, ctx) {
     if (filterState.search.trim()) params.set('search', filterState.search.trim());
     if (filterState.tab === 'audits') params.set('includeAudits', '1');
     if (forceRefresh) params.set('refresh', '1');
+    const filterKey=JSON.stringify(filterState);
+    if(filterKey!==lastFilter){page=1;lastFilter=filterKey;}
+    params.set('page',String(page));params.set('limit',String(pageSize));
 
     try {
       const data = await apiGet(`/api/logs/unified?${params.toString()}`);
@@ -731,6 +685,12 @@ export async function renderView(containerEl, ctx) {
       latestData = data || latestData;
       renderSummaryAndInsights(latestData);
       renderStream(latestData);
+      const p=pageInfo(data.pagination?.total||0,data.pagination?.page||1,pageSize);
+      page=p.page;
+      const ph=containerEl.querySelector('#logsPagerHost');
+      ph.innerHTML=(exactHost?`<div class="muted" style="padding:12px 16px">域名：${esc(exactHost)} · 包含所有入口 <button class="btn btn-ghost btn-sm" id="clearExactHost">清除域名</button></div>`:'')+pagerHtml(p,'日志分页');
+      ph.querySelector('#clearExactHost')?.addEventListener('click',()=>{exactHost='';page=1;fetchLogs();});
+      bindPager(ph,p,(next,size)=>{page=next;pageSize=size;fetchLogs();});
     } catch (err) {
       if (destroyed || seq !== fetchSeq) return;
       const host = containerEl.querySelector('#logsStreamHost');
@@ -770,6 +730,16 @@ export async function renderView(containerEl, ctx) {
     });
   });
 
+  const levelAbort=new AbortController();
+  const levelTrigger=containerEl.querySelector('#logsLevelTrigger'),levelOptions=containerEl.querySelector('#logsLevelOptions');
+  const closeLevel=()=>{levelOptions.hidden=true;levelTrigger.setAttribute('aria-expanded','false');};
+  const syncLevel=()=>{const labels={all:'全部级别',danger:'严重',warn:'告警',info:'提示'};levelTrigger.querySelector('span').textContent=labels[filterState.severity]||labels.all;levelOptions.querySelectorAll('[data-level]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.level===filterState.severity)));};
+  levelTrigger.addEventListener('click',()=>{levelOptions.hidden=!levelOptions.hidden;levelTrigger.setAttribute('aria-expanded',String(!levelOptions.hidden));if(!levelOptions.hidden)levelOptions.querySelector('[aria-selected="true"]').focus();});
+  levelOptions.querySelectorAll('[data-level]').forEach(b=>b.addEventListener('click',()=>{const select=containerEl.querySelector('#logsSevSelect');select.value=b.dataset.level;select.dispatchEvent(new Event('change',{bubbles:true}));syncLevel();closeLevel();levelTrigger.focus();}));
+  document.addEventListener('click',e=>{if(!e.target.closest('.logs-level-control'))closeLevel();},{signal:levelAbort.signal});
+  levelOptions.addEventListener('keydown',e=>{const choices=[...levelOptions.querySelectorAll('[data-level]')],i=choices.indexOf(document.activeElement);if(e.key==='Escape'){e.preventDefault();closeLevel();levelTrigger.focus();}if(['ArrowDown','ArrowUp','Home','End'].includes(e.key)){e.preventDefault();choices[e.key==='Home'?0:e.key==='End'?choices.length-1:(i+(e.key==='ArrowDown'?1:-1)+choices.length)%choices.length].focus();}});
+  containerEl.querySelector('#btnLogsClearFilters')?.addEventListener('click',syncLevel);
+
   // Bind Severity select
   containerEl.querySelector('#logsSevSelect')?.addEventListener('change', (e) => {
     filterState.severity = e.target.value || 'all';
@@ -789,6 +759,7 @@ export async function renderView(containerEl, ctx) {
 
   // Bind Clear Filters
   containerEl.querySelector('#btnLogsClearFilters')?.addEventListener('click', () => {
+    exactHost='';
     filterState.category = 'all';
     filterState.retention = 'all';
     filterState.severity = 'all';
@@ -828,6 +799,46 @@ export async function renderView(containerEl, ctx) {
     fetchLogs(false);
     searchInput?.focus();
   });
+
+  containerEl.querySelector('#btnLogsClear')?.addEventListener('click', () => {
+    if (filterState.tab === 'audits') return toast('请切换到异常事件流后再清理', 'info');
+    openDrawer({
+      title: '手动清理日志',
+      subtitle: '选择清理范围，下一步预览数量并确认',
+      contentHtml: `<div style="display:grid;gap:16px">
+        <button type="button" class="btn btn-accent-outline" data-clear-scope="filtered">清理当前筛选的异常</button>
+        <p class="muted">按当前时间、域名及搜索条件清理，包含全部分页。</p>
+        <button type="button" class="btn btn-accent-outline" data-clear-scope="proxy">清理全部反代访问日志</button>
+        <p class="muted">包含 HTTP 101、401、404、502 等反代记录，不限时间和域名，无需等到 7 天过期。</p>
+        <p class="muted">攻击、永久存档及标星记录保留。新发生的事件仍会正常显示。</p>
+      </div>`,
+      onMount(body, {close}) {
+        body.querySelectorAll('[data-clear-scope]').forEach(button => button.addEventListener('click', () => {
+          const proxy = button.dataset.clearScope === 'proxy';
+          const filters = proxy ? {hours:0,category:'proxy_error',source:'all',severity:'all',retention:'all',host:'',search:''} : {...filterState,host:exactHost};
+          close();
+          clearSelectedLogs(filters, proxy ? '清理全部反代访问日志' : '清理当前筛选的异常');
+        }));
+      },
+    });
+  });
+
+  async function clearSelectedLogs(filters, label) {
+    const button = containerEl.querySelector('#btnLogsClear');
+    button.disabled = true;
+    try {
+      const preview = await apiPost('/api/logs/clear-preview', {filters});
+      if (!preview.count) return toast('当前筛选下没有可清理的普通异常', 'info');
+      const ok = await confirmAction({title:label, message:`将从异常列表移出 ${preview.count} 条普通异常（${label}），跳过 ${preview.skipped} 条攻击、永久或标星记录。原始记录与操作审计保留，刷新不会重新出现；新发生的故障仍正常显示。${preview.truncated ? '本次最多处理前10000条，剩余记录可再次清理。' : ''}`, confirmLabel:`清理 ${preview.count} 条`});
+      if (!ok || destroyed) return;
+      const result = await apiPost('/api/logs/clear', {ids:preview.ids});
+      toast(`已清理 ${result.cleared} 条普通异常${result.skipped ? `，跳过 ${result.skipped} 条` : ''}`, 'ok');
+      page = 1;
+      await fetchLogs(false);
+      ctx.refreshOverview?.().catch(() => {});
+    } catch (error) { toast(error?.message || '清理失败', 'danger'); }
+    finally { if (button.isConnected) button.disabled = false; }
+  }
 
   // Bind Top Action Buttons: Prune, Export JSON, Refresh
   containerEl.querySelector('#btnLogsPrune')?.addEventListener('click', async () => {
@@ -869,7 +880,7 @@ export async function renderView(containerEl, ctx) {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast(`已导出 ${latestData.items?.length || 0} 条脱敏安全日志 JSON`, 'ok');
+    toast(`已导出当前页 ${latestData.items?.length || 0} 条脱敏安全日志 JSON`, 'ok');
   });
 
   containerEl.querySelector('#btnLogsRefresh')?.addEventListener('click', async () => {
@@ -883,6 +894,7 @@ export async function renderView(containerEl, ctx) {
   staggerReveal(containerEl);
 
   return () => {
+    levelAbort.abort();
     destroyed = true;
     clearTimeout(searchDebounce);
     if (typeof segCleanup === 'function') segCleanup();

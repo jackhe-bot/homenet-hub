@@ -1,3 +1,4 @@
+import tls from 'node:tls';
 import net from 'node:net';
 import crypto from 'node:crypto';
 import { encryptVncChallenge } from '../public/js/vnc-client.js';
@@ -34,8 +35,8 @@ export function decodeWs(buffer) {
 }
 
 /** Complete RFB authentication, ServerInit and first raw framebuffer, not just 101. */
-export async function readRfbFrame({ host = '127.0.0.1', port, path, cookie, origin }) {
-  const socket = net.connect({ host, port });
+export async function readRfbFrame({ host = '127.0.0.1', port, path, cookie, origin, password = '', secure = false, servername = host }) {
+  const socket = secure ? tls.connect({host,port,servername}) : net.connect({ host, port });
   let wire = Buffer.alloc(0), bytes = Buffer.alloc(0), upgraded = false, wake, failure;
   const notify = () => { if (wake) { const fn = wake; wake = null; fn(); } };
   const timer = setTimeout(() => { failure = new Error('RFB handshake/frame timeout'); socket.destroy(); notify(); }, 12000);
@@ -62,12 +63,12 @@ export async function readRfbFrame({ host = '127.0.0.1', port, path, cookie, ori
   };
   const send = b => socket.write(wsFrame(b, true));
   try {
-    socket.write(`GET ${path} HTTP/1.1\r\nHost: ${host}:${port}\r\nOrigin: ${origin}\r\nCookie: ${cookie}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString('base64')}\r\n\r\n`);
+    socket.write(`GET ${path} HTTP/1.1\r\nHost: ${servername}:${port}\r\nOrigin: ${origin}\r\nCookie: ${cookie}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString('base64')}\r\n\r\n`);
     const version = await read(12); send(version);
     const count = (await read(1))[0], types = await read(count);
     if (!types.includes(2)) throw new Error('Test requires VNC challenge authentication');
     send([2]);
-    send(encryptVncChallenge(await read(16), ''));
+    send(encryptVncChallenge(await read(16), password));
     const securityResult = (await read(4)).readUInt32BE();
     if (securityResult) throw new Error('RFB Authentication failed');
     send([1]);
@@ -83,5 +84,13 @@ export async function readRfbFrame({ host = '127.0.0.1', port, path, cookie, ori
     if (rect.readInt32BE(8) !== 0 || w * h > 16000000) throw new Error('Unexpected framebuffer encoding/size');
     const pixels = await read(w * h * 4);
     return { securityResult, width, height, frameBytes: pixels.length };
-  } finally { clearTimeout(timer); socket.destroy(); }
+  } finally {
+    clearTimeout(timer);
+    if (!socket.destroyed) {
+      // RFC6455 normal closure, then drain FIN; do not manufacture a TCP reset.
+      socket.end(wsFrame(Buffer.from([3, 232]), true, 8));
+      const cleanup = setTimeout(() => socket.destroy(), 2000); cleanup.unref();
+      socket.once('close', () => clearTimeout(cleanup));
+    }
+  }
 }
