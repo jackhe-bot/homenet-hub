@@ -611,6 +611,7 @@ function closeAllPopovers(exceptMenu = null, { restoreFocus = false } = {}) {
   document.querySelectorAll('.popover-menu.open').forEach((menu) => {
     if (menu !== exceptMenu) {
       menu.classList.remove('open', 'align-left', 'open-up');
+      if (menu.hasAttribute('popover')) menu.hidePopover();
       menu.style.removeProperty('max-height');
       const wrap = menu.closest('.popover-wrap');
       wrap?.querySelector('[data-popover-trigger]')?.setAttribute('aria-expanded', 'false');
@@ -658,6 +659,8 @@ export function bindPopoverMenus(rootEl = document) {
     const trigger = wrap.querySelector('[data-popover-trigger]');
     const menu = wrap.querySelector('.popover-menu');
     if (!trigger || !menu) return;
+    const useTopLayer = typeof menu.showPopover === 'function';
+    if (useTopLayer) menu.setAttribute('popover', 'manual');
 
     trigger.setAttribute('aria-haspopup', 'menu');
     trigger.setAttribute('aria-expanded', 'false');
@@ -671,6 +674,7 @@ export function bindPopoverMenus(rootEl = document) {
         menu.classList.remove('align-left', 'open-up');
         menu.style.removeProperty('max-height');
         menu.classList.add('open');
+        if (useTopLayer) menu.showPopover();
         trigger.setAttribute('aria-expanded', 'true');
         activePopoverMenu = menu;
         activePopoverTrigger = trigger;
@@ -690,6 +694,12 @@ export function bindPopoverMenus(rootEl = document) {
           menu.classList.add('open-up');
         }
         menu.style.maxHeight = `${Math.max(0, (openUp ? spaceAbove : spaceBelow) - 6)}px`;
+        if (useTopLayer) {
+          // Keep table scrolling intact: the top layer escapes clipping without
+          // moving menu elements or losing their bound action handlers.
+          menu.style.left = `${Math.max(12, Math.min(trigRect.right - menuW, window.innerWidth - menuW - 12))}px`;
+          menu.style.top = `${openUp ? trigRect.top - menu.offsetHeight - 6 : trigRect.bottom + 6}px`;
+        }
       } else {
         menu.classList.remove('open', 'align-left', 'open-up');
         trigger.setAttribute('aria-expanded', 'false');
