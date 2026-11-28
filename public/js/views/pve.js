@@ -1,10 +1,10 @@
 /**
- * HomeNet Hub — Proxmox VE (PVE) Virtualization & Native VNC Console View
- * Apple Porcelain (Light) × Apple Graphite (Dark) Bento Design System
- * Strictly CSP-safe (script-src 'self'), zero inline event handlers.
+ * HomeNet Hub — Proxmox VE (PVE) Full-Featured Personal HomeLab Control Plane
+ * Apple Porcelain (Light) × Apple Graphite (Dark) Expressive Bento Design System
+ * Strictly CSP-safe (script-src 'self'), zero inline event handlers, zero external deps.
  */
 
-import { apiGet, apiPost, apiPatch, apiDelete } from '../api.js';
+import { apiGet, apiPost, apiPatch, apiPut, apiDelete } from '../api.js';
 import { store } from '../state.js';
 import {
   esc,
@@ -28,12 +28,13 @@ import {
 } from '../components.js';
 import { animateCountUps, staggerReveal } from '../effects.js';
 import { VncClient } from '../vnc-client.js';
+import { PveTermClient } from '../term-client.js';
 
 const STORAGE_VIEW_MODE = 'homenet.pve.viewMode';
 const STORAGE_ACTIVE_HOST = 'homenet.pve.activeHostId';
 
 const PVE_ACL_EXAMPLE = [
-  'pveum role add HomeNetHub -privs "Sys.Audit,VM.Audit,VM.PowerMgmt,VM.Snapshot,VM.Console,Datastore.Audit"',
+  'pveum role add HomeNetHub -privs "Sys.Audit,Sys.Console,Sys.Modify,VM.Audit,VM.PowerMgmt,VM.Snapshot,VM.Console,VM.Config.Options,VM.Config.CPU,VM.Config.Memory,VM.Config.Disk,VM.Config.CDROM,VM.Config.Network,VM.Backup,VM.Allocate,VM.Clone,Datastore.Audit,Datastore.Allocate,Datastore.AllocateSpace"',
   "pveum aclmod / -token 'user@pam!homenet' -role HomeNetHub",
 ].join('\n');
 
@@ -60,6 +61,8 @@ const ICONS = {
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>',
   storage:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>',
+  disk:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="3" y1="14" x2="21" y2="14"/><circle cx="7.5" cy="17" r="1" fill="currentColor"/><line x1="11" y1="17" x2="17" y2="17"/></svg>',
   shield:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
   unlock:
@@ -68,6 +71,8 @@ const ICONS = {
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
   console:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="15" rx="2.5"/><polyline points="7 9 10.5 11.5 7 14"/><line x1="12.5" y1="14" x2="17" y2="14"/><line x1="8" y1="21" x2="16" y2="21"/></svg>',
+  terminal:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
   power:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>',
   play:
@@ -92,8 +97,20 @@ const ICONS = {
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
   bolt:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
-  server:
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="6.5" rx="2"/><rect x="2.5" y="14" width="19" height="6.5" rx="2"/><circle cx="7" cy="6.75" r="0.9" fill="currentColor"/><circle cx="7" cy="17.25" r="0.9" fill="currentColor"/></svg>',
+  download:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+  archive:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5" rx="1"/><line x1="10" y1="12" x2="14" y2="12"/></svg>',
+  clock:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>',
+  trash:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>',
+  folder:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
+  doc:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>',
+  clone:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
   spinner:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" style="animation:hnhSpin 0.8s linear infinite;"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>',
 };
@@ -109,6 +126,10 @@ const TASK_TYPE_LABELS = {
   qmsnapshot: '创建快照',
   qmrollback: '回滚快照',
   qmdelsnapshot: '删除快照',
+  qmclone: '克隆虚拟机',
+  qmrestore: '还原虚拟机',
+  qmdestroy: '销毁虚拟机',
+  qmresize: '在线扩容磁盘',
   vzstart: '启动容器',
   vzshutdown: '关闭容器',
   vzstop: '强制停止容器',
@@ -116,11 +137,16 @@ const TASK_TYPE_LABELS = {
   vzsnapshot: '容器快照',
   vzrollback: '容器回滚',
   vzdelsnapshot: '删除容器快照',
+  vzclone: '克隆容器',
+  vzrestore: '还原容器',
+  vzdestroy: '销毁容器',
   vncproxy: 'VNC 控制台会话',
-  termproxy: '终端会话',
+  termproxy: 'Web 终端会话',
   vzdump: '备份任务',
-  aptupdate: '更新软件源',
+  aptupdate: '检查系统更新',
+  download: 'URL 拉取镜像',
   imgcopy: '磁盘镜像同步',
+  srvrestart: '重启系统服务',
 };
 
 const POWER_ACTION_META = {
@@ -131,6 +157,36 @@ const POWER_ACTION_META = {
   reset: { label: '硬件重置 (Reset)', danger: true, disruptive: true },
   suspend: { label: '挂起 (Suspend)', danger: true, disruptive: true },
   resume: { label: '恢复 (Resume)', danger: false, disruptive: false },
+};
+
+const STORAGE_TYPE_LABELS = {
+  cifs: 'SMB/CIFS',
+  nfs: 'NFS',
+  pbs: 'PBS',
+  dir: '本地目录',
+  lvmthin: 'LVM-Thin',
+  lvm: 'LVM',
+  zfspool: 'ZFS',
+  btrfs: 'Btrfs',
+  iscsi: 'iSCSI',
+};
+
+const CONTENT_TYPE_LABELS = {
+  iso: 'ISO',
+  backup: '备份',
+  vztmpl: 'CT 模板',
+  images: '磁盘镜像',
+  rootdir: '容器根卷',
+  snippets: '片段',
+};
+
+const BUILTIN_STORAGES = new Set(['local', 'local-lvm']);
+
+const TIMEFRAME_LABELS = {
+  hour: '1小时',
+  day: '24小时',
+  week: '7天',
+  month: '30天',
 };
 
 /* ============================================================================
@@ -195,9 +251,50 @@ function extractHostShort(rawUrl) {
 }
 
 function withHostQuery(path, hostId) {
-  if (!hostId) return path;
+  if (!hostId || hostId === 'all') return path;
   const sep = path.includes('?') ? '&' : '?';
   return `${path}${sep}hostId=${encodeURIComponent(String(hostId))}`;
+}
+
+function parseContentList(raw) {
+  if (Array.isArray(raw)) return raw.map((s) => String(s).trim()).filter(Boolean);
+  return String(raw || '')
+    .split(/[,\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function storageTypeLabel(type) {
+  const key = String(type || '').toLowerCase();
+  return STORAGE_TYPE_LABELS[key] || (type ? String(type).toUpperCase() : '存储');
+}
+
+function contentTypeLabel(c) {
+  const key = String(c || '').toLowerCase();
+  return CONTENT_TYPE_LABELS[key] || c;
+}
+
+function shortVolName(volid) {
+  const s = String(volid || '');
+  const idx = s.indexOf('/');
+  if (idx >= 0) return s.slice(idx + 1);
+  const col = s.indexOf(':');
+  return col >= 0 ? s.slice(col + 1) : s;
+}
+
+function parseBackupVmid(item) {
+  if (item?.vmid !== undefined && item?.vmid !== null && String(item.vmid).trim() !== '') {
+    const n = Number(item.vmid);
+    if (Number.isFinite(n)) return n;
+  }
+  const m = String(item?.volid || '').match(/vzdump-(?:qemu|lxc)-(\d+)-/i);
+  return m ? Number(m[1]) : null;
+}
+
+function parseBackupGuestType(item) {
+  const s = String(item?.volid || '');
+  if (/vzdump-lxc-/i.test(s) || item?.guestType === 'lxc') return 'lxc';
+  return 'qemu';
 }
 
 function parseProtectedVmidsInput(raw) {
@@ -248,9 +345,7 @@ function formatVmIpMap(val) {
 function formatPveVersion(v) {
   if (!v) return '';
   if (typeof v === 'string') return v.trim();
-  if (typeof v === 'object') {
-    return String(v.version || v.release || '').trim();
-  }
+  if (typeof v === 'object') return String(v.version || v.release || '').trim();
   return String(v);
 }
 
@@ -270,9 +365,10 @@ function normalizeHost(h) {
     protectedVmids: Array.isArray(h.protectedVmids)
       ? h.protectedVmids.map((x) => Number(x)).filter(Number.isFinite)
       : parseProtectedVmidsInput(h.protectedVmids),
-    vmIpMap: typeof rawIpHints === 'object' && rawIpHints !== null
-      ? rawIpHints
-      : parseVmIpMapInput(rawIpHints),
+    vmIpMap:
+      typeof rawIpHints === 'object' && rawIpHints !== null
+        ? rawIpHints
+        : parseVmIpMapInput(rawIpHints),
     status: String(h.status || 'configured'),
     source: String(h.source || 'db'),
     readOnly: Boolean(h.readOnly),
@@ -292,8 +388,35 @@ function guestStatusMeta(status) {
   return { label: '已关机', dot: 'muted', badge: 'neutral' };
 }
 
+function normalizeArrayResponse(res, ...keys) {
+  if (Array.isArray(res)) return res;
+  if (!res || typeof res !== 'object') return [];
+  for (const k of keys) {
+    if (Array.isArray(res[k])) return res[k];
+  }
+  return [];
+}
+
+function parseKeepLastFromJob(job) {
+  if (Number.isFinite(Number(job?.keepLast)) && Number(job.keepLast) > 0) {
+    return Number(job.keepLast);
+  }
+  const pbObj = job?.pruneBackups;
+  if (pbObj && typeof pbObj === 'object') {
+    const kl = Number(pbObj['keep-last'] ?? pbObj.keepLast ?? 0);
+    if (Number.isFinite(kl) && kl > 0) return kl;
+  }
+  const prune = String(job?.['prune-backups'] || (typeof pbObj === 'string' ? pbObj : '') || '');
+  const m = prune.match(/keep-last=(\d+)/i);
+  if (m) return Number(m[1]);
+  if (Number.isFinite(Number(job?.maxfiles)) && Number(job.maxfiles) > 0) {
+    return Number(job.maxfiles);
+  }
+  return 0;
+}
+
 /* ============================================================================
- * Theme-Adaptive RRD Smooth Area Chart (0% - 100% CPU / Memory)
+ * Theme-Adaptive RRD Smooth Area Charts (Single & Dual Series)
  * ============================================================================ */
 function buildSmoothPath(pts) {
   if (!pts.length) return '';
@@ -313,11 +436,11 @@ function buildSmoothPath(pts) {
   return d;
 }
 
-function renderRrdChart(hostEl, rrd, fieldKey, { colorVar = '--accent', label = '使用率' } = {}) {
+function renderRrdChart(hostEl, rrd, fieldKey, { colorVar = '--accent', label = '使用率', emptyText = '暂无 RRD 采样数据', height = 200 } = {}) {
   if (!hostEl) return;
   const data = Array.isArray(rrd) ? rrd : [];
   if (!data.length) {
-    hostEl.innerHTML = `<div class="empty-state" style="padding:44px 16px;"><div class="empty-state-desc">暂无近 1 小时 RRD 采样数据</div></div>`;
+    hostEl.innerHTML = `<div class="empty-state" style="padding:38px 16px;"><div class="empty-state-desc">${esc(emptyText)}</div></div>`;
     return;
   }
 
@@ -330,7 +453,7 @@ function renderRrdChart(hostEl, rrd, fieldKey, { colorVar = '--accent', label = 
   const dotFill = getV('--chart-dot-fill', isDark ? '#181A20' : '#FFFFFF');
 
   const W = 560;
-  const H = 200;
+  const H = height;
   const pad = { top: 16, right: 14, bottom: 26, left: 42 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
@@ -366,7 +489,7 @@ function renderRrdChart(hostEl, rrd, fieldKey, { colorVar = '--accent', label = 
   const uid = `pveRrd_${fieldKey}_${Math.random().toString(36).slice(2, 7)}`;
 
   hostEl.innerHTML = `
-    <div class="pve-rrd-stage">
+    <div class="pve-rrd-stage" style="height:${H + 4}px;">
       <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
         <defs>
           <linearGradient id="${uid}" x1="0" y1="0" x2="0" y2="1">
@@ -407,7 +530,7 @@ function renderRrdChart(hostEl, rrd, fieldKey, { colorVar = '--accent', label = 
     if (tip) {
       tip.style.display = 'block';
       tip.textContent = `${pt.label ? `${pt.label} · ` : ''}${label} ${pt.v.toFixed(1)}%`;
-      const leftPct = Math.max(12, Math.min(88, (pt.x / W) * 100));
+      const leftPct = Math.max(14, Math.min(86, (pt.x / W) * 100));
       tip.style.left = `${leftPct}%`;
     }
   });
@@ -415,6 +538,137 @@ function renderRrdChart(hostEl, rrd, fieldKey, { colorVar = '--accent', label = 
   hit?.addEventListener('mouseleave', () => {
     cross?.setAttribute('opacity', '0');
     dot?.setAttribute('opacity', '0');
+    if (tip) tip.style.display = 'none';
+  });
+}
+
+function renderDualRrdChart(hostEl, rrd, seriesA, seriesB, { unit = '%', fixedMax = null, emptyText = '暂无趋势数据', height = 166 } = {}) {
+  if (!hostEl) return;
+  const data = Array.isArray(rrd) ? rrd : [];
+  if (!data.length) {
+    hostEl.innerHTML = `<div class="empty-state" style="padding:28px 12px;"><div class="empty-state-desc">${esc(emptyText)}</div></div>`;
+    return;
+  }
+
+  const cs = getComputedStyle(document.documentElement);
+  const getV = (name, fallback) => cs.getPropertyValue(name).trim() || fallback;
+  const isDark = document.documentElement.dataset.theme === 'dark';
+  const colorA = getV(seriesA.colorVar || '--accent', '#007AFF');
+  const colorB = getV(seriesB.colorVar || '--indigo', '#5856D6');
+  const gridColor = getV('--chart-grid', isDark ? 'rgba(255,255,255,0.065)' : 'rgba(15,23,42,0.075)');
+  const axisColor = getV('--chart-axis', '#64748B');
+  const dotFill = getV('--chart-dot-fill', isDark ? '#181A20' : '#FFFFFF');
+
+  const W = 520;
+  const H = height;
+  const pad = { top: 14, right: 12, bottom: 24, left: 46 };
+  const plotW = W - pad.left - pad.right;
+  const plotH = H - pad.top - pad.bottom;
+
+  const valsA = data.map((d) => Math.max(0, Number(seriesA.getter(d)) || 0));
+  const valsB = data.map((d) => Math.max(0, Number(seriesB.getter(d)) || 0));
+  const maxVal = fixedMax !== null ? fixedMax : Math.max(1, ...valsA, ...valsB) * 1.15;
+
+  const xAt = (i) => pad.left + (data.length === 1 ? plotW / 2 : (i / (data.length - 1)) * plotW);
+  const yAt = (v) => pad.top + plotH - (Math.min(maxVal, Math.max(0, v)) / maxVal) * plotH;
+
+  const ptsA = valsA.map((v, i) => ({ x: xAt(i), y: yAt(v), v, label: data[i]?.label || '' }));
+  const ptsB = valsB.map((v, i) => ({ x: xAt(i), y: yAt(v), v, label: data[i]?.label || '' }));
+
+  const lineA = buildSmoothPath(ptsA);
+  const lineB = buildSmoothPath(ptsB);
+  const baseY = (pad.top + plotH).toFixed(1);
+  const areaA = `${lineA} L ${ptsA[ptsA.length - 1].x.toFixed(1)} ${baseY} L ${ptsA[0].x.toFixed(1)} ${baseY} Z`;
+  const areaB = `${lineB} L ${ptsB[ptsB.length - 1].x.toFixed(1)} ${baseY} L ${ptsB[0].x.toFixed(1)} ${baseY} Z`;
+
+  const yTicks = [0, 0.5, 1].map((r) => r * maxVal);
+  const fmtTick = (val) => {
+    if (unit === '%') return `${Math.round(val)}%`;
+    return val >= 10 ? `${Math.round(val)}${unit}` : `${val.toFixed(1)}${unit}`;
+  };
+  const gridSvg = yTicks
+    .map((tick, idx) => {
+      const y = yAt(tick);
+      return `
+        <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="${gridColor}" stroke-dasharray="${idx === 0 ? 'none' : '3 5'}"/>
+        <text x="${pad.left - 7}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="${axisColor}" font-size="9.5" font-family="var(--font-mono)">${esc(fmtTick(tick))}</text>
+      `;
+    })
+    .join('');
+
+  const step = Math.max(1, Math.ceil(data.length / 5));
+  const xLabels = data
+    .map((d, i) => {
+      if (i % step !== 0 && i !== data.length - 1) return '';
+      return `<text x="${xAt(i).toFixed(1)}" y="${H - 5}" text-anchor="middle" fill="${axisColor}" font-size="9.5" font-family="var(--font-mono)">${esc(d.label || '')}</text>`;
+    })
+    .join('');
+
+  const uid = `pveDual_${Math.random().toString(36).slice(2, 8)}`;
+
+  hostEl.innerHTML = `
+    <div class="pve-rrd-stage" style="height:${H + 4}px;">
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+        <defs>
+          <linearGradient id="${uid}_a" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${colorA}" stop-opacity="${isDark ? '0.26' : '0.20'}"/>
+            <stop offset="100%" stop-color="${colorA}" stop-opacity="0"/>
+          </linearGradient>
+          <linearGradient id="${uid}_b" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${colorB}" stop-opacity="${isDark ? '0.22' : '0.16'}"/>
+            <stop offset="100%" stop-color="${colorB}" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        ${gridSvg}
+        ${xLabels}
+        <path d="${areaA}" fill="url(#${uid}_a)"/>
+        <path d="${areaB}" fill="url(#${uid}_b)"/>
+        <path d="${lineA}" fill="none" stroke="${colorA}" stroke-width="2" stroke-linecap="round"/>
+        <path d="${lineB}" fill="none" stroke="${colorB}" stroke-width="2" stroke-linecap="round"/>
+        <line id="${uid}_cross" x1="0" y1="${pad.top}" x2="0" y2="${pad.top + plotH}" stroke="${axisColor}" stroke-opacity="0.45" stroke-width="1.1" stroke-dasharray="3 3" opacity="0"/>
+        <circle id="${uid}_dotA" cx="0" cy="0" r="3.6" fill="${dotFill}" stroke="${colorA}" stroke-width="2" opacity="0"/>
+        <circle id="${uid}_dotB" cx="0" cy="0" r="3.6" fill="${dotFill}" stroke="${colorB}" stroke-width="2" opacity="0"/>
+        <rect id="${uid}_hit" x="${pad.left}" y="${pad.top}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair;"/>
+      </svg>
+      <div class="pve-rrd-tip mono" id="${uid}_tip" style="display:none;"></div>
+    </div>
+  `;
+
+  const hit = hostEl.querySelector(`#${uid}_hit`);
+  const cross = hostEl.querySelector(`#${uid}_cross`);
+  const dotA = hostEl.querySelector(`#${uid}_dotA`);
+  const dotB = hostEl.querySelector(`#${uid}_dotB`);
+  const tip = hostEl.querySelector(`#${uid}_tip`);
+
+  hit?.addEventListener('mousemove', (e) => {
+    const rect = hit.getBoundingClientRect();
+    if (!rect.width) return;
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const idx = Math.round(ratio * (ptsA.length - 1));
+    const a = ptsA[idx];
+    const b = ptsB[idx];
+    if (!a || !b) return;
+    cross?.setAttribute('x1', a.x.toFixed(1));
+    cross?.setAttribute('x2', a.x.toFixed(1));
+    cross?.setAttribute('opacity', '1');
+    dotA?.setAttribute('cx', a.x.toFixed(1));
+    dotA?.setAttribute('cy', a.y.toFixed(1));
+    dotA?.setAttribute('opacity', '1');
+    dotB?.setAttribute('cx', b.x.toFixed(1));
+    dotB?.setAttribute('cy', b.y.toFixed(1));
+    dotB?.setAttribute('opacity', '1');
+    if (tip) {
+      tip.style.display = 'block';
+      tip.textContent = `${a.label ? `${a.label} · ` : ''}${seriesA.label} ${a.v.toFixed(1)}${unit} / ${seriesB.label} ${b.v.toFixed(1)}${unit}`;
+      const leftPct = Math.max(18, Math.min(82, (a.x / W) * 100));
+      tip.style.left = `${leftPct}%`;
+    }
+  });
+
+  hit?.addEventListener('mouseleave', () => {
+    cross?.setAttribute('opacity', '0');
+    dotA?.setAttribute('opacity', '0');
+    dotB?.setAttribute('opacity', '0');
     if (tip) tip.style.display = 'none';
   });
 }
@@ -430,12 +684,15 @@ export async function renderView(containerEl, ctx = {}) {
   let isComposing = false;
   let activeVncClient = null;
   let activeVncCleanup = null;
+  let activeTermClient = null;
+  let activeTermCleanup = null;
+  let activeTaskLogTimer = null;
 
   const state = {
     data: null,
     hosts: [],
     activeHostId: localStorage.getItem(STORAGE_ACTIVE_HOST) || '',
-    mainTab: 'guests', // guests | storage | tasks
+    mainTab: 'guests', // guests | storage | backups | system
     search: '',
     filter: 'all', // all | running | stopped | protected | qemu | lxc
     taskFilter: 'all', // all | ok | failed | running
@@ -445,6 +702,33 @@ export async function renderView(containerEl, ctx = {}) {
     error: null,
     busyGuests: new Set(),
     didInitialAnimate: false,
+
+    // Tab 2: Storage & Content Browser
+    storageConfigs: [],
+    storageConfigsLoadedForHost: null,
+    selectedStorage: '',
+    storageContentFilter: 'all', // all | iso | backup | vztmpl | images
+    storageContentItems: [],
+    storageContentLoading: false,
+    storageContentError: '',
+
+    // Tab 3: Backups & Schedules
+    backupJobs: [],
+    backupJobsLoading: false,
+    backupJobsLoadedForHost: null,
+    globalBackups: [],
+    globalBackupsLoading: false,
+    globalBackupsLoadedForHost: null,
+    backupSearch: '',
+    backupVmidFilter: 'all',
+
+    // Tab 4: System Ops & RRD
+    hostRrdTimeframe: 'hour', // hour | day | week | month
+    hostRrdData: [],
+    hostRrdLoading: false,
+    systemInfo: null,
+    systemInfoLoading: false,
+    systemInfoLoadedForHost: null,
   };
 
   containerEl.innerHTML = `${skeletonCardsHtml(4, 'kpi')}${skeletonCardsHtml(6, 'card')}`;
@@ -456,6 +740,13 @@ export async function renderView(containerEl, ctx = {}) {
     }
     const clean = bindSegmentedIndicators(root);
     if (root === containerEl) segCleanup = clean;
+  }
+
+  function stopTaskLogPolling() {
+    if (activeTaskLogTimer) {
+      clearInterval(activeTaskLogTimer);
+      activeTaskLogTimer = null;
+    }
   }
 
   function closeActiveVnc() {
@@ -475,6 +766,46 @@ export async function renderView(containerEl, ctx = {}) {
       }
       activeVncClient = null;
     }
+  }
+
+  function closeActiveTerm() {
+    if (typeof activeTermCleanup === 'function') {
+      try {
+        activeTermCleanup();
+      } catch {
+        // ignore
+      }
+      activeTermCleanup = null;
+    }
+    if (activeTermClient) {
+      try {
+        activeTermClient.disconnect();
+      } catch {
+        // ignore
+      }
+      activeTermClient = null;
+    }
+  }
+
+  function getPrimaryNodeName() {
+    const nodes = Array.isArray(state.data?.nodes) ? state.data.nodes : [];
+    const online = nodes.find((n) => n.online !== false && String(n.status || '').toLowerCase() !== 'offline');
+    return String(online?.node || nodes[0]?.node || '').trim();
+  }
+
+  function resetPerHostCaches() {
+    state.storageConfigs = [];
+    state.storageConfigsLoadedForHost = null;
+    state.selectedStorage = '';
+    state.storageContentItems = [];
+    state.backupJobs = [];
+    state.backupJobsLoadedForHost = null;
+    state.globalBackups = [];
+    state.globalBackupsLoadedForHost = null;
+    state.hostRrdTimeframe = 'hour';
+    state.hostRrdData = [];
+    state.systemInfo = null;
+    state.systemInfoLoadedForHost = null;
   }
 
   function syncStoreSummary(data) {
@@ -518,7 +849,7 @@ export async function renderView(containerEl, ctx = {}) {
         status: 'demo',
         publicUrl: '',
         version: '',
-        capabilities: { canAudit: true, canPower: false, canSnapshot: false, canConsole: false },
+        capabilities: { canAudit: true, canPower: false, canSnapshot: false, canConsole: false, canConfig: false },
         nodes: [],
         vms: [],
         storages: [],
@@ -542,7 +873,6 @@ export async function renderView(containerEl, ctx = {}) {
         },
       };
 
-      // Merge hosts if backend also embeds hosts list in overview
       if (Array.isArray(data.hosts) && data.hosts.length > 0 && state.hosts.length === 0) {
         state.hosts = data.hosts.map(normalizeHost).filter(Boolean);
       }
@@ -556,12 +886,15 @@ export async function renderView(containerEl, ctx = {}) {
       }
 
       state.data = data;
+      if (state.hostRrdTimeframe === 'hour') {
+        state.hostRrdData = Array.isArray(data.rrd) ? data.rrd : [];
+      }
       state.loading = false;
       state.refreshing = false;
       syncStoreSummary(data);
       renderAll();
 
-      if (showToast) toast('PVE 集群与虚拟机状态已刷新', 'ok');
+      if (showToast) toast('PVE 集群与宿主机状态已刷新', 'ok');
     } catch (err) {
       if (destroyed) return;
       state.loading = false;
@@ -600,11 +933,16 @@ export async function renderView(containerEl, ctx = {}) {
 
   function getCaps() {
     const c = state.data?.capabilities || {};
+    const isDemo = state.data?.mode === 'demo' || state.data?.status === 'demo';
     return {
       canAudit: c.canAudit !== false,
       canPower: Boolean(c.canPower),
       canSnapshot: Boolean(c.canSnapshot),
       canConsole: Boolean(c.canConsole),
+      canConfig: c.canConfig !== undefined ? Boolean(c.canConfig) : isDemo,
+      canBackup: c.canBackup !== undefined ? Boolean(c.canBackup) : Boolean(c.canSnapshot || isDemo),
+      canStorage: c.canStorage !== undefined ? Boolean(c.canStorage) : Boolean(c.canConfig || isDemo),
+      canSysModify: c.canSysModify !== undefined ? Boolean(c.canSysModify) : Boolean(c.canConsole || isDemo),
     };
   }
 
@@ -646,8 +984,18 @@ export async function renderView(containerEl, ctx = {}) {
     });
   }
 
+  function getOnlineStoragesByContent(contentType) {
+    const storages = Array.isArray(state.data?.storages) ? state.data.storages : [];
+    return storages.filter((st) => {
+      const active = st.active !== false && st.online !== false;
+      if (!active) return false;
+      if (!contentType) return true;
+      return parseContentList(st.content).includes(contentType);
+    });
+  }
+
   /* ==========================================================================
-   * Shell Mount & Partial Stage Rendering (Zero IME Disruption)
+   * Shell Mount & 4-Tab Switcher
    * ========================================================================== */
   function mountShell() {
     containerEl.innerHTML = `
@@ -660,10 +1008,11 @@ export async function renderView(containerEl, ctx = {}) {
       <section class="bento-grid-4" id="pve-kpi-host"></section>
 
       <div class="pve-tabs-bar">
-        <div class="seg-control" id="pve-main-tabs" role="tablist" aria-label="PVE 功能视图切换">
+        <div class="seg-control pve-main-seg" id="pve-main-tabs" role="tablist" aria-label="PVE 功能视图切换">
           <button type="button" role="tab" class="${state.mainTab === 'guests' ? 'active' : ''}" data-pve-tab="guests" id="pve-tab-btn-guests">虚拟机与容器 (0)</button>
-          <button type="button" role="tab" class="${state.mainTab === 'storage' ? 'active' : ''}" data-pve-tab="storage" id="pve-tab-btn-storage">存储池与性能趋势</button>
-          <button type="button" role="tab" class="${state.mainTab === 'tasks' ? 'active' : ''}" data-pve-tab="tasks" id="pve-tab-btn-tasks">任务日志 (0)</button>
+          <button type="button" role="tab" class="${state.mainTab === 'storage' ? 'active' : ''}" data-pve-tab="storage" id="pve-tab-btn-storage">存储与外置盘</button>
+          <button type="button" role="tab" class="${state.mainTab === 'backups' ? 'active' : ''}" data-pve-tab="backups" id="pve-tab-btn-backups">备份与计划</button>
+          <button type="button" role="tab" class="${state.mainTab === 'system' ? 'active' : ''}" data-pve-tab="system" id="pve-tab-btn-system">宿主机运维</button>
         </div>
       </div>
 
@@ -706,7 +1055,9 @@ export async function renderView(containerEl, ctx = {}) {
 
       <section id="pve-storage-pane" style="${state.mainTab === 'storage' ? '' : 'display:none;'}"></section>
 
-      <section id="pve-tasks-pane" style="${state.mainTab === 'tasks' ? '' : 'display:none;'}"></section>
+      <section id="pve-backups-pane" style="${state.mainTab === 'backups' ? '' : 'display:none;'}"></section>
+
+      <section id="pve-system-pane" style="${state.mainTab === 'system' ? '' : 'display:none;'}"></section>
     `;
 
     shellMounted = true;
@@ -715,7 +1066,6 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   function bindShellEvents() {
-    // Main 3-tab spring switcher
     containerEl.querySelectorAll('[data-pve-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextTab = btn.getAttribute('data-pve-tab') || 'guests';
@@ -723,7 +1073,6 @@ export async function renderView(containerEl, ctx = {}) {
       });
     });
 
-    // Zero-IME-break search input
     const searchEl = containerEl.querySelector('#pve-search');
     searchEl?.addEventListener('compositionstart', () => {
       isComposing = true;
@@ -743,7 +1092,6 @@ export async function renderView(containerEl, ctx = {}) {
       }, 130);
     });
 
-    // Guest filter pills
     containerEl.querySelectorAll('[data-pve-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.filter = btn.getAttribute('data-pve-filter') || 'all';
@@ -754,7 +1102,6 @@ export async function renderView(containerEl, ctx = {}) {
       });
     });
 
-    // Card / Table view mode switcher
     containerEl.querySelectorAll('[data-pve-view]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const mode = btn.getAttribute('data-pve-view') || 'card';
@@ -771,22 +1118,27 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   function switchMainTab(nextTab) {
-    state.mainTab = ['guests', 'storage', 'tasks'].includes(nextTab) ? nextTab : 'guests';
+    state.mainTab = ['guests', 'storage', 'backups', 'system'].includes(nextTab) ? nextTab : 'guests';
     containerEl.querySelectorAll('[data-pve-tab]').forEach((b) => {
       b.classList.toggle('active', b.getAttribute('data-pve-tab') === state.mainTab);
     });
-    const gPane = containerEl.querySelector('#pve-guests-pane');
-    const sPane = containerEl.querySelector('#pve-storage-pane');
-    const tPane = containerEl.querySelector('#pve-tasks-pane');
-    if (gPane) gPane.style.display = state.mainTab === 'guests' ? '' : 'none';
-    if (sPane) sPane.style.display = state.mainTab === 'storage' ? '' : 'none';
-    if (tPane) tPane.style.display = state.mainTab === 'tasks' ? '' : 'none';
+    const panes = {
+      guests: containerEl.querySelector('#pve-guests-pane'),
+      storage: containerEl.querySelector('#pve-storage-pane'),
+      backups: containerEl.querySelector('#pve-backups-pane'),
+      system: containerEl.querySelector('#pve-system-pane'),
+    };
+    for (const [k, el] of Object.entries(panes)) {
+      if (el) el.style.display = state.mainTab === k ? '' : 'none';
+    }
 
     rebindSegments(containerEl);
     if (state.mainTab === 'storage') {
-      renderStoragePane();
-    } else if (state.mainTab === 'tasks') {
-      renderTasksPane();
+      ensureStorageTabLoaded();
+    } else if (state.mainTab === 'backups') {
+      ensureBackupsTabLoaded();
+    } else if (state.mainTab === 'system') {
+      ensureSystemTabLoaded();
     } else {
       renderGuestsStage();
     }
@@ -803,9 +1155,11 @@ export async function renderView(containerEl, ctx = {}) {
     if (state.mainTab === 'guests') {
       renderGuestsStage();
     } else if (state.mainTab === 'storage') {
-      renderStoragePane();
+      ensureStorageTabLoaded();
+    } else if (state.mainTab === 'backups') {
+      ensureBackupsTabLoaded();
     } else {
-      renderTasksPane();
+      ensureSystemTabLoaded();
     }
 
     rebindSegments(containerEl);
@@ -818,11 +1172,11 @@ export async function renderView(containerEl, ctx = {}) {
 
   function updateTabLabels() {
     const vms = getVms();
-    const tasks = Array.isArray(state.data?.tasks) ? state.data.tasks : [];
+    const storages = Array.isArray(state.data?.storages) ? state.data.storages : [];
     const gBtn = containerEl.querySelector('#pve-tab-btn-guests');
-    const tBtn = containerEl.querySelector('#pve-tab-btn-tasks');
+    const sBtn = containerEl.querySelector('#pve-tab-btn-storage');
     if (gBtn) gBtn.textContent = `虚拟机与容器 (${vms.length})`;
-    if (tBtn) tBtn.textContent = `任务日志 (${tasks.length})`;
+    if (sBtn) sBtn.textContent = `存储与外置盘 (${storages.length})`;
   }
 
   /* ==========================================================================
@@ -839,7 +1193,8 @@ export async function renderView(containerEl, ctx = {}) {
     const activeHost = state.hosts.find((h) => h.id === state.activeHostId);
     const hasHosts = state.hosts.length > 0;
 
-    const uptimeText = primaryNode?.uptime ? `已运行 ${fmtUptime(primaryNode.uptime)}` : '';
+    const uptimeSec = primaryNode?.uptimeSec ?? primaryNode?.uptime ?? 0;
+    const uptimeText = uptimeSec ? `已运行 ${fmtUptime(uptimeSec)}` : '';
     const subParts = [];
     if (primaryNode?.node) subParts.push(`宿主机 ${primaryNode.node}`);
     if (primaryNode?.cpuModel) subParts.push(primaryNode.cpuModel);
@@ -856,7 +1211,7 @@ export async function renderView(containerEl, ctx = {}) {
             ${uptimeText ? `<span class="badge badge-neutral mono">${esc(uptimeText)}</span>` : ''}
           </div>
           <div class="section-sub" style="margin-top:4px;">
-            ${subParts.length ? esc(subParts.join(' · ')) : '支持多台 Proxmox VE 宿主机遥测、核心防误关机锁、快照管理与零依赖原生 VNC 控制台'}
+            ${subParts.length ? esc(subParts.join(' · ')) : '个人 HomeLab 控制平面 · 虚拟机配置、外置存储、定时备份、宿主机终端与 VNC 控制台'}
             ${activeHost ? ` · 当前主机：<strong>${esc(activeHost.name)}</strong>` : ''}
           </div>
         </div>
@@ -882,6 +1237,7 @@ export async function renderView(containerEl, ctx = {}) {
       openHostConfigDrawer(hasHosts ? null : '__new__');
     });
     hostEl.querySelector('#btn-pve-refresh')?.addEventListener('click', () => {
+      resetPerHostCaches();
       fetchOverview({ silent: true, showToast: true });
     });
   }
@@ -927,6 +1283,7 @@ export async function renderView(containerEl, ctx = {}) {
         if (!nextId || nextId === state.activeHostId) return;
         state.activeHostId = nextId;
         localStorage.setItem(STORAGE_ACTIVE_HOST, nextId);
+        resetPerHostCaches();
         renderHostsStrip();
         fetchOverview({ silent: true, showToast: true });
       });
@@ -949,8 +1306,9 @@ export async function renderView(containerEl, ctx = {}) {
     const missingPower = !caps.canPower;
     const missingConsole = !caps.canConsole;
     const missingSnap = !caps.canSnapshot;
+    const missingConfig = !caps.canConfig;
 
-    if (!noHosts && !missingPower && !missingConsole) {
+    if (!noHosts && !missingPower && !missingConsole && !missingConfig) {
       hostEl.innerHTML = '';
       return;
     }
@@ -958,16 +1316,17 @@ export async function renderView(containerEl, ctx = {}) {
     const enabledList = [
       '实时监控 (Sys.Audit)',
       '配置与状态查看 (VM.Audit)',
-      '快照查看与任务日志',
       ...(caps.canPower ? ['电源控制 (VM.PowerMgmt)'] : []),
       ...(caps.canSnapshot ? ['快照管理 (VM.Snapshot)'] : []),
-      ...(caps.canConsole ? ['VNC 控制台 (VM.Console)'] : []),
+      ...(caps.canConsole ? ['VNC / 终端 (VM.Console)'] : []),
+      ...(caps.canConfig ? ['资源配置与扩容 (VM.Config.*)'] : []),
     ];
 
     const missingList = [
       ...(missingPower ? ['VM.PowerMgmt（开/关机与重启）'] : []),
-      ...(missingSnap ? ['VM.Snapshot（创建/回滚/删除快照）'] : []),
-      ...(missingConsole ? ['VM.Console（内置 VNC 控制台）'] : []),
+      ...(missingSnap ? ['VM.Snapshot（快照与回滚）'] : []),
+      ...(missingConsole ? ['VM.Console / Sys.Console（VNC & 终端）'] : []),
+      ...(missingConfig ? ['VM.Config.* / Datastore.Allocate（配置、扩容与外置存储）'] : []),
     ];
 
     hostEl.innerHTML = `
@@ -977,13 +1336,13 @@ export async function renderView(containerEl, ctx = {}) {
             <span class="icon-tile sm tone-warn" aria-hidden="true">${ICONS.shieldAlert}</span>
             <div style="min-width:0;">
               <div class="pve-perm-title">
-                ${noHosts ? '当前处于演示模式 — 尚未配置真实 PVE 管理主机' : '当前 API Token 处于受限只读模式，部分控制能力待授权'}
+                ${noHosts ? '当前处于演示模式 — 尚未配置真实 PVE 管理主机' : '当前 API Token 处于受限模式，部分高级控制能力待授权'}
               </div>
               <div class="pve-perm-sub">
                 ${
                   noHosts
-                    ? '可立即添加一台或多台 Proxmox VE 主机并配置最小权限 API Token，实时管理所有虚拟机与容器。'
-                    : '只读监控与配置审计已就绪；为 API Token 补齐下方权限后即可直接在控制平面执行电源操作、快照与 VNC 控制台。'
+                    ? '可立即添加一台或多台 Proxmox VE 主机并配置 API Token，统一接管虚拟机配置、外置存储、备份计划与 Web 终端。'
+                    : '只读监控与审计已就绪；为 API Token 补齐下方权限即可解锁全部电源、配置扩容、外置存储与 Web 终端能力。'
                 }
               </div>
             </div>
@@ -1021,7 +1380,7 @@ export async function renderView(containerEl, ctx = {}) {
 
         <details class="details-fold" style="margin-top:10px;background:var(--bg-card);">
           <summary>
-            <span>查看 Proxmox VE 最小权限角色授权示例（pveum 命令）</span>
+            <span>查看 Proxmox VE 推荐角色授权命令（pveum）</span>
             <span class="muted" style="font-size:11.5px;">展开 / 收起</span>
           </summary>
           <div>
@@ -1035,7 +1394,7 @@ export async function renderView(containerEl, ctx = {}) {
       openHostConfigDrawer(state.hosts.length ? state.activeHostId : '__new__');
     });
     hostEl.querySelector('#btn-pve-perm-copy')?.addEventListener('click', () => {
-      copyText(PVE_ACL_EXAMPLE, '已复制 PVE 最小权限授权命令示例');
+      copyText(PVE_ACL_EXAMPLE, '已复制 PVE 推荐角色授权命令');
     });
   }
 
@@ -1067,7 +1426,7 @@ export async function renderView(containerEl, ctx = {}) {
     const guestRunPct = guestsTotal > 0 ? Math.round((guestsRunning / guestsTotal) * 100) : 0;
 
     const storageTotal = Number(s.storageTotal ?? storages.length);
-    const storageOffline = Number(s.storageOffline ?? storages.filter((st) => !st.active).length);
+    const storageOffline = Number(s.storageOffline ?? storages.filter((st) => st.active === false || st.online === false).length);
     const storageOnline = Math.max(0, storageTotal - storageOffline);
     const topStorage = storages
       .slice()
@@ -1085,7 +1444,7 @@ export async function renderView(containerEl, ctx = {}) {
     const storageTone = storageOffline > 0 ? 'danger' : pctTone(maxStoragePct, true);
 
     hostEl.innerHTML = `
-      <article class="bento-card bento-kpi reveal-item">
+      <article class="bento-card bento-kpi interactive reveal-item" id="pve-kpi-sys-jump" title="点击查看宿主机运维与性能趋势">
         <div class="bento-kpi-top">
           <span class="icon-tile tone-blue" aria-hidden="true">${ICONS.cpu}</span>
           ${badgeHtml(`负载 ${loadText}`, cpuTone === 'danger' ? 'danger' : 'accent')}
@@ -1102,7 +1461,7 @@ export async function renderView(containerEl, ctx = {}) {
         </div>
         <div class="bento-kpi-foot">
           <span class="truncate">${esc(primaryNode.cpuModel || 'Proxmox VE 宿主机')}</span>
-          <span class="mono" style="font-weight:600;flex-shrink:0;">${nodes.length || 1} 节点</span>
+          <span class="text-accent" style="font-weight:600;flex-shrink:0;">运维 →</span>
         </div>
       </article>
 
@@ -1153,7 +1512,7 @@ export async function renderView(containerEl, ctx = {}) {
         </div>
       </article>
 
-      <article class="bento-card bento-kpi interactive reveal-item" id="pve-kpi-storage-jump" title="点击直跳「存储池与性能趋势」">
+      <article class="bento-card bento-kpi interactive reveal-item" id="pve-kpi-storage-jump" title="点击直跳「存储与外置盘」">
         <div class="bento-kpi-top">
           <span class="icon-tile tone-${storageOffline > 0 ? 'danger' : 'teal'}" aria-hidden="true">${ICONS.storage}</span>
           ${
@@ -1174,13 +1533,16 @@ export async function renderView(containerEl, ctx = {}) {
         </div>
         <div class="bento-kpi-foot">
           <span class="truncate">${topStorage ? `最高 ${esc(topStorage.storage)} (${maxStoragePct}%)` : '查看存储池明细'}</span>
-          <span class="text-accent" style="font-weight:600;flex-shrink:0;">趋势 →</span>
+          <span class="text-accent" style="font-weight:600;flex-shrink:0;">管理 →</span>
         </div>
       </article>
     `;
 
     hostEl.querySelector('#pve-kpi-storage-jump')?.addEventListener('click', () => {
       switchMainTab('storage');
+    });
+    hostEl.querySelector('#pve-kpi-sys-jump')?.addEventListener('click', () => {
+      switchMainTab('system');
     });
   }
 
@@ -1195,7 +1557,7 @@ export async function renderView(containerEl, ctx = {}) {
       stopped: vms.filter((v) => String(v.status || '').toLowerCase() !== 'running').length,
       protected: vms.filter((v) => v.protected).length,
       qemu: vms.filter((v) => String(v.type || 'qemu').toLowerCase() === 'qemu').length,
-      lxc: vms.filter((v) => String(v.type || '').toLowerCase() === 'lxc').length,
+      lxc: vms.filter((v) => String(v.type || 'qemu').toLowerCase() === 'lxc').length,
     };
     for (const [k, cnt] of Object.entries(counts)) {
       const el = containerEl.querySelector(`[data-pf-cnt="${k}"]`);
@@ -1285,11 +1647,14 @@ export async function renderView(containerEl, ctx = {}) {
           <button type="button" class="popover-item ${vm.protected ? 'danger' : ''}" data-pve-toggle-protect="${esc(key)}">
             ${vm.protected ? ICONS.unlock : ICONS.shield}<span>${vm.protected ? '取消核心保护' : '设为核心保护'}</span>
           </button>
-          <button type="button" class="popover-item" data-pve-open-snap="${esc(key)}" ${disabledSnap}>
-            ${ICONS.camera}<span>创建快照</span>
+          <button type="button" class="popover-item" data-pve-open-config="${esc(key)}">
+            ${ICONS.settings}<span>调整配置与扩容</span>
           </button>
-          <button type="button" class="popover-item" data-pve-open-detail="${esc(key)}">
-            ${ICONS.cpu}<span>硬件与网络详情</span>
+          <button type="button" class="popover-item" data-pve-open-snap="${esc(key)}" ${disabledSnap}>
+            ${ICONS.camera}<span>快照管理</span>
+          </button>
+          <button type="button" class="popover-item" data-pve-open-backup="${esc(key)}">
+            ${ICONS.archive}<span>备份与克隆</span>
           </button>
           ${
             publicHref
@@ -1311,6 +1676,7 @@ export async function renderView(containerEl, ctx = {}) {
           .map((vm) => {
             const key = `${vm.node}:${vm.type}:${vm.vmid}`;
             const isQemu = String(vm.type || 'qemu').toLowerCase() === 'qemu';
+            const isLxc = !isQemu;
             const isRunning = String(vm.status || '').toLowerCase() === 'running';
             const st = guestStatusMeta(vm.status);
             const cpuPct = Math.max(0, Math.min(100, Number(vm.cpuPct) || 0));
@@ -1318,6 +1684,7 @@ export async function renderView(containerEl, ctx = {}) {
             const cpuBarCls = cpuPct >= 90 ? 'danger' : cpuPct >= 75 ? 'warn' : '';
             const memBarCls = memPct >= 90 ? 'danger' : memPct >= 75 ? 'warn' : 'ok';
             const isBusy = state.busyGuests.has(key);
+            const uptimeVal = vm.uptimeSec ?? vm.uptime ?? 0;
             const tags = Array.isArray(vm.tags)
               ? vm.tags.filter(Boolean)
               : typeof vm.tags === 'string'
@@ -1327,7 +1694,7 @@ export async function renderView(containerEl, ctx = {}) {
             return `
               <article class="bento-card pve-vm-card ${vm.protected ? 'is-protected' : ''} ${!isRunning ? 'is-stopped' : ''}" data-card-key="${esc(key)}">
                 <div class="pve-vm-head">
-                  <div class="pve-vm-title-wrap">
+                  <div class="pve-vm-title-wrap pve-vm-clickable" data-pve-open-detail="${esc(key)}" title="点击查看详情、监控趋势与配置">
                     <span class="icon-tile sm ${isQemu ? 'tone-blue' : 'tone-teal'}" aria-hidden="true">
                       ${isQemu ? ICONS.vm : ICONS.lxc}
                     </span>
@@ -1341,7 +1708,12 @@ export async function renderView(containerEl, ctx = {}) {
                         <span class="muted mono" style="font-size:11px;">${esc(vm.node)}</span>
                         ${
                           vm.protected
-                            ? `<span class="pve-protected-badge" title="核心网络基础设施保护锁：执行关机/重启/回滚需手动输入 VM 名称确认">${ICONS.shield}<span>核心保护</span></span>`
+                            ? `<span class="pve-protected-badge" title="核心保护锁：执行关机/重启/回滚/销毁需手工输入名称确认">${ICONS.shield}<span>核心保护</span></span>`
+                            : ''
+                        }
+                        ${
+                          vm.hasPciPassthrough
+                            ? `<span class="badge badge-indigo" style="padding:1px 6px;font-size:10px;">PCI 直通</span>`
                             : ''
                         }
                       </div>
@@ -1376,7 +1748,7 @@ export async function renderView(containerEl, ctx = {}) {
 
                   <div class="pve-meta-chips">
                     <span class="pve-meta-chip mono" title="分配磁盘上限">磁盘 ${esc(fmtBytes(vm.maxdisk))}</span>
-                    <span class="pve-meta-chip mono" title="运行时长">${esc(isRunning ? fmtUptime(vm.uptime) : '已关机')}</span>
+                    <span class="pve-meta-chip mono" title="运行时长">${esc(isRunning ? fmtUptime(uptimeVal) : '已关机')}</span>
                     ${
                       vm.ipHint
                         ? `<button type="button" class="pve-ip-chip mono" data-pve-copy-ip="${esc(vm.ipHint)}" title="点击复制 IP 地址">${esc(vm.ipHint)} ${ICONS.copy}</button>`
@@ -1392,15 +1764,34 @@ export async function renderView(containerEl, ctx = {}) {
                       type="button"
                       class="btn btn-primary btn-sm"
                       data-pve-vnc="${esc(key)}"
-                      ${!caps.canConsole ? 'disabled title="当前 API Token 缺少 VM.Console 权限，请授权后使用"' : !isRunning ? 'disabled title="虚拟机未运行"' : ''}
+                      ${!caps.canConsole ? 'disabled title="需要 VM.Console 权限"' : !isRunning ? 'disabled title="未运行"' : ''}
                     >
-                      ${ICONS.console}<span>VNC 控制台</span>
+                      ${ICONS.console}<span>VNC</span>
                     </button>
                     ${
-                      !caps.canConsole && publicHref
-                        ? `<a class="btn btn-tonal btn-sm" href="${esc(publicHref)}" target="_blank" rel="noopener noreferrer" title="在 PVE 原生界面打开控制台">原生打开 ↗</a>`
+                      isLxc && isRunning
+                        ? `
+                          <button
+                            type="button"
+                            class="btn btn-accent-outline btn-sm"
+                            data-pve-term-lxc="${esc(key)}"
+                            ${!caps.canConsole ? 'disabled title="需要 VM.Console 权限"' : ''}
+                            title="打开 LXC 容器 Web Shell 终端"
+                          >
+                            ${ICONS.terminal}<span>Shell</span>
+                          </button>
+                        `
                         : ''
                     }
+                    <button
+                      type="button"
+                      class="btn ${vm.protected ? 'btn-danger' : 'btn-ghost'} btn-icon btn-sm"
+                      data-pve-toggle-protect="${esc(key)}"
+                      title="${vm.protected ? '已开启核心保护锁，点击取消' : '设为核心保护节点，防误关机'}"
+                      aria-label="${vm.protected ? '取消核心保护' : '设为核心保护'}"
+                    >
+                      ${vm.protected ? ICONS.shield : ICONS.unlock}
+                    </button>
                   </div>
 
                   <div class="pve-card-actions-right">
@@ -1420,7 +1811,7 @@ export async function renderView(containerEl, ctx = {}) {
                           </button>
                         `
                     }
-                    <button type="button" class="btn btn-ghost btn-sm" data-pve-open-detail="${esc(key)}">详情与快照</button>
+                    <button type="button" class="btn btn-ghost btn-sm" data-pve-open-detail="${esc(key)}">详情</button>
                     ${renderGuestPopoverHtml(vm, caps, publicHref)}
                   </div>
                 </div>
@@ -1456,16 +1847,18 @@ export async function renderView(containerEl, ctx = {}) {
                 .map((vm) => {
                   const key = `${vm.node}:${vm.type}:${vm.vmid}`;
                   const isQemu = String(vm.type || 'qemu').toLowerCase() === 'qemu';
+                  const isLxc = !isQemu;
                   const isRunning = String(vm.status || '').toLowerCase() === 'running';
                   const st = guestStatusMeta(vm.status);
                   const cpuPct = Math.max(0, Math.min(100, Number(vm.cpuPct) || 0));
                   const memPct = Math.max(0, Math.min(100, Number(vm.memPct) || (vm.maxmem ? (vm.mem / vm.maxmem) * 100 : 0)));
                   const isBusy = state.busyGuests.has(key);
+                  const uptimeVal = vm.uptimeSec ?? vm.uptime ?? 0;
 
                   return `
                     <tr>
                       <td>
-                        <div style="display:flex;align-items:center;gap:9px;min-width:160px;">
+                        <div class="pve-vm-clickable" data-pve-open-detail="${esc(key)}" style="display:flex;align-items:center;gap:9px;min-width:160px;">
                           <span class="pve-vmid-tag mono">#${esc(vm.vmid)}</span>
                           <div style="min-width:0;">
                             <div style="font-weight:650;color:var(--text-primary);display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -1497,7 +1890,7 @@ export async function renderView(containerEl, ctx = {}) {
                       </td>
                       <td>
                         <div class="mono" style="font-size:12px;">${esc(fmtBytes(vm.maxdisk))}</div>
-                        <div class="muted mono" style="font-size:11px;">${esc(isRunning ? fmtUptime(vm.uptime) : '—')}</div>
+                        <div class="muted mono" style="font-size:11px;">${esc(isRunning ? fmtUptime(uptimeVal) : '—')}</div>
                       </td>
                       <td>
                         ${
@@ -1515,6 +1908,11 @@ export async function renderView(containerEl, ctx = {}) {
                             ${!caps.canConsole ? 'disabled title="需要 VM.Console 权限"' : !isRunning ? 'disabled title="未运行"' : ''}
                           >VNC</button>
                           ${
+                            isLxc && isRunning
+                              ? `<button type="button" class="btn btn-accent-outline btn-sm" data-pve-term-lxc="${esc(key)}" ${!caps.canConsole ? 'disabled' : ''}>Shell</button>`
+                              : ''
+                          }
+                          ${
                             isRunning
                               ? `<button type="button" class="btn btn-tonal btn-sm" data-pve-power="shutdown" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''}>关机</button>`
                               : `<button type="button" class="btn btn-accent-outline btn-sm" data-pve-power="start" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''}>开机</button>`
@@ -1524,7 +1922,7 @@ export async function renderView(containerEl, ctx = {}) {
                             class="btn ${vm.protected ? 'btn-danger' : 'btn-tonal'} btn-sm"
                             data-pve-toggle-protect="${esc(key)}"
                             title="${vm.protected ? '点击取消核心保护锁' : '设为核心保护节点，防误关机'}"
-                          >${vm.protected ? ICONS.unlock : ICONS.shield}<span>${vm.protected ? '取消保护' : '设为保护'}</span></button>
+                          >${vm.protected ? ICONS.unlock : ICONS.shield}<span>${vm.protected ? '取消保护' : '保护'}</span></button>
                           <button type="button" class="btn btn-ghost btn-sm" data-pve-open-detail="${esc(key)}">详情</button>
                           ${renderGuestPopoverHtml(vm, caps, publicHref)}
                         </div>
@@ -1558,6 +1956,21 @@ export async function renderView(containerEl, ctx = {}) {
       });
     });
 
+    stageEl.querySelectorAll('[data-pve-term-lxc]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const vm = byKey.get(btn.getAttribute('data-pve-term-lxc') || '');
+        if (vm) {
+          openTermConsoleModal({
+            node: vm.node,
+            type: 'lxc',
+            vmid: vm.vmid,
+            hostId: vm.hostId || state.activeHostId,
+            title: `#${vm.vmid} ${vm.name || 'LXC'} · 容器终端`,
+          });
+        }
+      });
+    });
+
     stageEl.querySelectorAll('[data-pve-power]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const action = btn.getAttribute('data-pve-power') || '';
@@ -1569,7 +1982,14 @@ export async function renderView(containerEl, ctx = {}) {
     stageEl.querySelectorAll('[data-pve-open-detail]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const vm = byKey.get(btn.getAttribute('data-pve-open-detail') || '');
-        if (vm) openGuestDetailDrawer(vm, 'hardware');
+        if (vm) openGuestDetailDrawer(vm, 'overview');
+      });
+    });
+
+    stageEl.querySelectorAll('[data-pve-open-config]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const vm = byKey.get(btn.getAttribute('data-pve-open-config') || '');
+        if (vm) openGuestDetailDrawer(vm, 'config');
       });
     });
 
@@ -1577,6 +1997,13 @@ export async function renderView(containerEl, ctx = {}) {
       btn.addEventListener('click', () => {
         const vm = byKey.get(btn.getAttribute('data-pve-open-snap') || '');
         if (vm) openGuestDetailDrawer(vm, 'snapshots');
+      });
+    });
+
+    stageEl.querySelectorAll('[data-pve-open-backup]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const vm = byKey.get(btn.getAttribute('data-pve-open-backup') || '');
+        if (vm) openGuestDetailDrawer(vm, 'backup');
       });
     });
 
@@ -1599,7 +2026,7 @@ export async function renderView(containerEl, ctx = {}) {
     if (currentlyProtected) {
       const ok = await confirmAction({
         title: `取消核心保护 · ${vmTitle}？`,
-        message: '取消核心保护后，对该节点执行关机、重启、强制断电或快照回滚将不再要求手工输入虚拟机名称进行二次确认。确定继续吗？',
+        message: '取消核心保护后，对该节点执行关机、重启、强制断电、快照回滚或还原覆盖将不再要求手工输入名称二次确认。确定继续吗？',
         confirmLabel: '确认取消保护',
         danger: true,
       });
@@ -1618,9 +2045,9 @@ export async function renderView(containerEl, ctx = {}) {
     else nextSet.delete(vmidNum);
     const nextList = Array.from(nextSet).sort((a, b) => a - b);
 
-    if (!hostId || host?.readOnly) {
+    if (!hostId || host?.readOnly || hostId === 'demo') {
       toast('当前为只读/演示节点，请先在「管理 PVE 节点」中保存为持久化主机后再调整核心保护锁', 'warn');
-      openHostConfigDrawer(hostId || '__new__');
+      openHostConfigDrawer(hostId && hostId !== 'demo' ? hostId : '__new__');
       return false;
     }
 
@@ -1633,7 +2060,6 @@ export async function renderView(containerEl, ctx = {}) {
         protectedVmids: nextList,
       });
 
-      // Immediate local state sync so badge & filter counts update instantly
       if (host) host.protectedVmids = nextList;
       if (state.data) {
         state.data.protectedVmids = nextList;
@@ -1646,9 +2072,7 @@ export async function renderView(containerEl, ctx = {}) {
       vm.protected = nextProtected;
 
       toast(
-        nextProtected
-          ? `已将 ${vmTitle} 设为核心保护节点`
-          : `已取消 ${vmTitle} 的核心保护标记`,
+        nextProtected ? `已将 ${vmTitle} 设为核心保护节点` : `已取消 ${vmTitle} 的核心保护标记`,
         'ok'
       );
       if (typeof onUpdated === 'function') onUpdated(nextProtected);
@@ -1670,9 +2094,9 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   /* ==========================================================================
-   * 5. Power Control & Core Infrastructure Protection Lock Modal
+   * 5. Power Control & Core Protection Exact-Name Confirmation Modal
    * ========================================================================== */
-  function openProtectedLockModal({ vm, actionLabel, actionDesc = '' }) {
+  function openProtectedLockModal({ vm, actionLabel, actionDesc = '', heading = '核心保护锁二次验证', bannerTitle = '高危防断网保护拦截' }) {
     return new Promise((resolve) => {
       let settled = false;
       const finish = (val) => {
@@ -1685,24 +2109,27 @@ export async function renderView(containerEl, ctx = {}) {
       const targetName = String(vm.name || `VM ${vm.vmid}`).trim();
 
       openModal({
-        title: '核心保护锁二次验证',
+        title: heading,
         subtitle: `节点 #${vm.vmid} (${targetName}) · 操作：${actionLabel}`,
         width: 470,
         contentHtml: `
           <div class="pve-lock-banner">
             <div class="pve-lock-banner-icon">${ICONS.shieldAlert}</div>
             <div>
-              <div class="pve-lock-banner-title">高危防断网保护拦截</div>
+              <div class="pve-lock-banner-title">${esc(bannerTitle)}</div>
               <div class="pve-lock-banner-desc">
-                该节点属于核心网络基础设施，误关机、重启或快照回滚可能导致 <strong>HomeNet Hub 与家庭网络断连</strong>。
-                ${actionDesc ? `<div style="margin-top:4px;">${esc(actionDesc)}</div>` : ''}
+                ${
+                  actionDesc
+                    ? esc(actionDesc)
+                    : '该节点属于核心网络基础设施，误操作可能导致 <strong>HomeNet Hub 与家庭网络断连</strong>。'
+                }
               </div>
             </div>
           </div>
 
           <div class="field" style="margin-top:16px;">
             <label for="pveProtectedConfirmInput">
-              <span>请手工准确输入虚拟机名称以解锁</span>
+              <span>请手工准确输入虚拟机名称以确认</span>
               <span class="mono text-danger" style="font-size:11.5px;">${esc(targetName)}</span>
             </label>
             <input
@@ -1763,7 +2190,7 @@ export async function renderView(containerEl, ctx = {}) {
     }
 
     const meta = POWER_ACTION_META[action] || { label: action, danger: true, disruptive: true };
-    let payload = { action };
+    const payload = { action };
 
     if (vm.protected && meta.disruptive) {
       const check = await openProtectedLockModal({
@@ -1811,7 +2238,7 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   /* ==========================================================================
-   * 6. Apple Glass Native Canvas VNC Console Modal
+   * 6A. Apple Glass Native Canvas VNC Console Modal
    * ========================================================================== */
   async function openVncConsoleModal(vm) {
     const caps = getCaps();
@@ -1820,6 +2247,7 @@ export async function renderView(containerEl, ctx = {}) {
       return;
     }
 
+    closeActiveTerm();
     closeActiveVnc();
     closeModal(true);
 
@@ -2036,53 +2464,453 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   /* ==========================================================================
-   * 7. Right Drawer 1 — Hardware Config & Snapshots (Dual Tab)
+   * 6B. Zero-Dependency Secure Web Terminal Modal (Node Shell / LXC Shell)
    * ========================================================================== */
-  async function openGuestDetailDrawer(vm, initialTab = 'hardware') {
-    let activeTab = initialTab === 'snapshots' ? 'snapshots' : 'hardware';
-    let detailData = null;
+  async function openTermConsoleModal({ node, type = 'node', vmid = null, hostId = '', title = '' } = {}) {
+    const targetNode = String(node || getPrimaryNodeName()).trim();
+    if (!targetNode) {
+      toast('未检测到在线的 PVE 宿主机节点', 'warn');
+      return;
+    }
+
+    closeActiveVnc();
+    closeActiveTerm();
+    closeModal(true);
+
+    let host = document.getElementById('modalHost');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'modalHost';
+      document.body.appendChild(host);
+    }
+
+    const effectiveHostId = hostId || state.activeHostId;
+    const displayTitle = title || (type === 'lxc' && vmid ? `#${vmid} 容器终端` : `宿主机终端 · ${targetNode}`);
+
+    host.innerHTML = `
+      <div class="vnc-modal-backdrop" id="pveTermBackdrop">
+        <div class="vnc-modal pve-term-modal" id="pveTermModal" role="dialog" aria-modal="true" aria-label="${esc(displayTitle)}">
+          <div class="vnc-toolbar">
+            <div class="vnc-toolbar-left">
+              <span class="pulse-dot warn ping" id="pveTermDot"></span>
+              <span class="vnc-title truncate">${esc(displayTitle)}</span>
+              <span class="badge badge-neutral mono">${type === 'lxc' ? `LXC #${esc(vmid)}` : `NODE ${esc(targetNode)}`}</span>
+              <span class="badge badge-accent mono" id="pveTermStatusPill">正在建立会话…</span>
+              <span class="badge badge-neutral mono" id="pveTermSizePill" style="display:none;"></span>
+            </div>
+            <div class="vnc-toolbar-right">
+              <button type="button" class="btn btn-tonal btn-sm" id="btnTermCtrlC" title="发送 Ctrl+C 中断信号">
+                <span class="mono">Ctrl+C</span>
+              </button>
+              <button type="button" class="btn btn-tonal btn-sm" id="btnTermPaste" title="粘贴剪贴板文本到终端">
+                <span>粘贴</span>
+              </button>
+              <button type="button" class="btn btn-tonal btn-sm" id="btnTermClear" title="清空当前终端屏幕">
+                <span>清屏</span>
+              </button>
+              <button type="button" class="btn btn-tonal btn-sm" id="btnTermFullscreen" title="切换全屏">
+                ${ICONS.fullscreen}<span>全屏</span>
+              </button>
+              <button type="button" class="btn btn-tonal btn-sm" id="btnTermReconnect" title="重新连接终端">
+                ${ICONS.refresh}<span>重连</span>
+              </button>
+              <button type="button" class="btn btn-danger btn-sm" id="btnTermClose">
+                ${ICONS.x}<span>断开</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="pve-term-stage">
+            <div id="pveTermViewport" class="pve-term-viewport"></div>
+            <div class="vnc-overlay" id="pveTermOverlay">
+              <div class="vnc-overlay-card">
+                <div class="vnc-overlay-spin">${ICONS.spinner}</div>
+                <div class="vnc-overlay-title" id="pveTermOverlayTitle">正在申请 Proxmox 终端 Ticket…</div>
+                <div class="vnc-overlay-sub" id="pveTermOverlaySub">通过加密 WebSocket 代理直连 termproxy 会话</div>
+                <button type="button" class="btn btn-primary btn-sm" id="btnTermOverlayRetry" style="display:none;margin-top:10px;">重新连接</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const backdrop = document.getElementById('pveTermBackdrop');
+    const modalEl = document.getElementById('pveTermModal');
+    const viewport = document.getElementById('pveTermViewport');
+    const dotEl = document.getElementById('pveTermDot');
+    const statusPill = document.getElementById('pveTermStatusPill');
+    const sizePill = document.getElementById('pveTermSizePill');
+    const overlay = document.getElementById('pveTermOverlay');
+    const overlayTitle = document.getElementById('pveTermOverlayTitle');
+    const overlaySub = document.getElementById('pveTermOverlaySub');
+    const overlayRetry = document.getElementById('btnTermOverlayRetry');
+
+    let modalClosed = false;
+
+    const setStatusUi = (st, detail = '') => {
+      if (modalClosed) return;
+      if (st === 'connected') {
+        if (dotEl) dotEl.className = 'pulse-dot ok ping';
+        if (statusPill) {
+          statusPill.className = 'badge badge-ok mono';
+          statusPill.textContent = detail === '演示模式' ? 'DEMO 终端' : '已连接';
+        }
+        if (overlay) overlay.style.display = 'none';
+      } else if (st === 'connecting') {
+        if (dotEl) dotEl.className = 'pulse-dot warn ping';
+        if (statusPill) {
+          statusPill.className = 'badge badge-warn mono';
+          statusPill.textContent = '连接中…';
+        }
+        if (overlay) overlay.style.display = 'flex';
+        if (overlayTitle) overlayTitle.textContent = detail || '正在建立终端连接…';
+        if (overlaySub) overlaySub.textContent = '正在握手 termproxy 安全代理通道';
+        if (overlayRetry) overlayRetry.style.display = 'none';
+      } else if (st === 'error') {
+        if (dotEl) dotEl.className = 'pulse-dot danger';
+        if (statusPill) {
+          statusPill.className = 'badge badge-danger mono';
+          statusPill.textContent = '连接失败';
+        }
+        if (overlay) overlay.style.display = 'flex';
+        if (overlayTitle) overlayTitle.textContent = 'Web 终端连接失败';
+        if (overlaySub) overlaySub.textContent = detail || '请检查 Sys.Console / VM.Console 权限或宿主机可达性';
+        if (overlayRetry) overlayRetry.style.display = 'inline-flex';
+      } else {
+        if (dotEl) dotEl.className = 'pulse-dot muted';
+        if (statusPill) {
+          statusPill.className = 'badge badge-neutral mono';
+          statusPill.textContent = '已断开';
+        }
+      }
+    };
+
+    const startSession = async () => {
+      if (modalClosed) return;
+      if (activeTermClient) {
+        activeTermClient.disconnect();
+        activeTermClient = null;
+      }
+      setStatusUi('connecting', '正在向后端申请终端会话…');
+
+      try {
+        const sessionUrl = withHostQuery(
+          `/api/pve/nodes/${encodeURIComponent(targetNode)}/term-session`,
+          effectiveHostId
+        );
+        const payload = {
+          type,
+          ...(type === 'lxc' && vmid !== null && vmid !== undefined ? { vmid: Number(vmid) } : {}),
+          ...(effectiveHostId ? { hostId: effectiveHostId } : {}),
+        };
+        const session = await apiPost(sessionUrl, payload);
+        if (modalClosed) return;
+
+        const isDemo = Boolean(session?.isDemo || session?.demoMode || state.data?.mode === 'demo');
+        const wsPath =
+          safeUrl(session?.wsPath || '', { allowRelative: true }) ||
+          (String(session?.wsPath || '').startsWith('/') ? session.wsPath : '');
+
+        activeTermClient = new PveTermClient(viewport, {
+          wsUrl: wsPath,
+          demoMode: isDemo,
+          title: displayTitle,
+          onStatusChange: (st, detail) => setStatusUi(st, detail),
+          onResize: ({ cols, rows }) => {
+            if (sizePill && !modalClosed) {
+              sizePill.textContent = `${cols}×${rows}`;
+              sizePill.style.display = '';
+            }
+          },
+        });
+        activeTermClient.connect();
+      } catch (err) {
+        setStatusUi('error', err?.message || '申请 Web 终端会话失败');
+      }
+    };
+
+    const teardown = () => {
+      if (modalClosed) return;
+      modalClosed = true;
+      if (document.fullscreenElement === modalEl && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+      if (activeTermClient) {
+        activeTermClient.disconnect();
+        activeTermClient = null;
+      }
+      activeTermCleanup = null;
+      if (host.contains(backdrop)) {
+        host.innerHTML = '';
+      }
+    };
+
+    activeTermCleanup = teardown;
+
+    document.getElementById('btnTermClose')?.addEventListener('click', teardown);
+    backdrop?.addEventListener('click', (e) => {
+      if (e.target === backdrop) teardown();
+    });
+    document.getElementById('btnTermCtrlC')?.addEventListener('click', () => {
+      activeTermClient?.sendCtrlC();
+      activeTermClient?.focus();
+    });
+    document.getElementById('btnTermClear')?.addEventListener('click', () => {
+      activeTermClient?.clear();
+      activeTermClient?.focus();
+    });
+    document.getElementById('btnTermPaste')?.addEventListener('click', async () => {
+      try {
+        if (navigator.clipboard && navigator.clipboard.readText) {
+          const text = await navigator.clipboard.readText();
+          if (text) {
+            activeTermClient?.sendText(text.replace(/\r?\n/g, '\r'));
+            activeTermClient?.focus();
+            toast('已粘贴至终端', 'ok');
+            return;
+          }
+        }
+        toast('请直接点击终端区域后使用 Ctrl+V / Cmd+V 粘贴', 'info');
+        activeTermClient?.focus();
+      } catch {
+        toast('浏览器未授权剪贴板读取，请直接使用 Ctrl+V / Cmd+V 粘贴', 'warn');
+        activeTermClient?.focus();
+      }
+    });
+    document.getElementById('btnTermFullscreen')?.addEventListener('click', () => {
+      if (!modalEl) return;
+      if (document.fullscreenElement === modalEl) {
+        document.exitFullscreen?.().catch(() => {});
+      } else if (modalEl.requestFullscreen) {
+        modalEl.requestFullscreen().catch(() => toast('当前浏览器阻止了全屏切换', 'warn'));
+      }
+    });
+    document.getElementById('btnTermReconnect')?.addEventListener('click', () => startSession());
+    overlayRetry?.addEventListener('click', () => startSession());
+
+    await startSession();
+  }
+
+  /* ==========================================================================
+   * 6C. Live Task Log Stream Drawer (Auto-poll 1.5s + Abort Running Task)
+   * ========================================================================== */
+  function openTaskLogDrawer({ node, upid, type = '', id = '', hostId = '' } = {}) {
+    const targetNode = String(node || getPrimaryNodeName()).trim();
+    const targetUpid = String(upid || '').trim();
+    if (!targetNode || !targetUpid) {
+      toast('缺少有效的任务 UPID', 'warn');
+      return;
+    }
+
+    stopTaskLogPolling();
+    const effectiveHostId = hostId || state.activeHostId;
+    const typeLabel = TASK_TYPE_LABELS[type] || type || 'PVE 后台任务';
     let drawerClosed = false;
+
+    const bodyEl = openDrawer({
+      title: `实时任务日志 · ${typeLabel}`,
+      subtitle: `${targetNode}${id ? ` · #${id}` : ''}`,
+      width: 660,
+      contentHtml: `
+        <div class="pve-task-log-wrap">
+          <div class="pve-task-log-head">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+              <span class="badge badge-accent" id="pveTaskLogStatus"><span class="pulse-dot ping"></span><span>加载中…</span></span>
+              <span class="muted mono" style="font-size:11px;" id="pveTaskLogCount">0 行</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-tonal btn-sm" id="btnTaskLogCopyUpid">${ICONS.copy}<span>复制 UPID</span></button>
+              <button type="button" class="btn btn-tonal btn-sm" id="btnTaskLogRefresh">${ICONS.refresh}<span>刷新</span></button>
+              <button type="button" class="btn btn-danger btn-sm" id="btnTaskLogAbort" style="display:none;">${ICONS.x}<span>中止任务</span></button>
+            </div>
+          </div>
+          <div class="pve-task-log-upid mono">${esc(targetUpid)}</div>
+          <pre class="pve-task-log-box mono" id="pveTaskLogBox">正在拉取任务输出流…</pre>
+        </div>
+      `,
+      onMount(el) {
+        el.querySelector('#btnTaskLogCopyUpid')?.addEventListener('click', () => {
+          copyText(targetUpid, '已复制任务 UPID');
+        });
+        el.querySelector('#btnTaskLogRefresh')?.addEventListener('click', () => pollOnce(el));
+        el.querySelector('#btnTaskLogAbort')?.addEventListener('click', async () => {
+          const ok = await confirmAction({
+            title: '中止正在执行的后台任务？',
+            message: `确定向宿主机 ${targetNode} 发送中止信号以终止该任务吗？`,
+            confirmLabel: '确认中止',
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            const url = withHostQuery(
+              `/api/pve/nodes/${encodeURIComponent(targetNode)}/tasks/${encodeURIComponent(targetUpid)}`,
+              effectiveHostId
+            );
+            await apiDelete(url);
+            toast('已发送任务中止请求', 'ok');
+            await pollOnce(el);
+          } catch (err) {
+            toast(err?.message || '中止任务失败', 'danger');
+          }
+        });
+      },
+    });
+
+    const renderLogState = (el, res) => {
+      if (!el || !document.body.contains(el)) {
+        drawerClosed = true;
+        stopTaskLogPolling();
+        return;
+      }
+      const statusEl = el.querySelector('#pveTaskLogStatus');
+      const countEl = el.querySelector('#pveTaskLogCount');
+      const boxEl = el.querySelector('#pveTaskLogBox');
+      const abortBtn = el.querySelector('#btnTaskLogAbort');
+
+      const rawLines = Array.isArray(res?.lines)
+        ? res.lines
+        : Array.isArray(res?.log)
+          ? res.log
+          : [];
+      const textLines = rawLines.map((ln) => (typeof ln === 'string' ? ln : String(ln?.t ?? ln?.text ?? '')));
+      const isActive = Boolean(res?.active || String(res?.status || '').toLowerCase() === 'running');
+      const exitStatus = String(res?.exitstatus || res?.exitStatus || res?.status || '');
+      const isOk = !isActive && (exitStatus === 'OK' || exitStatus.startsWith('WARNINGS:') || res?.ok === true);
+
+      if (statusEl) {
+        if (isActive) {
+          statusEl.className = 'badge badge-accent';
+          statusEl.innerHTML = '<span class="pulse-dot ping"></span><span>执行中 (每 1.5s 自动刷新)</span>';
+        } else if (isOk) {
+          statusEl.className = 'badge badge-ok';
+          statusEl.textContent = `已完成 · ${exitStatus || 'OK'}`;
+        } else {
+          statusEl.className = 'badge badge-danger';
+          statusEl.textContent = `执行结束 · ${exitStatus || 'ERROR'}`;
+        }
+      }
+      if (abortBtn) abortBtn.style.display = isActive ? '' : 'none';
+      if (countEl) countEl.textContent = `${textLines.length} 行`;
+      if (boxEl) {
+        const atBottom = boxEl.scrollHeight - boxEl.scrollTop - boxEl.clientHeight < 40;
+        boxEl.textContent = textLines.length ? textLines.join('\n') : '(暂无日志输出)';
+        if (atBottom) boxEl.scrollTop = boxEl.scrollHeight;
+      }
+
+      if (!isActive) {
+        stopTaskLogPolling();
+        if (!destroyed) fetchOverview({ silent: true });
+      }
+    };
+
+    const pollOnce = async (el) => {
+      if (destroyed || drawerClosed || !el || !document.body.contains(el)) {
+        stopTaskLogPolling();
+        return;
+      }
+      try {
+        const url = withHostQuery(
+          `/api/pve/nodes/${encodeURIComponent(targetNode)}/tasks/${encodeURIComponent(targetUpid)}/log`,
+          effectiveHostId
+        );
+        const res = await apiGet(url);
+        renderLogState(el, res);
+      } catch (err) {
+        stopTaskLogPolling();
+        const boxEl = el?.querySelector('#pveTaskLogBox');
+        const statusEl = el?.querySelector('#pveTaskLogStatus');
+        if (statusEl) {
+          statusEl.className = 'badge badge-danger';
+          statusEl.textContent = '拉取失败';
+        }
+        if (boxEl) boxEl.textContent = err?.message || '无法读取任务日志';
+      }
+    };
+
+    pollOnce(bodyEl);
+    activeTaskLogTimer = setInterval(() => {
+      if (destroyed || drawerClosed || !document.body.contains(bodyEl)) {
+        stopTaskLogPolling();
+        return;
+      }
+      pollOnce(bodyEl);
+    }, 1500);
+  }
+
+  /* ==========================================================================
+   * 7. Upgraded 4-Subtab Single-VM / LXC Inspector Drawer
+   *    1) 概览与监控  2) 资源配置  3) 快照管理  4) 备份与克隆
+   * ========================================================================== */
+  async function openGuestDetailDrawer(vm, initialTab = 'overview') {
+    const validTabs = ['overview', 'config', 'snapshots', 'backup'];
+    let activeTab = validTabs.includes(initialTab) ? initialTab : 'overview';
+    let detailData = null;
+    let guestRrdTimeframe = 'hour';
+    let guestRrdData = [];
+    let guestRrdLoading = false;
+    let isoOptions = null; // cached list of { volid, storage }
+    let vmBackups = null; // cached backups for this vmid
+    let lastTaskBanner = null; // { upid, node, type, label }
     const hostId = vm.hostId || state.activeHostId;
     const caps = getCaps();
+    const isQemu = String(vm.type || 'qemu').toLowerCase() === 'qemu';
+    const isRunning = String(vm.status || '').toLowerCase() === 'running';
 
     const renderDrawerProtectBtn = (el) => {
       const btn = el?.querySelector('#btn-pve-drawer-protect');
       if (!btn) return;
       const isProt = Boolean(vm.protected);
       btn.className = `btn ${isProt ? 'btn-danger' : 'btn-tonal'} btn-sm`;
-      btn.innerHTML = `${isProt ? ICONS.unlock : ICONS.shield}<span>${isProt ? '取消核心保护' : '设为核心保护'}</span>`;
-      btn.title = isProt ? '点击取消核心保护锁' : '设为核心保护节点，防止误关机或误回滚';
+      btn.innerHTML = `${isProt ? ICONS.unlock : ICONS.shield}<span>${isProt ? '取消保护' : '核心保护'}</span>`;
     };
 
     const bodyEl = openDrawer({
       title: `${vm.name || `VM ${vm.vmid}`}`,
       subtitle: `#${vm.vmid} · ${String(vm.type || 'qemu').toUpperCase()} · 宿主机 ${vm.node}`,
-      width: 600,
+      width: 660,
       contentHtml: `
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:16px;flex-wrap:wrap;">
-          <div class="seg-control" id="pve-drawer-tabs">
-            <button type="button" class="${activeTab === 'hardware' ? 'active' : ''}" data-drawer-tab="hardware">硬件与网络</button>
+        <div class="pve-drawer-head-bar">
+          <div class="seg-control pve-drawer-seg" id="pve-drawer-tabs">
+            <button type="button" class="${activeTab === 'overview' ? 'active' : ''}" data-drawer-tab="overview">概览与监控</button>
+            <button type="button" class="${activeTab === 'config' ? 'active' : ''}" data-drawer-tab="config">资源配置</button>
             <button type="button" class="${activeTab === 'snapshots' ? 'active' : ''}" data-drawer-tab="snapshots">快照管理</button>
+            <button type="button" class="${activeTab === 'backup' ? 'active' : ''}" data-drawer-tab="backup">备份与克隆</button>
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            ${
+              !isQemu && isRunning
+                ? `<button type="button" class="btn btn-accent-outline btn-sm" id="btn-pve-drawer-shell" ${!caps.canConsole ? 'disabled' : ''}>${ICONS.terminal}<span>Shell</span></button>`
+                : ''
+            }
             <button type="button" class="btn ${vm.protected ? 'btn-danger' : 'btn-tonal'} btn-sm" id="btn-pve-drawer-protect">
-              ${vm.protected ? ICONS.unlock : ICONS.shield}<span>${vm.protected ? '取消核心保护' : '设为核心保护'}</span>
+              ${vm.protected ? ICONS.unlock : ICONS.shield}<span>${vm.protected ? '取消保护' : '核心保护'}</span>
             </button>
-            <button type="button" class="btn btn-tonal btn-sm" id="btn-pve-drawer-refresh">${ICONS.refresh}<span>刷新</span></button>
+            <button type="button" class="btn btn-tonal btn-icon btn-sm" id="btn-pve-drawer-refresh" title="刷新详情">${ICONS.refresh}</button>
           </div>
         </div>
+        <div id="pve-drawer-task-banner"></div>
         <div id="pve-drawer-stage">${skeletonCardsHtml(3, 'list')}</div>
       `,
       onMount(el) {
         bindSegmentedIndicators(el);
         el.querySelectorAll('[data-drawer-tab]').forEach((btn) => {
           btn.addEventListener('click', () => {
-            activeTab = btn.getAttribute('data-drawer-tab') || 'hardware';
+            activeTab = btn.getAttribute('data-drawer-tab') || 'overview';
             el.querySelectorAll('[data-drawer-tab]').forEach((b) => {
               b.classList.toggle('active', b.getAttribute('data-drawer-tab') === activeTab);
             });
             bindSegmentedIndicators(el);
             renderDrawerStage(el);
+          });
+        });
+        el.querySelector('#btn-pve-drawer-shell')?.addEventListener('click', () => {
+          openTermConsoleModal({
+            node: vm.node,
+            type: 'lxc',
+            vmid: vm.vmid,
+            hostId,
+            title: `#${vm.vmid} ${vm.name || 'LXC'} · 容器终端`,
           });
         });
         el.querySelector('#btn-pve-drawer-protect')?.addEventListener('click', async () => {
@@ -2093,9 +2921,189 @@ export async function renderView(containerEl, ctx = {}) {
             },
           });
         });
-        el.querySelector('#btn-pve-drawer-refresh')?.addEventListener('click', () => loadDetail(el));
+        el.querySelector('#btn-pve-drawer-refresh')?.addEventListener('click', () => {
+          isoOptions = null;
+          vmBackups = null;
+          loadDetail(el);
+        });
       },
     });
+
+    function showTaskBanner(el, info) {
+      lastTaskBanner = info;
+      const host = el?.querySelector('#pve-drawer-task-banner');
+      if (!host) return;
+      if (!info?.upid) {
+        host.innerHTML = '';
+        return;
+      }
+      host.innerHTML = `
+        <div class="pve-inline-task-banner">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+            <span class="pulse-dot ok ping"></span>
+            <span class="truncate" style="font-size:12.5px;font-weight:600;">${esc(info.label || '后台任务已提交')}</span>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btnDrawerOpenLiveLog">${ICONS.doc}<span>查看实时日志</span></button>
+        </div>
+      `;
+      host.querySelector('#btnDrawerOpenLiveLog')?.addEventListener('click', () => {
+        openTaskLogDrawer({
+          node: info.node || vm.node,
+          upid: info.upid,
+          type: info.type || '',
+          id: String(vm.vmid),
+          hostId,
+        });
+      });
+    }
+
+    async function loadGuestRrd(el, timeframe = guestRrdTimeframe) {
+      guestRrdTimeframe = timeframe;
+      guestRrdLoading = true;
+      const rrdHost = el?.querySelector('#pve-guest-rrd-wrap');
+      if (rrdHost) {
+        rrdHost.innerHTML = `<div class="tonal-panel" style="text-align:center;padding:24px;"><span class="muted" style="font-size:12px;">正在加载 ${esc(TIMEFRAME_LABELS[timeframe] || timeframe)} 趋势数据…</span></div>`;
+      }
+      try {
+        const url = withHostQuery(
+          `/api/pve/nodes/${encodeURIComponent(vm.node)}/${encodeURIComponent(vm.type)}/${encodeURIComponent(vm.vmid)}/rrd?timeframe=${encodeURIComponent(timeframe)}`,
+          hostId
+        );
+        const res = await apiGet(url);
+        guestRrdData = normalizeArrayResponse(res, 'rrd', 'points', 'data');
+      } catch {
+        guestRrdData = [];
+      } finally {
+        guestRrdLoading = false;
+        if (document.body.contains(el) && activeTab === 'overview') {
+          renderGuestRrdSection(el);
+        }
+      }
+    }
+
+    function renderGuestRrdSection(el) {
+      const wrap = el?.querySelector('#pve-guest-rrd-wrap');
+      if (!wrap) return;
+      wrap.innerHTML = `
+        <div class="pve-guest-rrd-grid">
+          <div class="pve-rrd-mini-card">
+            <div class="pve-rrd-mini-head">
+              <span>CPU & 内存趋势</span>
+              <div class="pve-rrd-legend">
+                <span class="pve-leg-item"><i style="background:var(--accent);"></i>CPU</span>
+                <span class="pve-leg-item"><i style="background:var(--indigo);"></i>内存</span>
+              </div>
+            </div>
+            <div id="pve-guest-rrd-cm"></div>
+          </div>
+          <div class="pve-rrd-mini-card">
+            <div class="pve-rrd-mini-head">
+              <span>网络 & 磁盘 I/O</span>
+              <div class="pve-rrd-legend">
+                <span class="pve-leg-item"><i style="background:var(--teal);"></i>网络</span>
+                <span class="pve-leg-item"><i style="background:var(--warn);"></i>磁盘</span>
+              </div>
+            </div>
+            <div id="pve-guest-rrd-io"></div>
+          </div>
+        </div>
+      `;
+
+      renderDualRrdChart(
+        wrap.querySelector('#pve-guest-rrd-cm'),
+        guestRrdData,
+        { label: 'CPU', colorVar: '--accent', getter: (d) => d.cpuPct ?? (Number(d.cpu || 0) * 100) },
+        {
+          label: '内存',
+          colorVar: '--indigo',
+          getter: (d) => d.memPct ?? (d.maxmem ? (Number(d.mem || 0) / Number(d.maxmem)) * 100 : 0),
+        },
+        { unit: '%', fixedMax: 100, emptyText: '暂无 CPU / 内存采样数据' }
+      );
+
+      renderDualRrdChart(
+        wrap.querySelector('#pve-guest-rrd-io'),
+        guestRrdData,
+        {
+          label: '网络',
+          colorVar: '--teal',
+          getter: (d) => {
+            if (d.netInMbps !== undefined || d.netOutMbps !== undefined) {
+              return (Number(d.netInMbps || 0) + Number(d.netOutMbps || 0)) / 8; // MB/s
+            }
+            return (Number(d.netin || 0) + Number(d.netout || 0)) / (1024 * 1024);
+          },
+        },
+        {
+          label: '磁盘',
+          colorVar: '--warn',
+          getter: (d) => {
+            if (d.diskReadMBps !== undefined || d.diskWriteMBps !== undefined) {
+              return Number(d.diskReadMBps || 0) + Number(d.diskWriteMBps || 0);
+            }
+            if (d.diskReadMbps !== undefined || d.diskWriteMbps !== undefined) {
+              return Number(d.diskReadMbps || 0) + Number(d.diskWriteMbps || 0);
+            }
+            return (Number(d.diskread || 0) + Number(d.diskwrite || 0)) / (1024 * 1024);
+          },
+        },
+        { unit: 'MB/s', fixedMax: null, emptyText: '暂无网络 / 磁盘 I/O 数据' }
+      );
+    }
+
+    async function loadIsoListForNode() {
+      if (isoOptions !== null) return isoOptions;
+      const isoStorages = getOnlineStoragesByContent('iso').filter((s) => !s.node || s.node === vm.node);
+      const out = [];
+      await Promise.all(
+        isoStorages.map(async (st) => {
+          try {
+            const url = withHostQuery(
+              `/api/pve/nodes/${encodeURIComponent(vm.node)}/storage/${encodeURIComponent(st.storage)}/content?content=iso`,
+              hostId
+            );
+            const res = await apiGet(url);
+            const items = normalizeArrayResponse(res, 'items', 'content', 'files', 'data');
+            items.forEach((it) => {
+              if (it?.volid) out.push({ volid: String(it.volid), storage: st.storage, size: Number(it.size || 0) });
+            });
+          } catch {
+            // ignore individual storage failure
+          }
+        })
+      );
+      isoOptions = out;
+      return out;
+    }
+
+    async function loadBackupsForVm() {
+      if (vmBackups !== null) return vmBackups;
+      const bakStorages = getOnlineStoragesByContent('backup').filter((s) => !s.node || s.node === vm.node);
+      const out = [];
+      await Promise.all(
+        bakStorages.map(async (st) => {
+          try {
+            const url = withHostQuery(
+              `/api/pve/nodes/${encodeURIComponent(vm.node)}/storage/${encodeURIComponent(st.storage)}/content?content=backup`,
+              hostId
+            );
+            const res = await apiGet(url);
+            const items = normalizeArrayResponse(res, 'items', 'content', 'files', 'data');
+            items.forEach((it) => {
+              const bVmid = parseBackupVmid(it);
+              if (bVmid === Number(vm.vmid)) {
+                out.push({ ...it, storage: st.storage, node: vm.node, vmid: bVmid });
+              }
+            });
+          } catch {
+            // ignore
+          }
+        })
+      );
+      out.sort((a, b) => Number(b.ctime || 0) - Number(a.ctime || 0));
+      vmBackups = out;
+      return out;
+    }
 
     async function loadDetail(el) {
       const stage = el?.querySelector('#pve-drawer-stage');
@@ -2107,10 +3115,10 @@ export async function renderView(containerEl, ctx = {}) {
           hostId
         );
         detailData = await apiGet(url);
-        if (drawerClosed || !document.body.contains(el)) return;
+        if (!document.body.contains(el)) return;
         renderDrawerStage(el);
       } catch (err) {
-        if (drawerClosed || !document.body.contains(el)) return;
+        if (!document.body.contains(el)) return;
         stage.innerHTML = emptyStateHtml({
           title: '详情加载失败',
           desc: err?.message || '无法读取虚拟机配置与快照',
@@ -2118,69 +3126,130 @@ export async function renderView(containerEl, ctx = {}) {
       }
     }
 
+    function extractNormalizedDetail() {
+      const d = detailData || {};
+      const cfg = d.config && typeof d.config === 'object' ? d.config : {};
+      const disks = Array.isArray(d.disks) ? d.disks : Array.isArray(cfg.disks) ? cfg.disks : [];
+      const networks = Array.isArray(d.networks)
+        ? d.networks
+        : Array.isArray(d.nics)
+          ? d.nics
+          : Array.isArray(cfg.nics)
+            ? cfg.nics
+            : [];
+      const pciDevices = Array.isArray(d.pciDevices)
+        ? d.pciDevices
+        : Array.isArray(cfg.hostpci)
+          ? cfg.hostpci
+          : [];
+      const rawIps = Array.isArray(d.ips) ? d.ips : Array.isArray(cfg.ips) ? cfg.ips : [];
+      const ipList = [];
+      const seenIp = new Set();
+      rawIps.forEach((item) => {
+        const ipStr = typeof item === 'string' ? item.trim() : String(item?.ip || '').trim();
+        if (!ipStr || seenIp.has(ipStr)) return;
+        seenIp.add(ipStr);
+        ipList.push({
+          ip: ipStr,
+          iface: typeof item === 'object' ? String(item.interface || item.iface || '') : '',
+        });
+      });
+      const hintIp = String(d.ipHint || vm.ipHint || '').trim();
+      if (hintIp && !seenIp.has(hintIp)) {
+        seenIp.add(hintIp);
+        ipList.push({ ip: hintIp, iface: 'hint' });
+      }
+      return {
+        guest: d.guest || d || vm,
+        disks,
+        networks,
+        pciDevices,
+        ipList,
+        cores: Number(d.cores || cfg.cores || vm.cpus || 1),
+        sockets: Number(d.sockets || cfg.sockets || 1),
+        memoryMb: Number(d.memoryMb || cfg.memoryMb || Math.round(Number(vm.maxmem || 0) / (1024 * 1024)) || 1024),
+        onboot: Boolean(d.onboot ?? cfg.onboot),
+        ostype: String(d.ostype || cfg.ostype || (isQemu ? 'l26' : 'Linux Container')),
+        bios: String(d.bios || cfg.bios || ''),
+        tags: String(d.tags ?? vm.tags ?? ''),
+        description: String(d.description ?? cfg.description ?? ''),
+        snapshots: Array.isArray(d.snapshots) ? d.snapshots : [],
+        detailCaps: d.capabilities || caps,
+      };
+    }
+
     function renderDrawerStage(el) {
       const stage = el?.querySelector('#pve-drawer-stage');
       if (!stage || !detailData) return;
 
-      const guest = detailData.guest || vm;
-      const cfg = detailData.config || {};
-      const snapshots = Array.isArray(detailData.snapshots) ? detailData.snapshots : [];
+      const info = extractNormalizedDetail();
+      const effectiveCaps = {
+        ...caps,
+        ...(info.detailCaps || {}),
+      };
 
-      if (activeTab === 'hardware') {
-        const disks = Array.isArray(cfg.disks) ? cfg.disks : [];
-        const nics = Array.isArray(cfg.nics) ? cfg.nics : [];
-        const hostpci = Array.isArray(cfg.hostpci) ? cfg.hostpci : [];
-        const ips = Array.from(
-          new Set([
-            ...(Array.isArray(cfg.ips) ? cfg.ips : []),
-            ...(guest.ipHint ? [guest.ipHint] : []),
-          ].filter(Boolean))
+      /* ---- Subtab 1: 概览与监控 ---- */
+      if (activeTab === 'overview') {
+        const hasGpuPci = info.pciDevices.some((p) =>
+          /gpu|amd|vga|radeon|nvidia|0300|pcie/i.test(String(typeof p === 'string' ? p : JSON.stringify(p)))
         );
-        const hasGpuPci = hostpci.some((p) => /gpu|amd|vga|radeon|nvidia|0300|pcie/i.test(String(typeof p === 'string' ? p : JSON.stringify(p))));
 
         stage.innerHTML = `
           <div style="display:flex;flex-direction:column;gap:16px;">
             <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;">
               <div class="stat-mini">
                 <span class="stat-mini-label">处理器拓扑</span>
-                <span class="stat-mini-value">${esc(cfg.sockets || 1)} × ${esc(cfg.cores || guest.cpus || 1)} 核</span>
+                <span class="stat-mini-value">${esc(info.sockets)} × ${esc(info.cores)} 核</span>
               </div>
               <div class="stat-mini">
                 <span class="stat-mini-label">分配内存</span>
-                <span class="stat-mini-value">${cfg.memoryMb ? `${esc(cfg.memoryMb)} MB` : esc(fmtBytes(guest.maxmem))}</span>
+                <span class="stat-mini-value">${esc(info.memoryMb)} MB <span class="muted" style="font-size:12px;">(${(info.memoryMb / 1024).toFixed(1)} GiB)</span></span>
               </div>
               <div class="stat-mini">
                 <span class="stat-mini-label">开机自启 / 保护</span>
-                <span class="stat-mini-value" style="font-size:14px;">
-                  ${cfg.onboot ? '开机自启' : '手动启动'} · ${cfg.protection || vm.protected ? '已保护' : '标准'}
-                </span>
+                <span class="stat-mini-value" style="font-size:14px;">${info.onboot ? '开机自启' : '手动启动'} · ${vm.protected ? '已保护' : '标准'}</span>
               </div>
               <div class="stat-mini">
-                <span class="stat-mini-label">系统类型 (OS Type)</span>
-                <span class="stat-mini-value" style="font-size:14px;">${esc(cfg.ostype || (vm.type === 'lxc' ? 'Linux Container' : 'l26'))}</span>
+                <span class="stat-mini-label">系统类型 / 固件</span>
+                <span class="stat-mini-value" style="font-size:14px;">${esc(info.ostype)}${info.bios ? ` · ${esc(info.bios.toUpperCase())}` : ''}</span>
               </div>
             </div>
 
             ${
-              hostpci.length
+              info.pciDevices.length
                 ? `
                   <div class="pve-pci-warn">
                     <div style="display:flex;align-items:center;gap:8px;font-weight:700;color:var(--warn-text);">
                       ${ICONS.shieldAlert}
-                      <span>检测到 PCI / 硬件直通设备 (${hostpci.length})</span>
+                      <span>PCI 硬件直通设备清单 (${info.pciDevices.length})</span>
                     </div>
                     <p style="font-size:12px;color:var(--text-secondary);margin-top:5px;line-height:1.55;">
                       ${
                         hasGpuPci
-                          ? '包含 GPU / AMD 显卡直通设备：关机或重启请务必优先使用「优雅关机」，避免强制断电或硬件重置引发宿主机 PCI Reset Bug。'
+                          ? '检测到 GPU / PCIe 硬件直通设备：关机或重启请务必优先使用「优雅关机」，避免强制断电触发宿主机 PCI Reset Bug。'
                           : '挂载了物理 PCI 直通设备：请优先执行优雅关机，并注意直通虚拟机通常不支持带内存状态快照。'
                       }
                     </p>
                     <div class="pve-pci-list">
-                      ${hostpci
+                      ${info.pciDevices
                         .map((item) => {
-                          const label = typeof item === 'string' ? item : `${item.key || item.id || 'hostpci'}: ${item.value || item.device || JSON.stringify(item)}`;
-                          return `<div class="mono pve-pci-item">${esc(label)}</div>`;
+                          if (typeof item === 'string') {
+                            return `<div class="mono pve-pci-item">${esc(item)}</div>`;
+                          }
+                          const keyName = item.key || 'hostpci';
+                          const devId = item.deviceId || item.device || item.value || '';
+                          return `
+                            <div class="pve-pci-item pve-pci-item-rich">
+                              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                <span class="badge badge-warn mono" style="padding:1px 7px;font-size:10.5px;">${esc(keyName)}</span>
+                                <span class="mono" style="font-weight:700;font-size:12px;">${esc(devId)}</span>
+                                ${item.pcie ? `<span class="badge badge-indigo mono" style="padding:1px 6px;font-size:10px;">PCIe</span>` : ''}
+                                ${item.romfile ? `<span class="badge badge-neutral mono" style="padding:1px 6px;font-size:10px;">romfile=${esc(item.romfile)}</span>` : ''}
+                                ${item.rombar === false ? `<span class="badge badge-neutral mono" style="padding:1px 6px;font-size:10px;">rombar=0</span>` : ''}
+                                ${item.mdev ? `<span class="badge badge-teal mono" style="padding:1px 6px;font-size:10px;">mdev=${esc(item.mdev)}</span>` : ''}
+                              </div>
+                            </div>
+                          `;
                         })
                         .join('')}
                     </div>
@@ -2189,88 +3258,395 @@ export async function renderView(containerEl, ctx = {}) {
                 : ''
             }
 
+            <!-- Single-VM RRD Trends -->
+            <div class="mesh-inset-group">
+              <div class="mesh-inset-header" style="margin-bottom:8px;">
+                <span class="mesh-inset-title">单机性能监控趋势 (RRD)</span>
+                <div class="seg-control pve-mini-seg" id="pve-guest-rrd-tf">
+                  ${Object.entries(TIMEFRAME_LABELS)
+                    .map(
+                      ([tf, lbl]) =>
+                        `<button type="button" class="${guestRrdTimeframe === tf ? 'active' : ''}" data-guest-rrd-tf="${tf}">${esc(lbl)}</button>`
+                    )
+                    .join('')}
+                </div>
+              </div>
+              <div id="pve-guest-rrd-wrap"></div>
+            </div>
+
+            <!-- IP Addresses -->
             <div class="mesh-inset-group">
               <div class="mesh-inset-header">
-                <span class="mesh-inset-title">关联 IP 清单 (${ips.length})</span>
+                <span class="mesh-inset-title">关联 IP 清单 (${info.ipList.length})</span>
               </div>
               <div class="mesh-inset-card">
                 ${
-                  ips.length
-                    ? ips
+                  info.ipList.length
+                    ? info.ipList
                         .map(
-                          (ip) => `
+                          (item) => `
                             <div class="mesh-ip-list-row">
-                              <span class="mesh-ip-list-val">${esc(ip)}</span>
-                              <button type="button" class="btn btn-tonal btn-sm" data-drawer-copy="${esc(ip)}">${ICONS.copy}<span>复制</span></button>
+                              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                                <span class="mesh-ip-list-val">${esc(item.ip)}</span>
+                                ${item.iface ? `<span class="badge badge-neutral mono" style="font-size:10px;padding:1px 6px;">${esc(item.iface)}</span>` : ''}
+                              </div>
+                              <button type="button" class="btn btn-tonal btn-sm" data-drawer-copy="${esc(item.ip)}">${ICONS.copy}<span>复制</span></button>
                             </div>
                           `
                         )
                         .join('')
-                    : `<div class="mesh-inset-row"><span class="muted">未检测到 IP（可安装 QEMU Guest Agent 或在 PVE 主机配置中补充静态 IP 映射）</span></div>`
+                    : `<div class="mesh-inset-row"><span class="muted">未检测到 IP（可安装 QEMU Guest Agent 或在主机配置中补充静态映射）</span></div>`
                 }
               </div>
             </div>
 
+            <!-- Disks & NICs Compact Readout -->
             <div class="mesh-inset-group">
               <div class="mesh-inset-header">
-                <span class="mesh-inset-title">磁盘存储清单 (${disks.length})</span>
+                <span class="mesh-inset-title">磁盘与网络摘要</span>
               </div>
               <div class="mesh-inset-card">
-                ${
-                  disks.length
-                    ? disks
-                        .map((d) => {
-                          const k = typeof d === 'string' ? d.split(':')[0] : d.key || d.bus || 'disk';
-                          const v = typeof d === 'string' ? d.slice(k.length + 1).trim() || d : d.value || d.spec || d.volume || '';
-                          return `
-                            <div class="mesh-inset-row">
-                              <span class="mesh-inset-key mono">${esc(k)}</span>
-                              <span class="mesh-inset-val mono" style="word-break:break-all;font-size:11.5px;">${esc(v)}</span>
-                            </div>
-                          `;
-                        })
-                        .join('')
-                    : `<div class="mesh-inset-row"><span class="muted">无磁盘明细信息</span></div>`
-                }
-              </div>
-            </div>
-
-            <div class="mesh-inset-group">
-              <div class="mesh-inset-header">
-                <span class="mesh-inset-title">网卡与 MAC (${nics.length})</span>
-              </div>
-              <div class="mesh-inset-card">
-                ${
-                  nics.length
-                    ? nics
-                        .map((n) => {
-                          const k = typeof n === 'string' ? n.split(':')[0] : n.key || n.name || 'net';
-                          const v = typeof n === 'string' ? n.slice(k.length + 1).trim() || n : n.value || n.spec || [n.model, n.mac, n.bridge].filter(Boolean).join(', ');
-                          return `
-                            <div class="mesh-inset-row">
-                              <span class="mesh-inset-key mono">${esc(k)}</span>
-                              <span class="mesh-inset-val mono" style="word-break:break-all;font-size:11.5px;">${esc(v)}</span>
-                            </div>
-                          `;
-                        })
-                        .join('')
-                    : `<div class="mesh-inset-row"><span class="muted">无网卡明细信息</span></div>`
-                }
+                ${info.disks
+                  .map((d) => {
+                    const k = typeof d === 'string' ? d.split(':')[0] : d.key || 'disk';
+                    const v = typeof d === 'string' ? d.slice(k.length + 1).trim() || d : d.raw || d.volume || '';
+                    return `
+                      <div class="mesh-inset-row">
+                        <span class="mesh-inset-key mono">${esc(k)}</span>
+                        <span class="mesh-inset-val mono" style="word-break:break-all;font-size:11.5px;">${esc(v)}</span>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+                ${info.networks
+                  .map((n) => {
+                    const k = typeof n === 'string' ? n.split(':')[0] : n.key || 'net';
+                    const v = typeof n === 'string' ? n.slice(k.length + 1).trim() || n : n.raw || [n.model, n.mac, n.bridge].filter(Boolean).join(', ');
+                    return `
+                      <div class="mesh-inset-row">
+                        <span class="mesh-inset-key mono">${esc(k)}</span>
+                        <span class="mesh-inset-val mono" style="word-break:break-all;font-size:11.5px;">${esc(v)}</span>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+                ${!info.disks.length && !info.networks.length ? `<div class="mesh-inset-row"><span class="muted">无硬件明细</span></div>` : ''}
               </div>
             </div>
           </div>
         `;
 
+        bindSegmentedIndicators(stage);
+        stage.querySelectorAll('[data-guest-rrd-tf]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const tf = btn.getAttribute('data-guest-rrd-tf') || 'hour';
+            stage.querySelectorAll('[data-guest-rrd-tf]').forEach((b) => {
+              b.classList.toggle('active', b.getAttribute('data-guest-rrd-tf') === tf);
+            });
+            bindSegmentedIndicators(stage);
+            loadGuestRrd(el, tf);
+          });
+        });
         stage.querySelectorAll('[data-drawer-copy]').forEach((btn) => {
           btn.addEventListener('click', () => {
             const val = btn.getAttribute('data-drawer-copy') || '';
             if (val) copyText(val, `已复制 ${val}`);
           });
         });
-      } else {
-        // Snapshots Tab
-        const isQemu = String(vm.type || 'qemu').toLowerCase() === 'qemu';
-        const filteredSnaps = snapshots.filter((s) => s.name !== 'current');
+
+        loadGuestRrd(el, guestRrdTimeframe);
+        return;
+      }
+
+      /* ---- Subtab 2: 资源配置 ---- */
+      if (activeTab === 'config') {
+        const canCfg = Boolean(effectiveCaps.canConfig);
+        const disabledAttr = !canCfg ? 'disabled title="当前 API Token 缺少 VM.Config.* 配置权限"' : '';
+        const cdromDisk = info.disks.find((d) => d.media === 'cdrom' || d.key === 'ide2' || String(d.raw || '').includes('media=cdrom'));
+        const curIso = cdromDisk ? String(cdromDisk.volume || 'none') : 'none';
+        const resizableDisks = info.disks.filter((d) => {
+          const k = String(d.key || '');
+          const isCd = d.media === 'cdrom' || String(d.raw || '').includes('media=cdrom');
+          if (isCd) return false;
+          if (/^(efidisk|tpmstate|unused)/i.test(k)) return false;
+          return /^(scsi|virtio|ide|sata|mp)\d+$|^rootfs$/i.test(k);
+        });
+        const net0 = info.networks.find((n) => n.key === 'net0') || info.networks[0] || null;
+        const net0Disconnected = net0 ? /link_down=1/i.test(String(net0.raw || '')) || Boolean(net0.linkDown) : false;
+        const net0Vlan = net0 ? String(net0.tag || '') : '';
+
+        stage.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:18px;">
+            <form id="pveGuestConfigForm" class="tonal-panel" style="display:flex;flex-direction:column;gap:14px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <span style="font-size:14px;font-weight:700;">计算与基础参数</span>
+                ${!canCfg ? badgeHtml('只读 · 缺少 VM.Config.* 权限', 'warn') : badgeHtml('可实时调整', 'ok')}
+              </div>
+
+              <div class="form-grid">
+                <div class="field">
+                  <label for="pveCfgCores"><span>CPU 核数 (Cores)</span></label>
+                  <input id="pveCfgCores" type="number" min="1" max="128" step="1" value="${esc(info.cores)}" ${disabledAttr} />
+                </div>
+                <div class="field">
+                  <label for="pveCfgMem">
+                    <span>内存 (MB)</span>
+                    <span class="hint mono" id="pveCfgMemPreview">= ${(info.memoryMb / 1024).toFixed(2)} GiB</span>
+                  </label>
+                  <input id="pveCfgMem" type="number" min="128" max="524288" step="128" value="${esc(info.memoryMb)}" ${disabledAttr} />
+                </div>
+                <div class="field field-full">
+                  <div class="field-inline" style="background:var(--bg-card);">
+                    <div>
+                      <div style="font-size:12.5px;font-weight:600;">宿主机开机自动启动 (Start at boot)</div>
+                      <div class="muted" style="font-size:11.5px;">PVE 宿主机重启后自动拉起此节点</div>
+                    </div>
+                    <label class="switch">
+                      <input type="checkbox" id="pveCfgOnboot" ${info.onboot ? 'checked' : ''} ${disabledAttr} />
+                      <span class="switch-thumb"></span>
+                    </label>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="pveCfgTags"><span>标签 (Tags)</span><span class="hint">分号或逗号分隔</span></label>
+                  <input id="pveCfgTags" type="text" value="${esc(info.tags)}" placeholder="core;network" ${disabledAttr} />
+                </div>
+                <div class="field">
+                  <label for="pveCfgDesc"><span>备注说明</span></label>
+                  <input id="pveCfgDesc" type="text" value="${esc(info.description)}" placeholder="用途与维护备忘" ${disabledAttr} />
+                </div>
+
+                ${
+                  isQemu
+                    ? `
+                      <div class="field field-full">
+                        <label for="pveCfgIso">
+                          <span>光驱 ISO 挂载 / 弹出 (${esc(cdromDisk?.key || 'ide2')})</span>
+                          <span class="hint mono">${esc(curIso === 'none' ? '未挂载' : shortVolName(curIso))}</span>
+                        </label>
+                        <select id="pveCfgIso" ${disabledAttr}>
+                          <option value="__unchanged__">保持当前 (${esc(curIso === 'none' ? '空光驱' : shortVolName(curIso))})</option>
+                          <option value="none">⏏ 弹出光驱 (none)</option>
+                        </select>
+                      </div>
+                    `
+                    : ''
+                }
+
+                ${
+                  net0
+                    ? `
+                      <div class="field field-full">
+                        <div class="pve-net-quick-card">
+                          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+                            <div style="font-size:12.5px;font-weight:700;">网卡快捷管理 (${esc(net0.key || 'net0')})</div>
+                            <div class="mono muted" style="font-size:11px;">
+                              ${esc(net0.bridge || 'vmbr0')}${net0.mac ? ` · ${esc(net0.mac)}` : ''}${net0.model ? ` · ${esc(net0.model)}` : ''}
+                            </div>
+                          </div>
+                          <div class="form-grid" style="gap:10px;">
+                            <div class="field">
+                              <label for="pveCfgNetVlan"><span>VLAN Tag（可选）</span></label>
+                              <input id="pveCfgNetVlan" type="number" min="1" max="4094" placeholder="留空不设 VLAN" value="${esc(net0Vlan)}" ${disabledAttr} />
+                            </div>
+                            <div class="field" style="justify-content:flex-end;">
+                              <div class="field-inline" style="background:var(--bg-tonal);height:38px;padding:0 12px;">
+                                <span style="font-size:12px;font-weight:600;">断开网卡 (Link Down)</span>
+                                <label class="switch">
+                                  <input type="checkbox" id="pveCfgNetDown" ${net0Disconnected ? 'checked' : ''} ${disabledAttr} />
+                                  <span class="switch-thumb"></span>
+                                </label>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    `
+                    : ''
+                }
+              </div>
+
+              <div style="display:flex;justify-content:flex-end;gap:8px;align-items:center;">
+                <span class="muted" style="font-size:11.5px;margin-right:auto;">部分 CPU/内存变更可能需要重启虚拟机后生效</span>
+                <button type="submit" class="btn btn-primary btn-sm" id="btnPveCfgSave" ${disabledAttr}>
+                  ${ICONS.check}<span>保存资源配置</span>
+                </button>
+              </div>
+            </form>
+
+            <!-- Online Disk Resize Cards -->
+            <div class="mesh-inset-group">
+              <div class="mesh-inset-header" style="margin-bottom:8px;">
+                <span class="mesh-inset-title">磁盘在线扩容 (${resizableDisks.length})</span>
+                <span class="muted" style="font-size:11.5px;">仅支持向上扩容，安全无损</span>
+              </div>
+              ${
+                resizableDisks.length
+                  ? `
+                    <div class="pve-disk-resize-list">
+                      ${resizableDisks
+                        .map(
+                          (d) => `
+                            <div class="pve-disk-resize-card" data-resize-disk="${esc(d.key)}">
+                              <div class="pve-disk-resize-top">
+                                <div style="display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap;">
+                                  <span class="badge badge-accent mono">${esc(d.key)}</span>
+                                  <span class="mono truncate" style="font-size:12px;font-weight:600;">${esc(d.volume || d.raw)}</span>
+                                </div>
+                                ${d.size ? `<span class="badge badge-neutral mono">当前 ${esc(d.size)}</span>` : ''}
+                              </div>
+                              <div class="pve-disk-resize-actions">
+                                <div class="pve-resize-chips">
+                                  ${['+10G', '+20G', '+50G']
+                                    .map(
+                                      (inc) =>
+                                        `<button type="button" class="btn btn-tonal btn-sm mono" data-disk-quick-inc="${inc}" data-disk-key="${esc(d.key)}" ${disabledAttr}>${inc}</button>`
+                                    )
+                                    .join('')}
+                                </div>
+                                <div class="pve-resize-custom">
+                                  <input type="text" class="mono pve-resize-input" data-disk-custom-input="${esc(d.key)}" placeholder="+10G" ${disabledAttr} />
+                                  <button type="button" class="btn btn-accent-outline btn-sm" data-disk-custom-btn="${esc(d.key)}" ${disabledAttr}>扩容</button>
+                                </div>
+                              </div>
+                            </div>
+                          `
+                        )
+                        .join('')}
+                    </div>
+                  `
+                  : `<div class="tonal-panel muted" style="font-size:12px;">未检测到可在线扩容的虚拟磁盘</div>`
+              }
+            </div>
+          </div>
+        `;
+
+        const memInput = stage.querySelector('#pveCfgMem');
+        const memPreview = stage.querySelector('#pveCfgMemPreview');
+        memInput?.addEventListener('input', () => {
+          const val = Number(memInput.value) || 0;
+          if (memPreview) memPreview.textContent = `= ${(val / 1024).toFixed(2)} GiB`;
+        });
+
+        if (isQemu) {
+          loadIsoListForNode().then((isos) => {
+            const sel = stage.querySelector('#pveCfgIso');
+            if (!sel || !document.body.contains(sel)) return;
+            isos.forEach((iso) => {
+              const opt = document.createElement('option');
+              opt.value = iso.volid;
+              opt.textContent = `[${iso.storage}] ${shortVolName(iso.volid)}${iso.size ? ` (${fmtBytes(iso.size)})` : ''}`;
+              sel.appendChild(opt);
+            });
+          });
+        }
+
+        stage.querySelector('#pveGuestConfigForm')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          if (!canCfg) return;
+          const saveBtn = stage.querySelector('#btnPveCfgSave');
+          const cores = Number(stage.querySelector('#pveCfgCores')?.value);
+          const memory = Number(stage.querySelector('#pveCfgMem')?.value);
+          const onboot = Boolean(stage.querySelector('#pveCfgOnboot')?.checked);
+          const tags = String(stage.querySelector('#pveCfgTags')?.value || '').trim();
+          const description = String(stage.querySelector('#pveCfgDesc')?.value || '').trim();
+
+          const payload = {
+            ...(Number.isFinite(cores) && cores >= 1 ? { cores } : {}),
+            ...(Number.isFinite(memory) && memory >= 128 ? { memory } : {}),
+            onboot,
+            tags,
+            description,
+            ...(hostId ? { hostId } : {}),
+          };
+
+          if (isQemu) {
+            const isoVal = stage.querySelector('#pveCfgIso')?.value || '__unchanged__';
+            if (isoVal !== '__unchanged__') {
+              payload.cdrom = isoVal;
+              payload.cdromDevice = cdromDisk?.key || 'ide2';
+            }
+          }
+
+          if (net0) {
+            const vlanRaw = String(stage.querySelector('#pveCfgNetVlan')?.value || '').trim();
+            payload.net0Disconnect = Boolean(stage.querySelector('#pveCfgNetDown')?.checked);
+            payload.net0Tag = vlanRaw ? Number(vlanRaw) : '';
+          }
+
+          if (saveBtn) {
+            saveBtn.disabled = true;
+            saveBtn.innerHTML = `${ICONS.spinner}<span>保存中…</span>`;
+          }
+          try {
+            const url = withHostQuery(
+              `/api/pve/nodes/${encodeURIComponent(vm.node)}/${encodeURIComponent(vm.type)}/${encodeURIComponent(vm.vmid)}/config`,
+              hostId
+            );
+            await apiPatch(url, payload);
+            toast(`已更新 #${vm.vmid} (${vm.name}) 资源配置`, 'ok');
+            await loadDetail(el);
+            fetchOverview({ silent: true });
+          } catch (err) {
+            toast(err?.message || '保存配置失败', 'danger');
+            if (saveBtn) {
+              saveBtn.disabled = false;
+              saveBtn.innerHTML = `${ICONS.check}<span>保存资源配置</span>`;
+            }
+          }
+        });
+
+        const runDiskResize = async (diskKey, sizeSpec) => {
+          if (!canCfg) return;
+          const clean = String(sizeSpec || '').trim().toUpperCase();
+          if (!/^\+\d+[MGT]$/.test(clean)) {
+            toast('扩容增量格式应为 +10G、+20G 或 +512M', 'warn');
+            return;
+          }
+          const ok = await confirmAction({
+            title: `确认扩容磁盘 ${diskKey} (${clean})？`,
+            message: `将为 #${vm.vmid} (${vm.name}) 的 ${diskKey} 在线增加 ${clean} 容量。扩容后不可直接缩容，且客户机内文件系统可能需扩展分区。`,
+            confirmLabel: `确认扩容 ${clean}`,
+            danger: false,
+          });
+          if (!ok) return;
+          try {
+            const url = withHostQuery(
+              `/api/pve/nodes/${encodeURIComponent(vm.node)}/${encodeURIComponent(vm.type)}/${encodeURIComponent(vm.vmid)}/resize`,
+              hostId
+            );
+            await apiPost(url, { disk: diskKey, size: clean, ...(hostId ? { hostId } : {}) });
+            toast(`磁盘 ${diskKey} 已成功扩容 ${clean}`, 'ok');
+            await loadDetail(el);
+            fetchOverview({ silent: true });
+          } catch (err) {
+            toast(err?.message || '磁盘扩容失败', 'danger');
+          }
+        };
+
+        stage.querySelectorAll('[data-disk-quick-inc]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const inc = btn.getAttribute('data-disk-quick-inc') || '';
+            const dk = btn.getAttribute('data-disk-key') || '';
+            if (dk && inc) runDiskResize(dk, inc);
+          });
+        });
+
+        stage.querySelectorAll('[data-disk-custom-btn]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const dk = btn.getAttribute('data-disk-custom-btn') || '';
+            const inp = stage.querySelector(`[data-disk-custom-input="${CSS.escape(dk)}"]`);
+            const raw = String(inp?.value || '').trim();
+            const normalized = /^\d+$/.test(raw) ? `+${raw}G` : raw.startsWith('+') ? raw : `+${raw}`;
+            if (dk && raw) runDiskResize(dk, normalized);
+          });
+        });
+        return;
+      }
+
+      /* ---- Subtab 3: 快照管理 ---- */
+      if (activeTab === 'snapshots') {
+        const filteredSnaps = info.snapshots.filter((s) => s.name !== 'current');
 
         stage.innerHTML = `
           <div style="display:flex;flex-direction:column;gap:18px;">
@@ -2282,12 +3658,12 @@ export async function renderView(containerEl, ctx = {}) {
                     <span>快照名称</span>
                     <span class="hint">字母开头，仅含字母/数字/_/-</span>
                   </label>
-                  <input id="pveSnapName" type="text" autocomplete="off" placeholder="例如：before_upgrade_2026" maxlength="40" ${!caps.canSnapshot ? 'disabled' : ''} />
+                  <input id="pveSnapName" type="text" autocomplete="off" placeholder="例如：before_upgrade_2026" maxlength="40" ${!effectiveCaps.canSnapshot ? 'disabled' : ''} />
                   <div id="pveSnapNameHint" class="mesh-rename-rule-hint" style="display:none;"></div>
                 </div>
                 <div class="field">
                   <label for="pveSnapDesc"><span>备注说明（可选）</span></label>
-                  <input id="pveSnapDesc" type="text" autocomplete="off" placeholder="记录此次变更背景" ${!caps.canSnapshot ? 'disabled' : ''} />
+                  <input id="pveSnapDesc" type="text" autocomplete="off" placeholder="记录此次变更背景" ${!effectiveCaps.canSnapshot ? 'disabled' : ''} />
                 </div>
                 ${
                   isQemu
@@ -2298,7 +3674,7 @@ export async function renderView(containerEl, ctx = {}) {
                           <div class="muted" style="font-size:11.5px;">开启后可热回滚至当前运行瞬间（直通 PCI 设备建议关闭）</div>
                         </div>
                         <label class="switch">
-                          <input type="checkbox" id="pveSnapVmstate" ${!caps.canSnapshot ? 'disabled' : ''} />
+                          <input type="checkbox" id="pveSnapVmstate" ${!effectiveCaps.canSnapshot ? 'disabled' : ''} />
                           <span class="switch-thumb"></span>
                         </label>
                       </div>
@@ -2306,8 +3682,8 @@ export async function renderView(containerEl, ctx = {}) {
                     : ''
                 }
                 <div style="display:flex;justify-content:flex-end;gap:8px;align-items:center;">
-                  ${!caps.canSnapshot ? `<span class="muted" style="font-size:11.5px;margin-right:auto;">缺少 VM.Snapshot 权限</span>` : ''}
-                  <button type="submit" class="btn btn-primary btn-sm" id="btnPveSnapSubmit" ${!caps.canSnapshot ? 'disabled' : ''}>
+                  ${!effectiveCaps.canSnapshot ? `<span class="muted" style="font-size:11.5px;margin-right:auto;">缺少 VM.Snapshot 权限</span>` : ''}
+                  <button type="submit" class="btn btn-primary btn-sm" id="btnPveSnapSubmit" ${!effectiveCaps.canSnapshot ? 'disabled' : ''}>
                     ${ICONS.camera}<span>创建快照</span>
                   </button>
                 </div>
@@ -2338,8 +3714,8 @@ export async function renderView(containerEl, ctx = {}) {
                                 </div>
                                 ${sn.description ? `<div class="pve-snap-desc">${esc(sn.description)}</div>` : ''}
                                 <div class="pve-snap-actions">
-                                  <button type="button" class="btn btn-tonal btn-sm" data-snap-rollback="${esc(sn.name)}" ${!caps.canSnapshot ? 'disabled title="需要 VM.Snapshot 权限"' : ''}>回滚到此快照</button>
-                                  <button type="button" class="btn btn-danger btn-sm" data-snap-delete="${esc(sn.name)}" ${!caps.canSnapshot ? 'disabled title="需要 VM.Snapshot 权限"' : ''}>删除</button>
+                                  <button type="button" class="btn btn-tonal btn-sm" data-snap-rollback="${esc(sn.name)}" ${!effectiveCaps.canSnapshot ? 'disabled title="需要 VM.Snapshot 权限"' : ''}>回滚到此快照</button>
+                                  <button type="button" class="btn btn-danger btn-sm" data-snap-delete="${esc(sn.name)}" ${!effectiveCaps.canSnapshot ? 'disabled title="需要 VM.Snapshot 权限"' : ''}>删除</button>
                                 </div>
                               </div>
                             </div>
@@ -2365,7 +3741,7 @@ export async function renderView(containerEl, ctx = {}) {
           const val = (nameInput?.value || '').trim();
           if (!val) {
             if (nameHint) nameHint.style.display = 'none';
-            if (submitBtn) submitBtn.disabled = !caps.canSnapshot || true;
+            if (submitBtn) submitBtn.disabled = true;
             return false;
           }
           const ok = SNAP_NAME_REGEX.test(val);
@@ -2376,7 +3752,7 @@ export async function renderView(containerEl, ctx = {}) {
               ? '快照名称符合 PVE 规范 [a-zA-Z][a-zA-Z0-9_-]'
               : '必须以英文字母开头，且仅允许英文字母、数字、下划线 _ 和连字符 -';
           }
-          if (submitBtn) submitBtn.disabled = !caps.canSnapshot || !ok;
+          if (submitBtn) submitBtn.disabled = !effectiveCaps.canSnapshot || !ok;
           return ok;
         };
 
@@ -2385,7 +3761,7 @@ export async function renderView(containerEl, ctx = {}) {
 
         stage.querySelector('#pveCreateSnapForm')?.addEventListener('submit', async (e) => {
           e.preventDefault();
-          if (!caps.canSnapshot || !validateSnapName()) return;
+          if (!effectiveCaps.canSnapshot || !validateSnapName()) return;
           const snapname = nameInput.value.trim();
           const description = (stage.querySelector('#pveSnapDesc')?.value || '').trim();
           const vmstate = Boolean(stage.querySelector('#pveSnapVmstate')?.checked);
@@ -2397,8 +3773,9 @@ export async function renderView(containerEl, ctx = {}) {
               `/api/pve/nodes/${encodeURIComponent(vm.node)}/${encodeURIComponent(vm.type)}/${encodeURIComponent(vm.vmid)}/snapshots`,
               hostId
             );
-            await apiPost(url, { snapname, description, vmstate, ...(hostId ? { hostId } : {}) });
+            const res = await apiPost(url, { snapname, description, vmstate, ...(hostId ? { hostId } : {}) });
             toast(`已提交快照「${snapname}」创建任务`, 'ok');
+            if (res?.upid) showTaskBanner(el, { upid: res.upid, node: vm.node, type: 'qmsnapshot', label: `快照 ${snapname} 创建任务` });
             await loadDetail(el);
           } catch (err) {
             toast(err?.message || '创建快照失败', 'danger');
@@ -2410,7 +3787,7 @@ export async function renderView(containerEl, ctx = {}) {
         stage.querySelectorAll('[data-snap-rollback]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             const snapname = btn.getAttribute('data-snap-rollback') || '';
-            if (!snapname || !caps.canSnapshot) return;
+            if (!snapname || !effectiveCaps.canSnapshot) return;
             const body = { ...(hostId ? { hostId } : {}) };
 
             if (vm.protected) {
@@ -2437,8 +3814,9 @@ export async function renderView(containerEl, ctx = {}) {
                 `/api/pve/nodes/${encodeURIComponent(vm.node)}/${encodeURIComponent(vm.type)}/${encodeURIComponent(vm.vmid)}/snapshots/${encodeURIComponent(snapname)}/rollback`,
                 hostId
               );
-              await apiPost(url, body);
+              const res = await apiPost(url, body);
               toast(`已下发回滚至快照「${snapname}」任务`, 'ok');
+              if (res?.upid) showTaskBanner(el, { upid: res.upid, node: vm.node, type: 'qmrollback', label: `回滚快照 ${snapname}` });
               await loadDetail(el);
               fetchOverview({ silent: true });
             } catch (err) {
@@ -2450,7 +3828,7 @@ export async function renderView(containerEl, ctx = {}) {
         stage.querySelectorAll('[data-snap-delete]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             const snapname = btn.getAttribute('data-snap-delete') || '';
-            if (!snapname || !caps.canSnapshot) return;
+            if (!snapname || !effectiveCaps.canSnapshot) return;
             const ok = await confirmAction({
               title: `删除快照「${snapname}」？`,
               message: '快照删除后无法恢复，但不会影响虚拟机当前运行状态。',
@@ -2472,21 +3850,2688 @@ export async function renderView(containerEl, ctx = {}) {
             }
           });
         });
+        return;
       }
+
+      /* ---- Subtab 4: 备份与克隆 ---- */
+      const backupStorages = getOnlineStoragesByContent('backup').filter((s) => !s.node || s.node === vm.node);
+      const diskStorages = getOnlineStoragesByContent(isQemu ? 'images' : 'rootdir').filter((s) => !s.node || s.node === vm.node);
+      const currentlyRunning = String(info.guest?.status || vm.status || '').toLowerCase() === 'running';
+
+      stage.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:18px;">
+          <!-- 1. Immediate Backup -->
+          <form id="pveDrawerBackupForm" class="tonal-panel" style="display:flex;flex-direction:column;gap:12px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <span style="font-size:14px;font-weight:700;">一键立即备份本机</span>
+              <span class="badge badge-teal mono">vzdump</span>
+            </div>
+            <div class="form-grid">
+              <div class="field field-full">
+                <label for="pveBakStorage"><span>目标备份存储</span></label>
+                <select id="pveBakStorage" ${!backupStorages.length ? 'disabled' : ''}>
+                  ${
+                    backupStorages.length
+                      ? backupStorages
+                          .map((s) => `<option value="${esc(s.storage)}">${esc(s.storage)} (${esc(storageTypeLabel(s.type))} · 可用 ${esc(fmtBytes(s.avail))})</option>`)
+                          .join('')
+                      : '<option value="">无可用的在线备份存储池</option>'
+                  }
+                </select>
+              </div>
+              <div class="field">
+                <label for="pveBakMode"><span>备份模式</span></label>
+                <select id="pveBakMode">
+                  <option value="snapshot" selected>Snapshot（在线快照，推荐）</option>
+                  <option value="suspend">Suspend（短暂停机）</option>
+                  <option value="stop">Stop（停机冷备，最稳妥）</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="pveBakCompress"><span>压缩算法</span></label>
+                <select id="pveBakCompress">
+                  <option value="zstd" selected>ZSTD（极速高压缩，推荐）</option>
+                  <option value="gzip">GZIP（通用）</option>
+                  <option value="lzo">LZO（低 CPU 占用）</option>
+                </select>
+              </div>
+            </div>
+            <div style="display:flex;justify-content:flex-end;">
+              <button type="submit" class="btn btn-primary btn-sm" id="btnPveDrawerBakNow" ${!backupStorages.length ? 'disabled' : ''}>
+                ${ICONS.archive}<span>立即开始备份</span>
+              </button>
+            </div>
+          </form>
+
+          <!-- 2. Existing Backups for this VM -->
+          <div class="mesh-inset-group">
+            <div class="mesh-inset-header" style="margin-bottom:8px;">
+              <span class="mesh-inset-title">本机已有备份</span>
+            </div>
+            <div id="pveDrawerVmBackups" class="mesh-inset-card">
+              <div class="mesh-inset-row"><span class="muted">正在扫描在线备份存储…</span></div>
+            </div>
+          </div>
+
+          <!-- 3. Clone VM/LXC -->
+          <form id="pveDrawerCloneForm" class="tonal-panel" style="display:flex;flex-direction:column;gap:12px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <span style="font-size:14px;font-weight:700;">一键克隆新机器</span>
+              <span class="badge badge-indigo mono">Clone</span>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="pveCloneName"><span>新机器名称 *</span></label>
+                <input id="pveCloneName" type="text" required value="${esc(`${vm.name || `vm-${vm.vmid}`}-clone`)}" placeholder="例如：ubuntu-lab-2" />
+              </div>
+              <div class="field">
+                <label for="pveCloneNewid"><span>目标 VMID（可选）</span></label>
+                <input id="pveCloneNewid" type="number" min="100" max="999999999" placeholder="自动分配" />
+              </div>
+              <div class="field">
+                <label for="pveCloneStorage"><span>目标存储（可选）</span></label>
+                <select id="pveCloneStorage">
+                  <option value="">跟随源存储</option>
+                  ${diskStorages.map((s) => `<option value="${esc(s.storage)}">${esc(s.storage)} (${esc(fmtBytes(s.avail))} 可用)</option>`).join('')}
+                </select>
+              </div>
+              <div class="field" style="justify-content:flex-end;">
+                <div class="field-inline" style="background:var(--bg-card);height:38px;padding:0 12px;">
+                  <span style="font-size:12px;font-weight:600;">完整克隆 (Full Clone)</span>
+                  <label class="switch">
+                    <input type="checkbox" id="pveCloneFull" checked />
+                    <span class="switch-thumb"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+            <div style="display:flex;justify-content:flex-end;">
+              <button type="submit" class="btn btn-accent-outline btn-sm" id="btnPveDrawerClone">
+                ${ICONS.clone}<span>开始克隆</span>
+              </button>
+            </div>
+          </form>
+
+          <!-- 4. Danger Zone: Destroy -->
+          <div class="pve-danger-zone">
+            <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+              <div style="min-width:0;flex:1;">
+                <div style="display:flex;align-items:center;gap:7px;font-weight:700;color:var(--danger-text);font-size:13.5px;">
+                  ${ICONS.shieldAlert}
+                  <span>高危区 · 永久销毁机器</span>
+                </div>
+                <div style="font-size:12px;color:var(--text-secondary);margin-top:4px;line-height:1.55;">
+                  销毁将永久移除 #${esc(vm.vmid)} (${esc(vm.name)}) 的全部虚拟磁盘与配置，操作不可逆。
+                  ${currentlyRunning ? '当前处于运行状态，<strong>请先关机后再销毁</strong>。' : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                class="btn btn-danger btn-sm"
+                id="btnPveDrawerDestroy"
+                ${currentlyRunning ? 'disabled title="请先关机后再销毁"' : ''}
+              >
+                ${ICONS.trash}<span>${currentlyRunning ? '请先关机后再销毁' : '销毁机器'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      // Bind Immediate Backup
+      stage.querySelector('#pveDrawerBackupForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const storage = stage.querySelector('#pveBakStorage')?.value || '';
+        const mode = stage.querySelector('#pveBakMode')?.value || 'snapshot';
+        const compress = stage.querySelector('#pveBakCompress')?.value || 'zstd';
+        if (!storage) {
+          toast('请先选择目标备份存储', 'warn');
+          return;
+        }
+        const btn = stage.querySelector('#btnPveDrawerBakNow');
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = `${ICONS.spinner}<span>提交中…</span>`;
+        }
+        try {
+          const url = withHostQuery(`/api/pve/nodes/${encodeURIComponent(vm.node)}/backup`, hostId);
+          const res = await apiPost(url, {
+            vmid: Number(vm.vmid),
+            storage,
+            mode,
+            compress,
+            ...(hostId ? { hostId } : {}),
+          });
+          toast(`已提交 #${vm.vmid} 备份任务至 ${storage}`, 'ok');
+          if (res?.upid) {
+            showTaskBanner(el, { upid: res.upid, node: vm.node, type: 'vzdump', label: `正在备份 #${vm.vmid} 至 ${storage}` });
+          }
+          vmBackups = null;
+          state.globalBackupsLoadedForHost = null;
+        } catch (err) {
+          toast(err?.message || '触发备份失败', 'danger');
+        } finally {
+          if (btn && document.body.contains(btn)) {
+            btn.disabled = false;
+            btn.innerHTML = `${ICONS.archive}<span>立即开始备份</span>`;
+          }
+        }
+      });
+
+      // Load existing backups for this VM
+      loadBackupsForVm().then((baks) => {
+        const bakBox = stage.querySelector('#pveDrawerVmBackups');
+        if (!bakBox || !document.body.contains(bakBox)) return;
+        if (!baks.length) {
+          bakBox.innerHTML = `<div class="mesh-inset-row"><span class="muted">暂未在在线存储中发现 #${esc(vm.vmid)} 的历史备份包</span></div>`;
+          return;
+        }
+        bakBox.innerHTML = baks
+          .map(
+            (b, idx) => `
+              <div class="pve-drawer-bak-row">
+                <div style="min-width:0;flex:1;">
+                  <div class="mono truncate" style="font-size:12px;font-weight:600;" title="${esc(b.volid)}">${esc(shortVolName(b.volid))}</div>
+                  <div class="muted mono" style="font-size:11px;margin-top:2px;">
+                    ${esc(b.storage)} · ${esc(fmtBytes(b.size))} · ${esc(fmtEpoch(b.ctime))}
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                  <button type="button" class="btn btn-accent-outline btn-sm" data-drawer-bak-restore="${idx}">还原</button>
+                  <button type="button" class="btn btn-danger btn-sm" data-drawer-bak-del="${idx}">删除</button>
+                </div>
+              </div>
+            `
+          )
+          .join('');
+
+        bakBox.querySelectorAll('[data-drawer-bak-restore]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const item = baks[Number(btn.getAttribute('data-drawer-bak-restore'))];
+            if (item) openRestoreBackupModal(item);
+          });
+        });
+        bakBox.querySelectorAll('[data-drawer-bak-del]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const item = baks[Number(btn.getAttribute('data-drawer-bak-del'))];
+            if (!item) return;
+            const ok = await confirmAction({
+              title: '删除此备份归档？',
+              message: `确定永久删除 ${shortVolName(item.volid)}（${fmtBytes(item.size)}）吗？此操作不可恢复。`,
+              confirmLabel: '确认删除',
+              danger: true,
+            });
+            if (!ok) return;
+            try {
+              const delUrl = withHostQuery(
+                `/api/pve/nodes/${encodeURIComponent(item.node || vm.node)}/storage/${encodeURIComponent(item.storage)}/content/${encodeURIComponent(item.volid)}`,
+                hostId
+              );
+              await apiDelete(delUrl);
+              toast('备份归档已删除', 'ok');
+              vmBackups = null;
+              state.globalBackupsLoadedForHost = null;
+              renderDrawerStage(el);
+            } catch (err) {
+              toast(err?.message || '删除备份失败', 'danger');
+            }
+          });
+        });
+      });
+
+      // Bind Clone
+      stage.querySelector('#pveDrawerCloneForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const name = String(stage.querySelector('#pveCloneName')?.value || '').trim();
+        const newidRaw = String(stage.querySelector('#pveCloneNewid')?.value || '').trim();
+        const storage = String(stage.querySelector('#pveCloneStorage')?.value || '').trim();
+        const full = Boolean(stage.querySelector('#pveCloneFull')?.checked);
+        if (!name) {
+          toast('请输入新机器名称', 'warn');
+          return;
+        }
+        const btn = stage.querySelector('#btnPveDrawerClone');
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = `${ICONS.spinner}<span>克隆中…</span>`;
+        }
+        try {
+          const url = withHostQuery(
+            `/api/pve/nodes/${encodeURIComponent(vm.node)}/${encodeURIComponent(vm.type)}/${encodeURIComponent(vm.vmid)}/clone`,
+            hostId
+          );
+          const payload = {
+            name,
+            full,
+            ...(newidRaw ? { newid: Number(newidRaw) } : {}),
+            ...(storage ? { storage } : {}),
+            ...(hostId ? { hostId } : {}),
+          };
+          const res = await apiPost(url, payload);
+          toast(`已提交克隆任务：${name}`, 'ok');
+          if (res?.upid) {
+            showTaskBanner(el, { upid: res.upid, node: vm.node, type: isQemu ? 'qmclone' : 'vzclone', label: `正在克隆为 ${name}` });
+          }
+          setTimeout(() => {
+            if (!destroyed) fetchOverview({ silent: true });
+          }, 1400);
+        } catch (err) {
+          toast(err?.message || '克隆失败', 'danger');
+        } finally {
+          if (btn && document.body.contains(btn)) {
+            btn.disabled = false;
+            btn.innerHTML = `${ICONS.clone}<span>开始克隆</span>`;
+          }
+        }
+      });
+
+      // Bind Destroy
+      stage.querySelector('#btnPveDrawerDestroy')?.addEventListener('click', async () => {
+        if (currentlyRunning) return;
+        const check = await openProtectedLockModal({
+          vm,
+          actionLabel: '永久销毁机器',
+          heading: '危险操作 · 永久销毁确认',
+          bannerTitle: vm.protected ? '核心保护节点销毁拦截' : '不可逆销毁警告',
+          actionDesc: `即将永久删除 #${vm.vmid} (${vm.name}) 及其所有虚拟磁盘与关联配置，删除后无法恢复！`,
+        });
+        if (!check?.confirmed) return;
+
+        try {
+          const url = withHostQuery(
+            `/api/pve/nodes/${encodeURIComponent(vm.node)}/${encodeURIComponent(vm.type)}/${encodeURIComponent(vm.vmid)}`,
+            hostId
+          );
+          await apiDelete(url, {
+            confirmVmName: check.confirmVmName,
+            forceProtected: true,
+            purge: true,
+            ...(hostId ? { hostId } : {}),
+          });
+          toast(`已销毁 #${vm.vmid} (${vm.name})`, 'ok');
+          closeDrawer(false);
+          fetchOverview({ silent: true });
+        } catch (err) {
+          toast(err?.message || '销毁失败', 'danger');
+        }
+      });
     }
 
     await loadDetail(bodyEl);
   }
 
   /* ==========================================================================
-   * 8. Right Drawer 2 — Multi-PVE Host Connection & API Token Config Drawer
+   * 8. Tab 2 — Storage Pools, External NAS Mounting & Content Browser
+   * ========================================================================== */
+  async function ensureStorageTabLoaded(forceReload = false) {
+    renderStoragePane();
+    const curHost = state.activeHostId || 'default';
+    if (forceReload || state.storageConfigsLoadedForHost !== curHost) {
+      state.storageConfigsLoadedForHost = curHost;
+      try {
+        const res = await apiGet(withHostQuery('/api/pve/storages/config', state.activeHostId));
+        state.storageConfigs = normalizeArrayResponse(res, 'storages', 'configs', 'items', 'data');
+      } catch {
+        state.storageConfigs = [];
+      }
+      if (!destroyed && state.mainTab === 'storage') {
+        renderStoragePane();
+      }
+    }
+
+    // Default-select first online storage that has iso/backup/vztmpl
+    const storages = Array.isArray(state.data?.storages) ? state.data.storages : [];
+    if (!state.selectedStorage || !storages.some((s) => s.storage === state.selectedStorage)) {
+      const preferred =
+        storages.find((s) => {
+          const c = parseContentList(s.content);
+          return s.active !== false && s.online !== false && (c.includes('iso') || c.includes('backup') || c.includes('vztmpl'));
+        }) || storages.find((s) => s.active !== false && s.online !== false);
+      if (preferred) {
+        state.selectedStorage = preferred.storage;
+        await loadStorageContent(preferred.storage, preferred.node || getPrimaryNodeName());
+      }
+    } else if (!state.storageContentItems.length && !state.storageContentLoading) {
+      const cur = storages.find((s) => s.storage === state.selectedStorage);
+      if (cur && cur.active !== false && cur.online !== false) {
+        await loadStorageContent(cur.storage, cur.node || getPrimaryNodeName());
+      }
+    }
+  }
+
+  async function loadStorageContent(storageName, nodeName = '') {
+    const targetNode = String(nodeName || getPrimaryNodeName()).trim();
+    if (!storageName || !targetNode) return;
+    state.selectedStorage = storageName;
+    state.storageContentLoading = true;
+    state.storageContentError = '';
+    if (state.mainTab === 'storage') renderStorageContentPanel();
+
+    try {
+      const url = withHostQuery(
+        `/api/pve/nodes/${encodeURIComponent(targetNode)}/storage/${encodeURIComponent(storageName)}/content`,
+        state.activeHostId
+      );
+      const res = await apiGet(url);
+      state.storageContentItems = normalizeArrayResponse(res, 'items', 'content', 'files', 'data').sort(
+        (a, b) => Number(b.ctime || 0) - Number(a.ctime || 0)
+      );
+    } catch (err) {
+      state.storageContentItems = [];
+      state.storageContentError = err?.message || '读取存储内容失败';
+    } finally {
+      state.storageContentLoading = false;
+      if (!destroyed && state.mainTab === 'storage') {
+        renderStorageContentPanel();
+      }
+    }
+  }
+
+  function getMergedStorages() {
+    const liveList = Array.isArray(state.data?.storages) ? state.data.storages : [];
+    const cfgMap = new Map(state.storageConfigs.map((c) => [String(c.storage || c.id || ''), c]));
+    return liveList.map((st) => {
+      const cfg = cfgMap.get(String(st.storage || '')) || {};
+      const type = String(st.type || cfg.type || 'dir');
+      let locationHint = '';
+      if (type === 'cifs') locationHint = [cfg.server ? `//${cfg.server}` : '', cfg.share].filter(Boolean).join('/');
+      else if (type === 'nfs') locationHint = [cfg.server, cfg.export].filter(Boolean).join(':');
+      else if (type === 'pbs') locationHint = [cfg.server, cfg.datastore].filter(Boolean).join(' / ');
+      else if (cfg.path) locationHint = String(cfg.path);
+      else if (cfg.thinpool) locationHint = `${cfg.vgname || 'pve'}/${cfg.thinpool}`;
+
+      return {
+        ...cfg,
+        ...st,
+        type,
+        locationHint,
+        isBuiltin: Boolean(cfg.builtin) || BUILTIN_STORAGES.has(String(st.storage || '')),
+        contentList: parseContentList(st.content || cfg.content),
+      };
+    });
+  }
+
+  function renderStoragePane() {
+    const pane = containerEl.querySelector('#pve-storage-pane');
+    if (!pane) return;
+
+    const storages = getMergedStorages();
+
+    pane.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:18px;">
+        <section>
+          <div class="section-head">
+            <div class="section-head-left">
+              <div class="section-title">
+                <span>存储池与外置盘</span>
+                <span class="badge badge-teal mono">${storages.length} 个存储池</span>
+              </div>
+              <div class="section-sub">统一管理本地盘、SMB/NFS 外置 NAS 与 PBS 备份库，支持扫描共享、浏览镜像与远程拉取 ISO</div>
+            </div>
+            <div class="section-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="btnPveAddStorage">
+                ${ICONS.plus}<span>添加外置存储</span>
+              </button>
+              <button type="button" class="btn btn-tonal btn-sm" id="btnPveRefreshStorage">
+                ${ICONS.refresh}<span>刷新存储</span>
+              </button>
+            </div>
+          </div>
+
+          ${
+            storages.length
+              ? `
+                <div class="bento-grid-3">
+                  ${storages
+                    .map((st) => {
+                      const active = st.active !== false && st.online !== false;
+                      const usedPct = Math.max(0, Math.min(100, Number(st.usedPct) || (st.total ? (st.used / st.total) * 100 : 0)));
+                      const barCls = !active ? 'danger' : usedPct >= 90 ? 'danger' : usedPct >= 75 ? 'warn' : '';
+                      const isSelected = st.storage === state.selectedStorage;
+
+                      return `
+                        <article class="bento-card pve-storage-card ${active ? '' : 'is-offline'} ${isSelected ? 'is-selected' : ''}">
+                          <div class="pve-storage-top">
+                            <div style="min-width:0;flex:1;">
+                              <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                                <span style="font-size:15px;font-weight:700;color:var(--text-primary);">${esc(st.storage)}</span>
+                                <span class="badge badge-indigo mono">${esc(storageTypeLabel(st.type))}</span>
+                                ${!active ? badgeHtml('离线', 'danger') : badgeHtml('在线', 'ok')}
+                              </div>
+                              <div class="muted mono truncate" style="font-size:11.5px;margin-top:4px;" title="${esc(st.locationHint || st.node || '')}">
+                                ${esc(st.locationHint || `宿主机 ${st.node || '—'}`)}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div class="tonal-panel" style="padding:11px 13px;">
+                            <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:6px;">
+                              <span class="mono" style="font-weight:600;">${active ? `${esc(fmtBytes(st.used))} / ${esc(fmtBytes(st.total))}` : '不可达 / 未挂载'}</span>
+                              <span class="mono muted">${active ? `${Math.round(usedPct)}%` : 'OFF'}</span>
+                            </div>
+                            <div class="progress-bar">
+                              <div class="progress-fill ${barCls}" style="width:${active ? Math.round(usedPct) : 0}%;"></div>
+                            </div>
+                            <div style="display:flex;justify-content:space-between;font-size:11px;margin-top:6px;">
+                              <span class="muted">剩余可用</span>
+                              <span class="mono">${active ? esc(fmtBytes(st.avail)) : '—'}</span>
+                            </div>
+                          </div>
+
+                          ${
+                            st.contentList.length
+                              ? `<div class="chip-row">${st.contentList.map((tag) => `<span class="badge badge-neutral" style="padding:2px 8px;font-size:10.5px;">${esc(contentTypeLabel(tag))}</span>`).join('')}</div>`
+                              : ''
+                          }
+
+                          <div class="pve-storage-actions">
+                            <button type="button" class="btn ${isSelected ? 'btn-primary' : 'btn-accent-outline'} btn-sm" data-st-browse="${esc(st.storage)}" data-st-node="${esc(st.node || '')}" ${!active ? 'disabled' : ''}>
+                              ${ICONS.folder}<span>${isSelected ? '当前浏览' : '浏览内容'}</span>
+                            </button>
+                            <button type="button" class="btn btn-tonal btn-sm" data-st-edit="${esc(st.storage)}">编辑</button>
+                            ${
+                              !st.isBuiltin
+                                ? `<button type="button" class="btn btn-danger btn-sm" data-st-remove="${esc(st.storage)}">移除</button>`
+                                : ''
+                            }
+                          </div>
+                        </article>
+                      `;
+                    })
+                    .join('')}
+                </div>
+              `
+              : `<section class="bento-card">${emptyStateHtml({ title: '暂无存储池信息', desc: '请确认 API Token 具备 Datastore.Audit 权限，或点击右上角添加外置存储' })}</section>`
+          }
+        </section>
+
+        <section id="pve-storage-browser-host"></section>
+      </div>
+    `;
+
+    pane.querySelector('#btnPveAddStorage')?.addEventListener('click', () => openAddStorageDrawer());
+    pane.querySelector('#btnPveRefreshStorage')?.addEventListener('click', async () => {
+      state.storageConfigsLoadedForHost = null;
+      await fetchOverview({ silent: true });
+      await ensureStorageTabLoaded(true);
+      toast('存储池列表已刷新', 'ok');
+    });
+
+    pane.querySelectorAll('[data-st-browse]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const name = btn.getAttribute('data-st-browse') || '';
+        const node = btn.getAttribute('data-st-node') || getPrimaryNodeName();
+        if (!name) return;
+        state.selectedStorage = name;
+        renderStoragePane();
+        loadStorageContent(name, node);
+        pane.querySelector('#pve-storage-browser-host')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    });
+
+    pane.querySelectorAll('[data-st-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const name = btn.getAttribute('data-st-edit') || '';
+        const st = storages.find((x) => x.storage === name);
+        if (st) openEditStorageDrawer(st);
+      });
+    });
+
+    pane.querySelectorAll('[data-st-remove]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const name = btn.getAttribute('data-st-remove') || '';
+        if (!name) return;
+        const ok = await confirmAction({
+          title: `移除外置存储「${name}」？`,
+          message: '此操作仅解除 PVE 的存储挂载配置，不会删除您 NAS / 外置硬盘上的任何底层数据。确定继续吗？',
+          confirmLabel: '确认解除挂载',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          await apiDelete(withHostQuery(`/api/pve/storages/${encodeURIComponent(name)}`, state.activeHostId));
+          toast(`已解除存储「${name}」挂载配置`, 'ok');
+          if (state.selectedStorage === name) {
+            state.selectedStorage = '';
+            state.storageContentItems = [];
+          }
+          state.storageConfigsLoadedForHost = null;
+          await fetchOverview({ silent: true });
+          await ensureStorageTabLoaded(true);
+        } catch (err) {
+          toast(err?.message || '移除存储失败', 'danger');
+        }
+      });
+    });
+
+    renderStorageContentPanel();
+  }
+
+  function renderStorageContentPanel() {
+    const host = containerEl.querySelector('#pve-storage-browser-host');
+    if (!host) return;
+
+    const storages = getMergedStorages();
+    const curSt = storages.find((s) => s.storage === state.selectedStorage) || null;
+    if (!curSt) {
+      host.innerHTML = '';
+      return;
+    }
+
+    const canDownloadIso = curSt.contentList.includes('iso') || curSt.contentList.includes('vztmpl');
+    const items = Array.isArray(state.storageContentItems) ? state.storageContentItems : [];
+    const filtered = items.filter((it) => {
+      const c = String(it.content || '').toLowerCase();
+      if (state.storageContentFilter === 'all') return true;
+      if (state.storageContentFilter === 'images') return c === 'images' || c === 'rootdir';
+      return c === state.storageContentFilter;
+    });
+
+    const cnt = {
+      all: items.length,
+      iso: items.filter((i) => String(i.content).toLowerCase() === 'iso').length,
+      backup: items.filter((i) => String(i.content).toLowerCase() === 'backup').length,
+      vztmpl: items.filter((i) => String(i.content).toLowerCase() === 'vztmpl').length,
+      images: items.filter((i) => ['images', 'rootdir'].includes(String(i.content).toLowerCase())).length,
+    };
+
+    host.innerHTML = `
+      <section class="band-flush">
+        <div class="toolbar">
+          <div class="toolbar-group" style="flex:1;min-width:220px;">
+            <span style="font-weight:700;font-size:14px;">存储内容浏览 · <span class="mono text-accent">${esc(curSt.storage)}</span></span>
+            <div class="filter-pills">
+              ${[
+                ['all', '全部'],
+                ['iso', 'ISO 镜像'],
+                ['backup', '备份包'],
+                ['vztmpl', 'CT 模板'],
+                ['images', '虚拟磁盘'],
+              ]
+                .map(
+                  ([k, lbl]) =>
+                    `<button type="button" class="pill ${state.storageContentFilter === k ? 'active' : ''}" data-st-content-filter="${k}">${esc(lbl)} <span class="count">${cnt[k]}</span></button>`
+                )
+                .join('')}
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            ${
+              canDownloadIso
+                ? `<button type="button" class="btn btn-primary btn-sm" id="btnPveDownloadIso">${ICONS.download}<span>从 URL 拉取 ISO</span></button>`
+                : ''
+            }
+            <button type="button" class="btn btn-tonal btn-sm" id="btnPveReloadStContent">${ICONS.refresh}<span>刷新目录</span></button>
+          </div>
+        </div>
+
+        ${
+          state.storageContentLoading
+            ? `<div style="padding:28px;text-align:center;" class="muted">正在扫描 ${esc(curSt.storage)} 内容列表…</div>`
+            : state.storageContentError
+              ? emptyStateHtml({ title: '无法读取存储内容', desc: state.storageContentError })
+              : filtered.length
+                ? `
+                  <div class="table-wrap">
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th>文件 / 卷标识</th>
+                          <th>类型</th>
+                          <th>大小</th>
+                          <th>创建时间</th>
+                          <th style="text-align:right;">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${filtered
+                          .map((it, idx) => {
+                            const cType = String(it.content || '').toLowerCase();
+                            const canDelete = ['iso', 'vztmpl', 'backup'].includes(cType);
+                            const tone =
+                              cType === 'iso'
+                                ? 'accent'
+                                : cType === 'backup'
+                                  ? 'teal'
+                                  : cType === 'vztmpl'
+                                    ? 'indigo'
+                                    : 'neutral';
+                            return `
+                              <tr>
+                                <td>
+                                  <div class="mono" style="font-size:12.5px;font-weight:600;color:var(--text-primary);word-break:break-all;">${esc(shortVolName(it.volid))}</div>
+                                  <div class="muted mono" style="font-size:10.5px;margin-top:2px;word-break:break-all;">${esc(it.volid)}</div>
+                                </td>
+                                <td>${badgeHtml(contentTypeLabel(cType), tone)}</td>
+                                <td class="mono" style="font-size:12px;">${esc(fmtBytes(it.size))}</td>
+                                <td class="mono muted" style="font-size:12px;">${esc(fmtEpoch(it.ctime))}</td>
+                                <td style="text-align:right;">
+                                  <div class="table-actions">
+                                    ${
+                                      cType === 'backup'
+                                        ? `<button type="button" class="btn btn-accent-outline btn-sm" data-st-vol-restore="${idx}">还原</button>`
+                                        : ''
+                                    }
+                                    ${
+                                      canDelete
+                                        ? `<button type="button" class="btn btn-danger btn-sm" data-st-vol-del="${idx}">删除</button>`
+                                        : `<span class="muted" style="font-size:11px;">关联磁盘</span>`
+                                    }
+                                  </div>
+                                </td>
+                              </tr>
+                            `;
+                          })
+                          .join('')}
+                      </tbody>
+                    </table>
+                  </div>
+                `
+                : emptyStateHtml({
+                    title: '当前分类下暂无文件',
+                    desc: canDownloadIso ? '可点击右上角「从 URL 拉取 ISO」直接下载系统安装镜像' : '该存储池暂未发现匹配类型的文件',
+                  })
+        }
+      </section>
+    `;
+
+    host.querySelectorAll('[data-st-content-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.storageContentFilter = btn.getAttribute('data-st-content-filter') || 'all';
+        renderStorageContentPanel();
+      });
+    });
+
+    host.querySelector('#btnPveReloadStContent')?.addEventListener('click', () => {
+      loadStorageContent(curSt.storage, curSt.node || getPrimaryNodeName());
+    });
+
+    host.querySelector('#btnPveDownloadIso')?.addEventListener('click', () => {
+      openDownloadIsoModal(curSt);
+    });
+
+    host.querySelectorAll('[data-st-vol-restore]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const item = filtered[Number(btn.getAttribute('data-st-vol-restore'))];
+        if (item) {
+          openRestoreBackupModal({
+            ...item,
+            storage: curSt.storage,
+            node: curSt.node || getPrimaryNodeName(),
+          });
+        }
+      });
+    });
+
+    host.querySelectorAll('[data-st-vol-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const item = filtered[Number(btn.getAttribute('data-st-vol-del'))];
+        if (!item) return;
+        const ok = await confirmAction({
+          title: `删除文件「${shortVolName(item.volid)}」？`,
+          message: `将从存储池 ${curSt.storage} 永久删除该文件（${fmtBytes(item.size)}），操作不可恢复。`,
+          confirmLabel: '确认删除',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          const url = withHostQuery(
+            `/api/pve/nodes/${encodeURIComponent(curSt.node || getPrimaryNodeName())}/storage/${encodeURIComponent(curSt.storage)}/content/${encodeURIComponent(item.volid)}`,
+            state.activeHostId
+          );
+          await apiDelete(url);
+          toast(`已删除 ${shortVolName(item.volid)}`, 'ok');
+          state.globalBackupsLoadedForHost = null;
+          await loadStorageContent(curSt.storage, curSt.node || getPrimaryNodeName());
+        } catch (err) {
+          toast(err?.message || '删除文件失败', 'danger');
+        }
+      });
+    });
+  }
+
+  function openAddStorageDrawer() {
+    let storageType = 'cifs'; // cifs | nfs | pbs | dir
+    let scannedPaths = [];
+    let scanning = false;
+    const nodeName = getPrimaryNodeName();
+
+    const bodyEl = openDrawer({
+      title: '添加外置存储',
+      subtitle: '挂载 NAS (SMB/NFS)、Proxmox Backup Server 或宿主机本地目录',
+      width: 600,
+      contentHtml: `<div id="pveAddStorageRoot"></div>`,
+    });
+
+    const renderForm = () => {
+      const root = bodyEl?.querySelector('#pveAddStorageRoot');
+      if (!root) return;
+
+      const defaultContents =
+        storageType === 'pbs' ? ['backup'] : ['backup', 'iso', 'vztmpl'];
+
+      root.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:16px;">
+          <div class="seg-control" id="pveAddStTypeSeg" style="width:100%;">
+            <button type="button" class="${storageType === 'cifs' ? 'active' : ''}" data-add-st-type="cifs" style="flex:1;">SMB / CIFS</button>
+            <button type="button" class="${storageType === 'nfs' ? 'active' : ''}" data-add-st-type="nfs" style="flex:1;">NFS</button>
+            <button type="button" class="${storageType === 'pbs' ? 'active' : ''}" data-add-st-type="pbs" style="flex:1;">PBS 备份库</button>
+            <button type="button" class="${storageType === 'dir' ? 'active' : ''}" data-add-st-type="dir" style="flex:1;">本地目录</button>
+          </div>
+
+          <form id="pveAddStorageForm" class="form-grid">
+            <div class="field field-full">
+              <label for="stFormId"><span>存储标识名称 (ID) *</span><span class="hint">字母开头，仅含字母/数字/_/-</span></label>
+              <input id="stFormId" type="text" required placeholder="${storageType === 'cifs' ? 'nas-smb' : storageType === 'nfs' ? 'nas-nfs' : storageType === 'pbs' ? 'pbs-backup' : 'local-ext'}" />
+            </div>
+
+            ${
+              storageType === 'cifs'
+                ? `
+                  <div class="field">
+                    <label for="stFormServer"><span>NAS 服务器 IP / 域名 *</span></label>
+                    <input id="stFormServer" type="text" required placeholder="10.0.0.20" />
+                  </div>
+                  <div class="field">
+                    <label for="stFormSmbVer"><span>SMB 协议版本</span></label>
+                    <select id="stFormSmbVer">
+                      <option value="">自动协商（推荐）</option>
+                      <option value="3.0">SMB 3.0</option>
+                      <option value="2.1">SMB 2.1</option>
+                      <option value="2.0">SMB 2.0</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="stFormUser"><span>用户名（可选）</span></label>
+                    <input id="stFormUser" type="text" autocomplete="off" placeholder="pve-backup" />
+                  </div>
+                  <div class="field">
+                    <label for="stFormPass"><span>密码（可选）</span></label>
+                    <input id="stFormPass" type="password" autocomplete="new-password" placeholder="SMB 访问密码" />
+                  </div>
+                  <div class="field field-full">
+                    <label for="stFormShare">
+                      <span>共享目录名称 (Share) *</span>
+                      <button type="button" class="btn btn-tonal btn-sm" id="btnStScan" ${scanning ? 'disabled' : ''}>
+                        ${scanning ? ICONS.spinner : ICONS.search}<span>扫描共享目录</span>
+                      </button>
+                    </label>
+                    <input id="stFormShare" type="text" required placeholder="例如：proxmox-backup" />
+                    ${
+                      scannedPaths.length
+                        ? `<div class="chip-row" style="margin-top:6px;">
+                             ${scannedPaths
+                               .map(
+                                 (sp) =>
+                                   `<button type="button" class="pill" data-pick-scan="${esc(sp)}">${esc(sp)}</button>`
+                               )
+                               .join('')}
+                           </div>`
+                        : ''
+                    }
+                  </div>
+                `
+                : ''
+            }
+
+            ${
+              storageType === 'nfs'
+                ? `
+                  <div class="field field-full">
+                    <label for="stFormServer">
+                      <span>NFS 服务器 IP / 域名 *</span>
+                      <button type="button" class="btn btn-tonal btn-sm" id="btnStScan" ${scanning ? 'disabled' : ''}>
+                        ${scanning ? ICONS.spinner : ICONS.search}<span>扫描导出路径</span>
+                      </button>
+                    </label>
+                    <input id="stFormServer" type="text" required placeholder="10.0.0.20" />
+                  </div>
+                  <div class="field field-full">
+                    <label for="stFormExport"><span>导出路径 (Export) *</span></label>
+                    <input id="stFormExport" type="text" required placeholder="/volume1/proxmox" />
+                    ${
+                      scannedPaths.length
+                        ? `<div class="chip-row" style="margin-top:6px;">
+                             ${scannedPaths
+                               .map(
+                                 (sp) =>
+                                   `<button type="button" class="pill" data-pick-scan="${esc(sp)}">${esc(sp)}</button>`
+                               )
+                               .join('')}
+                           </div>`
+                        : ''
+                    }
+                  </div>
+                `
+                : ''
+            }
+
+            ${
+              storageType === 'pbs'
+                ? `
+                  <div class="field">
+                    <label for="stFormServer"><span>PBS 服务器地址 *</span></label>
+                    <input id="stFormServer" type="text" required placeholder="10.0.0.25" />
+                  </div>
+                  <div class="field">
+                    <label for="stFormDatastore"><span>Datastore 名称 *</span></label>
+                    <input id="stFormDatastore" type="text" required placeholder="homelab-bak" />
+                  </div>
+                  <div class="field">
+                    <label for="stFormUser"><span>用户名 / API Token *</span></label>
+                    <input id="stFormUser" type="text" required placeholder="backup@pbs!pve" />
+                  </div>
+                  <div class="field">
+                    <label for="stFormPass"><span>密码 / Token Secret *</span></label>
+                    <input id="stFormPass" type="password" required autocomplete="new-password" />
+                  </div>
+                  <div class="field field-full">
+                    <label for="stFormFp"><span>TLS 指纹 Fingerprint（自签证书必填）</span></label>
+                    <input id="stFormFp" type="text" class="mono" placeholder="aa:bb:cc:..." />
+                  </div>
+                `
+                : ''
+            }
+
+            ${
+              storageType === 'dir'
+                ? `
+                  <div class="field field-full">
+                    <label for="stFormPath"><span>宿主机本地挂载路径 *</span></label>
+                    <input id="stFormPath" type="text" class="mono" required placeholder="/mnt/pve/usb-disk" />
+                  </div>
+                `
+                : ''
+            }
+
+            ${
+              storageType !== 'pbs'
+                ? `
+                  <div class="field field-full">
+                    <label><span>存储用途勾选</span></label>
+                    <div class="pve-check-grid">
+                      ${['backup', 'iso', 'vztmpl', 'images', 'rootdir']
+                        .map(
+                          (c) => `
+                            <label class="pve-check-pill">
+                              <input type="checkbox" name="stContent" value="${c}" ${defaultContents.includes(c) ? 'checked' : ''} />
+                              <span>${esc(contentTypeLabel(c))} <span class="mono muted">(${c})</span></span>
+                            </label>
+                          `
+                        )
+                        .join('')}
+                    </div>
+                  </div>
+                `
+                : ''
+            }
+
+            <div class="field field-full" style="display:flex;justify-content:flex-end;gap:10px;margin-top:6px;">
+              <button type="button" class="btn btn-tonal" id="btnStCancel">取消</button>
+              <button type="submit" class="btn btn-primary" id="btnStSubmit">${ICONS.plus}<span>确认添加存储</span></button>
+            </div>
+          </form>
+        </div>
+      `;
+
+      bindSegmentedIndicators(root);
+
+      root.querySelectorAll('[data-add-st-type]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const next = btn.getAttribute('data-add-st-type') || 'cifs';
+          if (next === storageType) return;
+          storageType = next;
+          scannedPaths = [];
+          renderForm();
+        });
+      });
+
+      root.querySelector('#btnStCancel')?.addEventListener('click', () => closeDrawer(false));
+
+      root.querySelectorAll('[data-pick-scan]').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          const val = chip.getAttribute('data-pick-scan') || '';
+          const targetInp = root.querySelector(storageType === 'cifs' ? '#stFormShare' : '#stFormExport');
+          if (targetInp) targetInp.value = val;
+        });
+      });
+
+      root.querySelector('#btnStScan')?.addEventListener('click', async () => {
+        const server = String(root.querySelector('#stFormServer')?.value || '').trim();
+        if (!server) {
+          toast('请先填写服务器 IP 或域名后再扫描', 'warn');
+          return;
+        }
+        const scanBtn = root.querySelector('#btnStScan');
+        if (scanBtn) {
+          scanBtn.disabled = true;
+          scanBtn.innerHTML = `${ICONS.spinner}<span>扫描中…</span>`;
+        }
+        try {
+          const scanPayload = {
+            type: storageType,
+            server,
+            ...(storageType === 'cifs'
+              ? {
+                  username: String(root.querySelector('#stFormUser')?.value || '').trim(),
+                  password: String(root.querySelector('#stFormPass')?.value || ''),
+                }
+              : {}),
+            ...(state.activeHostId ? { hostId: state.activeHostId } : {}),
+          };
+          const url = withHostQuery(`/api/pve/nodes/${encodeURIComponent(nodeName)}/scan-storage`, state.activeHostId);
+          const res = await apiPost(url, scanPayload);
+          const list = normalizeArrayResponse(res, 'shares', 'exports', 'items', 'data');
+          scannedPaths = list
+            .map((it) => (typeof it === 'string' ? it : String(it?.share || it?.path || it?.export || '')))
+            .filter(Boolean);
+          if (!scannedPaths.length) {
+            toast('连接成功，但未扫描到公开共享/导出目录，可手动填写路径', 'warn');
+          } else {
+            toast(`扫描到 ${scannedPaths.length} 个可用目录，点击下方标签即可填入`, 'ok');
+          }
+          // Preserve entered values before rerendering chips
+          const savedVals = {
+            id: root.querySelector('#stFormId')?.value || '',
+            server,
+            user: root.querySelector('#stFormUser')?.value || '',
+            pass: root.querySelector('#stFormPass')?.value || '',
+            smbver: root.querySelector('#stFormSmbVer')?.value || '',
+            share: root.querySelector('#stFormShare')?.value || '',
+            exp: root.querySelector('#stFormExport')?.value || '',
+          };
+          renderForm();
+          const r2 = bodyEl?.querySelector('#pveAddStorageRoot');
+          if (r2) {
+            if (r2.querySelector('#stFormId')) r2.querySelector('#stFormId').value = savedVals.id;
+            if (r2.querySelector('#stFormServer')) r2.querySelector('#stFormServer').value = savedVals.server;
+            if (r2.querySelector('#stFormUser')) r2.querySelector('#stFormUser').value = savedVals.user;
+            if (r2.querySelector('#stFormPass')) r2.querySelector('#stFormPass').value = savedVals.pass;
+            if (r2.querySelector('#stFormSmbVer')) r2.querySelector('#stFormSmbVer').value = savedVals.smbver;
+            if (r2.querySelector('#stFormShare')) r2.querySelector('#stFormShare').value = savedVals.share || scannedPaths[0] || '';
+            if (r2.querySelector('#stFormExport')) r2.querySelector('#stFormExport').value = savedVals.exp || scannedPaths[0] || '';
+          }
+        } catch (err) {
+          toast(err?.message || '扫描共享目录失败', 'danger');
+          if (scanBtn && document.body.contains(scanBtn)) {
+            scanBtn.disabled = false;
+            scanBtn.innerHTML = `${ICONS.search}<span>${storageType === 'cifs' ? '扫描共享目录' : '扫描导出路径'}</span>`;
+          }
+        }
+      });
+
+      root.querySelector('#pveAddStorageForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const storage = String(root.querySelector('#stFormId')?.value || '').trim();
+        if (!storage) {
+          toast('请填写存储标识名称', 'warn');
+          return;
+        }
+        const checkedContents = Array.from(root.querySelectorAll('input[name="stContent"]:checked')).map((el) => el.value);
+        const payload = {
+          storage,
+          type: storageType,
+          content: storageType === 'pbs' ? 'backup' : checkedContents.join(',') || 'backup,iso',
+          ...(state.activeHostId ? { hostId: state.activeHostId } : {}),
+        };
+
+        if (storageType === 'cifs') {
+          payload.server = String(root.querySelector('#stFormServer')?.value || '').trim();
+          payload.share = String(root.querySelector('#stFormShare')?.value || '').trim();
+          const username = String(root.querySelector('#stFormUser')?.value || '').trim();
+          const password = String(root.querySelector('#stFormPass')?.value || '');
+          const smbversion = String(root.querySelector('#stFormSmbVer')?.value || '').trim();
+          if (username) payload.username = username;
+          if (password) payload.password = password;
+          if (smbversion) payload.smbversion = smbversion;
+        } else if (storageType === 'nfs') {
+          payload.server = String(root.querySelector('#stFormServer')?.value || '').trim();
+          payload.export = String(root.querySelector('#stFormExport')?.value || '').trim();
+        } else if (storageType === 'pbs') {
+          payload.server = String(root.querySelector('#stFormServer')?.value || '').trim();
+          payload.datastore = String(root.querySelector('#stFormDatastore')?.value || '').trim();
+          payload.username = String(root.querySelector('#stFormUser')?.value || '').trim();
+          payload.password = String(root.querySelector('#stFormPass')?.value || '');
+          const fp = String(root.querySelector('#stFormFp')?.value || '').trim();
+          if (fp) payload.fingerprint = fp;
+        } else {
+          payload.path = String(root.querySelector('#stFormPath')?.value || '').trim();
+        }
+
+        const subBtn = root.querySelector('#btnStSubmit');
+        if (subBtn) {
+          subBtn.disabled = true;
+          subBtn.innerHTML = `${ICONS.spinner}<span>挂载中…</span>`;
+        }
+        try {
+          await apiPost(withHostQuery('/api/pve/storages', state.activeHostId), payload);
+          toast(`外置存储「${storage}」已成功添加并挂载`, 'ok');
+          closeDrawer(false);
+          state.storageConfigsLoadedForHost = null;
+          state.selectedStorage = storage;
+          await fetchOverview({ silent: true });
+          await ensureStorageTabLoaded(true);
+        } catch (err) {
+          toast(err?.message || '添加外置存储失败', 'danger');
+          if (subBtn && document.body.contains(subBtn)) {
+            subBtn.disabled = false;
+            subBtn.innerHTML = `${ICONS.plus}<span>确认添加存储</span>`;
+          }
+        }
+      });
+    };
+
+    renderForm();
+  }
+
+  function openEditStorageDrawer(st) {
+    const contentSet = new Set(st.contentList || []);
+    const enabled = st.enabled !== false && !st.disable;
+
+    openDrawer({
+      title: `编辑存储 · ${st.storage}`,
+      subtitle: `${storageTypeLabel(st.type)}${st.locationHint ? ` · ${st.locationHint}` : ''}`,
+      width: 500,
+      contentHtml: `
+        <form id="pveEditStorageForm" style="display:flex;flex-direction:column;gap:16px;">
+          <div class="field-inline">
+            <div>
+              <div style="font-size:13px;font-weight:600;">启用该存储池</div>
+              <div class="muted" style="font-size:11.5px;">禁用后 PVE 将停止挂载与轮询，不会删除底层数据</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="editStEnabled" ${enabled ? 'checked' : ''} />
+              <span class="switch-thumb"></span>
+            </label>
+          </div>
+
+          <div class="field">
+            <label><span>允许存放的内容类型</span></label>
+            <div class="pve-check-grid">
+              ${['backup', 'iso', 'vztmpl', 'images', 'rootdir', 'snippets']
+                .map(
+                  (c) => `
+                    <label class="pve-check-pill">
+                      <input type="checkbox" name="editStContent" value="${c}" ${contentSet.has(c) ? 'checked' : ''} />
+                      <span>${esc(contentTypeLabel(c))} <span class="mono muted">(${c})</span></span>
+                    </label>
+                  `
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:8px;">
+            <button type="button" class="btn btn-tonal" id="btnEditStCancel">取消</button>
+            <button type="submit" class="btn btn-primary" id="btnEditStSave">${ICONS.check}<span>保存修改</span></button>
+          </div>
+        </form>
+      `,
+      onMount(el) {
+        el.querySelector('#btnEditStCancel')?.addEventListener('click', () => closeDrawer(false));
+        el.querySelector('#pveEditStorageForm')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const isEn = Boolean(el.querySelector('#editStEnabled')?.checked);
+          const selected = Array.from(el.querySelectorAll('input[name="editStContent"]:checked')).map((c) => c.value);
+          if (!selected.length) {
+            toast('请至少选择一种内容类型', 'warn');
+            return;
+          }
+          const btn = el.querySelector('#btnEditStSave');
+          if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = `${ICONS.spinner}<span>保存中…</span>`;
+          }
+          try {
+            await apiPatch(withHostQuery(`/api/pve/storages/${encodeURIComponent(st.storage)}`, state.activeHostId), {
+              content: selected.join(','),
+              disable: !isEn,
+              ...(state.activeHostId ? { hostId: state.activeHostId } : {}),
+            });
+            toast(`存储「${st.storage}」配置已更新`, 'ok');
+            closeDrawer(false);
+            state.storageConfigsLoadedForHost = null;
+            await fetchOverview({ silent: true });
+            await ensureStorageTabLoaded(true);
+          } catch (err) {
+            toast(err?.message || '更新存储配置失败', 'danger');
+            if (btn && document.body.contains(btn)) {
+              btn.disabled = false;
+              btn.innerHTML = `${ICONS.check}<span>保存修改</span>`;
+            }
+          }
+        });
+      },
+    });
+  }
+
+  function openDownloadIsoModal(st) {
+    const supportsIso = st.contentList.includes('iso');
+    const supportsTmpl = st.contentList.includes('vztmpl');
+
+    openModal({
+      title: `从 URL 拉取镜像到 ${st.storage}`,
+      subtitle: '由 PVE 宿主机直接高速下载，不经过浏览器中转',
+      width: 500,
+      contentHtml: `
+        <form id="pveDownloadUrlForm" style="display:flex;flex-direction:column;gap:14px;">
+          <div class="field">
+            <label for="dlUrlInput"><span>镜像直链 URL (http/https) *</span></label>
+            <input id="dlUrlInput" type="url" required placeholder="https://releases.ubuntu.com/24.04/ubuntu-24.04.1-live-server-amd64.iso" />
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="dlFilenameInput"><span>保存文件名 *</span></label>
+              <input id="dlFilenameInput" type="text" required placeholder="ubuntu-24.04.iso" />
+            </div>
+            <div class="field">
+              <label for="dlContentSelect"><span>镜像类型</span></label>
+              <select id="dlContentSelect">
+                ${supportsIso ? '<option value="iso">ISO 镜像 (iso)</option>' : ''}
+                ${supportsTmpl ? '<option value="vztmpl">CT 容器模板 (vztmpl)</option>' : ''}
+              </select>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:6px;">
+            <button type="button" class="btn btn-tonal" id="btnDlCancel">取消</button>
+            <button type="submit" class="btn btn-primary" id="btnDlSubmit">${ICONS.download}<span>开始拉取</span></button>
+          </div>
+        </form>
+      `,
+      onMount(bodyEl) {
+        const urlInp = bodyEl.querySelector('#dlUrlInput');
+        const nameInp = bodyEl.querySelector('#dlFilenameInput');
+        urlInp?.addEventListener('blur', () => {
+          if (nameInp && !nameInp.value.trim() && urlInp.value.trim()) {
+            try {
+              const u = new URL(urlInp.value.trim());
+              const seg = u.pathname.split('/').filter(Boolean).pop() || '';
+              if (seg) nameInp.value = decodeURIComponent(seg);
+            } catch {
+              // ignore
+            }
+          }
+        });
+        bodyEl.querySelector('#btnDlCancel')?.addEventListener('click', () => closeModal(false));
+        bodyEl.querySelector('#pveDownloadUrlForm')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const rawUrl = String(urlInp?.value || '').trim();
+          const filename = String(nameInp?.value || '').trim();
+          const content = String(bodyEl.querySelector('#dlContentSelect')?.value || 'iso');
+          if (!safeUrl(rawUrl)) {
+            toast('请输入有效的 http:// 或 https:// 下载地址', 'warn');
+            return;
+          }
+          const btn = bodyEl.querySelector('#btnDlSubmit');
+          if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = `${ICONS.spinner}<span>提交任务…</span>`;
+          }
+          try {
+            const node = st.node || getPrimaryNodeName();
+            const ep = withHostQuery(
+              `/api/pve/nodes/${encodeURIComponent(node)}/storage/${encodeURIComponent(st.storage)}/download-url`,
+              state.activeHostId
+            );
+            const res = await apiPost(ep, {
+              url: rawUrl,
+              filename,
+              content,
+              ...(state.activeHostId ? { hostId: state.activeHostId } : {}),
+            });
+            closeModal(false);
+            toast(`已开始拉取 ${filename} 到 ${st.storage}`, 'ok');
+            if (res?.upid) {
+              openTaskLogDrawer({ node, upid: res.upid, type: 'download', id: filename, hostId: state.activeHostId });
+            }
+          } catch (err) {
+            toast(err?.message || '提交 URL 拉取任务失败', 'danger');
+            if (btn && document.body.contains(btn)) {
+              btn.disabled = false;
+              btn.innerHTML = `${ICONS.download}<span>开始拉取</span>`;
+            }
+          }
+        });
+      },
+    });
+  }
+
+  /* ==========================================================================
+   * 9. Tab 3 — Backups & Schedules
+   * ========================================================================== */
+  async function ensureBackupsTabLoaded(forceReload = false) {
+    renderBackupsPane();
+    const curHost = state.activeHostId || 'default';
+    const tasks = [];
+
+    if (forceReload || state.backupJobsLoadedForHost !== curHost) {
+      state.backupJobsLoadedForHost = curHost;
+      state.backupJobsLoading = true;
+      tasks.push(
+        apiGet(withHostQuery('/api/pve/backup-jobs', state.activeHostId))
+          .then((res) => {
+            state.backupJobs = normalizeArrayResponse(res, 'jobs', 'items', 'data');
+          })
+          .catch(() => {
+            state.backupJobs = [];
+          })
+          .finally(() => {
+            state.backupJobsLoading = false;
+          })
+      );
+    }
+
+    if (forceReload || state.globalBackupsLoadedForHost !== curHost) {
+      state.globalBackupsLoadedForHost = curHost;
+      state.globalBackupsLoading = true;
+      tasks.push(
+        loadAllOnlineBackups()
+          .then((list) => {
+            state.globalBackups = list;
+          })
+          .finally(() => {
+            state.globalBackupsLoading = false;
+          })
+      );
+    }
+
+    if (tasks.length) {
+      renderBackupsPane();
+      await Promise.all(tasks);
+      if (!destroyed && state.mainTab === 'backups') {
+        renderBackupsPane();
+      }
+    }
+  }
+
+  async function loadAllOnlineBackups() {
+    const bakStorages = getOnlineStoragesByContent('backup');
+    const out = [];
+    await Promise.all(
+      bakStorages.map(async (st) => {
+        const node = st.node || getPrimaryNodeName();
+        if (!node) return;
+        try {
+          const url = withHostQuery(
+            `/api/pve/nodes/${encodeURIComponent(node)}/storage/${encodeURIComponent(st.storage)}/content?content=backup`,
+            state.activeHostId
+          );
+          const res = await apiGet(url);
+          const items = normalizeArrayResponse(res, 'items', 'content', 'files', 'data');
+          items.forEach((it) => {
+            if (!it?.volid) return;
+            out.push({
+              ...it,
+              storage: st.storage,
+              node,
+              vmid: parseBackupVmid(it),
+              guestType: parseBackupGuestType(it),
+            });
+          });
+        } catch {
+          // ignore
+        }
+      })
+    );
+    out.sort((a, b) => Number(b.ctime || 0) - Number(a.ctime || 0));
+    return out;
+  }
+
+  function renderBackupsPane() {
+    const pane = containerEl.querySelector('#pve-backups-pane');
+    if (!pane) return;
+
+    const jobs = Array.isArray(state.backupJobs) ? state.backupJobs : [];
+    const allBackups = Array.isArray(state.globalBackups) ? state.globalBackups : [];
+    const vmMap = new Map(getVms().map((v) => [Number(v.vmid), v]));
+
+    const uniqueVmids = Array.from(
+      new Set(allBackups.map((b) => b.vmid).filter((id) => Number.isFinite(id)))
+    ).sort((a, b) => a - b);
+
+    const q = state.backupSearch.trim().toLowerCase();
+    const filteredBackups = allBackups.filter((b) => {
+      if (state.backupVmidFilter !== 'all' && String(b.vmid) !== state.backupVmidFilter) return false;
+      if (!q) return true;
+      const vmName = vmMap.get(b.vmid)?.name || '';
+      return `${b.vmid || ''} ${vmName} ${b.volid || ''} ${b.storage || ''}`.toLowerCase().includes(q);
+    });
+
+    pane.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:20px;">
+        <!-- Top Action Bar + Scheduled Backup Jobs -->
+        <section>
+          <div class="section-head">
+            <div class="section-head-left">
+              <div class="section-title">
+                <span>定时备份计划</span>
+                <span class="badge badge-indigo mono">${jobs.length} 条计划</span>
+              </div>
+              <div class="section-sub">自动按周期备份重要虚拟机到外置 NAS 或 PBS，支持一键启停与保留份数策略</div>
+            </div>
+            <div class="section-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="btnPveQuickBackupNow">
+                ${ICONS.archive}<span>立即备份虚拟机</span>
+              </button>
+              <button type="button" class="btn btn-tonal btn-sm" id="btnPveAddBackupJob">
+                ${ICONS.plus}<span>新建定时计划</span>
+              </button>
+              <button type="button" class="btn btn-tonal btn-icon btn-sm" id="btnPveRefreshBackups" title="刷新备份与计划">
+                ${ICONS.refresh}
+              </button>
+            </div>
+          </div>
+
+          ${
+            state.backupJobsLoading
+              ? skeletonCardsHtml(2, 'card')
+              : jobs.length
+                ? `
+                  <div class="bento-grid-3">
+                    ${jobs
+                      .map((job) => {
+                        const enabled = job.enabled !== false && Number(job.enabled ?? 1) !== 0;
+                        const isAll = Boolean(job.all) || String(job.vmid || '') === '' && job.all !== false;
+                        const scopeLabel = isAll
+                          ? '全部机器'
+                          : String(job.vmid || '')
+                              .split(',')
+                              .filter(Boolean)
+                              .map((x) => `#${x.trim()}`)
+                              .join(', ');
+                        const keepLast = parseKeepLastFromJob(job);
+                        const nextRun = job['next-run'] || job.nextRun || '';
+                        return `
+                          <article class="bento-card pve-job-card ${enabled ? '' : 'is-disabled'}">
+                            <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
+                              <div style="min-width:0;">
+                                <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                                  <span class="icon-tile sm tone-${enabled ? 'indigo' : 'neutral'}">${ICONS.clock}</span>
+                                  <span class="mono" style="font-size:14px;font-weight:700;color:var(--text-primary);">${esc(job.schedule || 'daily')}</span>
+                                </div>
+                                ${nextRun ? `<div class="muted mono" style="font-size:11px;margin-top:5px;">下次运行：${esc(fmtEpoch(nextRun))}</div>` : ''}
+                              </div>
+                              <label class="switch" title="${enabled ? '已启用，点击暂停' : '已暂停，点击启用'}">
+                                <input type="checkbox" data-job-toggle="${esc(job.id)}" ${enabled ? 'checked' : ''} />
+                                <span class="switch-thumb"></span>
+                              </label>
+                            </div>
+
+                            <div class="tonal-panel" style="padding:10px 12px;display:flex;flex-direction:column;gap:5px;font-size:12px;">
+                              <div style="display:flex;justify-content:space-between;gap:8px;">
+                                <span class="muted">备份范围</span>
+                                <span class="mono" style="font-weight:600;text-align:right;">${esc(scopeLabel || '全部机器')}</span>
+                              </div>
+                              <div style="display:flex;justify-content:space-between;gap:8px;">
+                                <span class="muted">目标存储</span>
+                                <span class="mono" style="font-weight:600;">${esc(job.storage || '—')}</span>
+                              </div>
+                              <div style="display:flex;justify-content:space-between;gap:8px;">
+                                <span class="muted">模式 / 压缩</span>
+                                <span class="mono">${esc(job.mode || 'snapshot')} · ${esc(job.compress || 'zstd')}</span>
+                              </div>
+                              ${
+                                keepLast > 0
+                                  ? `<div style="display:flex;justify-content:space-between;gap:8px;"><span class="muted">保留策略</span><span class="mono">保留最近 ${esc(keepLast)} 份</span></div>`
+                                  : ''
+                              }
+                            </div>
+
+                            <div style="display:flex;justify-content:flex-end;gap:6px;">
+                              <button type="button" class="btn btn-tonal btn-sm" data-job-edit="${esc(job.id)}">编辑</button>
+                              <button type="button" class="btn btn-danger btn-sm" data-job-del="${esc(job.id)}">删除</button>
+                            </div>
+                          </article>
+                        `;
+                      })
+                      .join('')}
+                  </div>
+                `
+                : `<section class="bento-card">${emptyStateHtml({
+                    title: '尚未设置定时备份计划',
+                    desc: '建议为 HomeLab 核心虚拟机配置每周自动备份到外置 NAS，防止硬件故障丢失数据',
+                    actionHtml: `<button type="button" class="btn btn-primary btn-sm" id="btnPveEmptyAddJob">${ICONS.plus}<span>新建第一个定时计划</span></button>`,
+                  })}</section>`
+          }
+        </section>
+
+        <!-- Section B: Global Backup Archives -->
+        <section class="band-flush">
+          <div class="toolbar">
+            <div class="toolbar-group" style="flex:1;min-width:220px;">
+              <span style="font-weight:700;font-size:14px;">全局备份归档列表</span>
+              <div class="search-box" style="max-width:240px;">
+                ${ICONS.search}
+                <input id="pve-backup-search" type="search" autocomplete="off" placeholder="筛选 VMID、名称或存储…" value="${esc(state.backupSearch)}" />
+              </div>
+              <div class="filter-pills">
+                <button type="button" class="pill ${state.backupVmidFilter === 'all' ? 'active' : ''}" data-bak-vmid="all">全部 <span class="count">${allBackups.length}</span></button>
+                ${uniqueVmids
+                  .slice(0, 8)
+                  .map(
+                    (vid) =>
+                      `<button type="button" class="pill mono ${state.backupVmidFilter === String(vid) ? 'active' : ''}" data-bak-vmid="${vid}">#${vid}</button>`
+                  )
+                  .join('')}
+              </div>
+            </div>
+            <span class="muted mono" style="font-size:11.5px;">共 ${filteredBackups.length} 份归档</span>
+          </div>
+
+          ${
+            state.globalBackupsLoading
+              ? `<div style="padding:30px;text-align:center;" class="muted">正在汇总所有在线存储的备份归档…</div>`
+              : filteredBackups.length
+                ? `
+                  <div class="table-wrap">
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th>VMID / 归档文件名</th>
+                          <th>存储池</th>
+                          <th>大小</th>
+                          <th>备份时间</th>
+                          <th style="text-align:right;">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${filteredBackups
+                          .map((b, idx) => {
+                            const matchedVm = b.vmid !== null ? vmMap.get(b.vmid) : null;
+                            return `
+                              <tr>
+                                <td>
+                                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                                    ${b.vmid !== null ? `<span class="pve-vmid-tag mono">#${esc(b.vmid)}</span>` : ''}
+                                    <span class="badge ${b.guestType === 'lxc' ? 'badge-teal' : 'badge-accent'}" style="padding:1px 6px;font-size:10px;">${b.guestType === 'lxc' ? 'LXC' : 'QEMU'}</span>
+                                    ${matchedVm ? `<span style="font-weight:600;font-size:12.5px;">${esc(matchedVm.name)}</span>` : ''}
+                                  </div>
+                                  <div class="muted mono" style="font-size:11px;margin-top:3px;word-break:break-all;">${esc(shortVolName(b.volid))}</div>
+                                </td>
+                                <td><span class="badge badge-neutral mono">${esc(b.storage)}</span></td>
+                                <td class="mono" style="font-size:12px;">${esc(fmtBytes(b.size))}</td>
+                                <td class="mono muted" style="font-size:12px;">${esc(fmtEpoch(b.ctime))}</td>
+                                <td style="text-align:right;">
+                                  <div class="table-actions">
+                                    <button type="button" class="btn btn-primary btn-sm" data-bak-restore="${idx}">一键还原</button>
+                                    <button type="button" class="btn btn-danger btn-sm" data-bak-del="${idx}">删除</button>
+                                  </div>
+                                </td>
+                              </tr>
+                            `;
+                          })
+                          .join('')}
+                      </tbody>
+                    </table>
+                  </div>
+                `
+                : emptyStateHtml({
+                    title: '暂无可还原的备份归档',
+                    desc: '点击上方「立即备份虚拟机」创建第一份安全备份',
+                  })
+          }
+        </section>
+      </div>
+    `;
+
+    pane.querySelector('#btnPveQuickBackupNow')?.addEventListener('click', () => openImmediateBackupModal());
+    pane.querySelector('#btnPveAddBackupJob')?.addEventListener('click', () => openBackupJobDrawer(null));
+    pane.querySelector('#btnPveEmptyAddJob')?.addEventListener('click', () => openBackupJobDrawer(null));
+    pane.querySelector('#btnPveRefreshBackups')?.addEventListener('click', () => ensureBackupsTabLoaded(true));
+
+    const bakSearch = pane.querySelector('#pve-backup-search');
+    bakSearch?.addEventListener('input', (e) => {
+      state.backupSearch = e.target.value;
+      renderBackupsPane();
+      const restored = containerEl.querySelector('#pve-backup-search');
+      if (restored) {
+        restored.focus();
+        restored.setSelectionRange(restored.value.length, restored.value.length);
+      }
+    });
+
+    pane.querySelectorAll('[data-bak-vmid]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.backupVmidFilter = btn.getAttribute('data-bak-vmid') || 'all';
+        renderBackupsPane();
+      });
+    });
+
+    pane.querySelectorAll('[data-job-toggle]').forEach((chk) => {
+      chk.addEventListener('change', async () => {
+        const jobId = chk.getAttribute('data-job-toggle') || '';
+        const enabled = chk.checked;
+        try {
+          await apiPatch(withHostQuery(`/api/pve/backup-jobs/${encodeURIComponent(jobId)}`, state.activeHostId), {
+            enabled: Boolean(enabled),
+            ...(state.activeHostId ? { hostId: state.activeHostId } : {}),
+          });
+          toast(enabled ? '定时备份计划已启用' : '定时备份计划已暂停', 'ok');
+          ensureBackupsTabLoaded(true);
+        } catch (err) {
+          chk.checked = !enabled;
+          toast(err?.message || '切换计划状态失败', 'danger');
+        }
+      });
+    });
+
+    pane.querySelectorAll('[data-job-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const jobId = btn.getAttribute('data-job-edit') || '';
+        const job = jobs.find((j) => String(j.id) === jobId);
+        if (job) openBackupJobDrawer(job);
+      });
+    });
+
+    pane.querySelectorAll('[data-job-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const jobId = btn.getAttribute('data-job-del') || '';
+        const ok = await confirmAction({
+          title: '删除此定时备份计划？',
+          message: '仅删除定时调度规则，不会删除已生成的历史备份文件。',
+          confirmLabel: '确认删除',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          await apiDelete(withHostQuery(`/api/pve/backup-jobs/${encodeURIComponent(jobId)}`, state.activeHostId));
+          toast('定时备份计划已删除', 'ok');
+          ensureBackupsTabLoaded(true);
+        } catch (err) {
+          toast(err?.message || '删除定时计划失败', 'danger');
+        }
+      });
+    });
+
+    pane.querySelectorAll('[data-bak-restore]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const item = filteredBackups[Number(btn.getAttribute('data-bak-restore'))];
+        if (item) openRestoreBackupModal(item);
+      });
+    });
+
+    pane.querySelectorAll('[data-bak-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const item = filteredBackups[Number(btn.getAttribute('data-bak-del'))];
+        if (!item) return;
+        const ok = await confirmAction({
+          title: `删除备份归档？`,
+          message: `确定永久删除 ${shortVolName(item.volid)}（${fmtBytes(item.size)}）吗？`,
+          confirmLabel: '确认删除',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          const url = withHostQuery(
+            `/api/pve/nodes/${encodeURIComponent(item.node || getPrimaryNodeName())}/storage/${encodeURIComponent(item.storage)}/content/${encodeURIComponent(item.volid)}`,
+            state.activeHostId
+          );
+          await apiDelete(url);
+          toast('备份归档已删除', 'ok');
+          ensureBackupsTabLoaded(true);
+        } catch (err) {
+          toast(err?.message || '删除备份失败', 'danger');
+        }
+      });
+    });
+  }
+
+  function openImmediateBackupModal() {
+    const vms = getVms();
+    const backupStorages = getOnlineStoragesByContent('backup');
+    if (!vms.length) {
+      toast('当前没有可备份的虚拟机或容器', 'warn');
+      return;
+    }
+    if (!backupStorages.length) {
+      toast('未检测到在线的备份存储池，请先在「存储与外置盘」挂载或启用', 'warn');
+      return;
+    }
+
+    openModal({
+      title: '立即备份虚拟机 / 容器',
+      subtitle: '触发一次 vzdump 实时备份并跟踪日志输出',
+      width: 490,
+      contentHtml: `
+        <form id="pveQuickBakForm" style="display:flex;flex-direction:column;gap:14px;">
+          <div class="field">
+            <label for="qbVmSelect"><span>选择虚拟机 / 容器 *</span></label>
+            <select id="qbVmSelect">
+              ${vms
+                .map(
+                  (v) =>
+                    `<option value="${esc(`${v.node}:${v.vmid}`)}">#${esc(v.vmid)} ${esc(v.name)} (${String(v.type).toUpperCase()} · ${esc(v.node)})</option>`
+                )
+                .join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label for="qbStorageSelect"><span>目标备份存储 *</span></label>
+            <select id="qbStorageSelect">
+              ${backupStorages
+                .map((s) => `<option value="${esc(s.storage)}">${esc(s.storage)} (${esc(storageTypeLabel(s.type))} · 可用 ${esc(fmtBytes(s.avail))})</option>`)
+                .join('')}
+            </select>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="qbMode"><span>备份模式</span></label>
+              <select id="qbMode">
+                <option value="snapshot" selected>Snapshot（在线快照）</option>
+                <option value="suspend">Suspend（挂起）</option>
+                <option value="stop">Stop（停机冷备）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="qbCompress"><span>压缩方式</span></label>
+              <select id="qbCompress">
+                <option value="zstd" selected>ZSTD（推荐）</option>
+                <option value="gzip">GZIP</option>
+                <option value="lzo">LZO</option>
+              </select>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:6px;">
+            <button type="button" class="btn btn-tonal" id="btnQbCancel">取消</button>
+            <button type="submit" class="btn btn-primary" id="btnQbSubmit">${ICONS.archive}<span>立即备份</span></button>
+          </div>
+        </form>
+      `,
+      onMount(bodyEl) {
+        bodyEl.querySelector('#btnQbCancel')?.addEventListener('click', () => closeModal(false));
+        bodyEl.querySelector('#pveQuickBakForm')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const val = String(bodyEl.querySelector('#qbVmSelect')?.value || '');
+          const [node, vmidStr] = val.split(':');
+          const storage = String(bodyEl.querySelector('#qbStorageSelect')?.value || '');
+          const mode = String(bodyEl.querySelector('#qbMode')?.value || 'snapshot');
+          const compress = String(bodyEl.querySelector('#qbCompress')?.value || 'zstd');
+          const btn = bodyEl.querySelector('#btnQbSubmit');
+          if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = `${ICONS.spinner}<span>提交中…</span>`;
+          }
+          try {
+            const ep = withHostQuery(`/api/pve/nodes/${encodeURIComponent(node)}/backup`, state.activeHostId);
+            const res = await apiPost(ep, {
+              vmid: Number(vmidStr),
+              storage,
+              mode,
+              compress,
+              ...(state.activeHostId ? { hostId: state.activeHostId } : {}),
+            });
+            closeModal(false);
+            toast(`已提交 #${vmidStr} 备份任务`, 'ok');
+            state.globalBackupsLoadedForHost = null;
+            if (res?.upid) {
+              openTaskLogDrawer({ node, upid: res.upid, type: 'vzdump', id: vmidStr, hostId: state.activeHostId });
+            }
+          } catch (err) {
+            toast(err?.message || '触发备份失败', 'danger');
+            if (btn && document.body.contains(btn)) {
+              btn.disabled = false;
+              btn.innerHTML = `${ICONS.archive}<span>立即备份</span>`;
+            }
+          }
+        });
+      },
+    });
+  }
+
+  function openBackupJobDrawer(existingJob = null) {
+    const isEdit = Boolean(existingJob?.id);
+    const vms = getVms();
+    const backupStorages = getOnlineStoragesByContent('backup');
+    const initAll = isEdit
+      ? Boolean(existingJob.all) || (!existingJob.vmid && existingJob.all !== false)
+      : true;
+    const initVmidSet = new Set(
+      String(existingJob?.vmid || '')
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean)
+    );
+    const initKeepLast = isEdit ? parseKeepLastFromJob(existingJob) || 3 : 3;
+    const initEnabled = isEdit ? existingJob.enabled !== false && Number(existingJob.enabled ?? 1) !== 0 : true;
+
+    let scopeMode = initAll ? 'all' : 'selected';
+
+    openDrawer({
+      title: isEdit ? '编辑定时备份计划' : '新建定时备份计划',
+      subtitle: '配置 Proxmox VE 集群自动 vzdump 调度与保留策略',
+      width: 580,
+      contentHtml: `
+        <form id="pveBackupJobForm" style="display:flex;flex-direction:column;gap:16px;">
+          <div class="field">
+            <label for="jobSchedule"><span>执行周期 (PVE Calendar 表达式) *</span></label>
+            <div class="chip-row" style="margin-bottom:6px;">
+              ${[
+                ['每天 03:00', '*-*-* 03:00'],
+                ['每周日 01:00', 'sun 01:00'],
+                ['每 6 小时', '0/6:00'],
+              ]
+                .map(
+                  ([lbl, expr]) =>
+                    `<button type="button" class="pill" data-sched-preset="${esc(expr)}">${esc(lbl)}</button>`
+                )
+                .join('')}
+            </div>
+            <input id="jobSchedule" type="text" class="mono" required value="${esc(existingJob?.schedule || 'sun 01:00')}" placeholder="sun 01:00" />
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="jobStorage"><span>目标备份存储 *</span></label>
+              <select id="jobStorage" required>
+                ${
+                  backupStorages.length
+                    ? backupStorages
+                        .map(
+                          (s) =>
+                            `<option value="${esc(s.storage)}" ${existingJob?.storage === s.storage ? 'selected' : ''}>${esc(s.storage)} (${esc(storageTypeLabel(s.type))})</option>`
+                        )
+                        .join('')
+                    : `<option value="${esc(existingJob?.storage || 'local')}">${esc(existingJob?.storage || 'local')}</option>`
+                }
+              </select>
+            </div>
+            <div class="field">
+              <label for="jobKeepLast"><span>保留最近份数 (Keep Last)</span></label>
+              <input id="jobKeepLast" type="number" min="1" max="100" value="${esc(initKeepLast)}" />
+            </div>
+            <div class="field">
+              <label for="jobMode"><span>备份模式</span></label>
+              <select id="jobMode">
+                ${[
+                  ['snapshot', 'Snapshot（在线快照）'],
+                  ['suspend', 'Suspend（短暂停机）'],
+                  ['stop', 'Stop（停机冷备）'],
+                ]
+                  .map(([v, l]) => `<option value="${v}" ${(existingJob?.mode || 'snapshot') === v ? 'selected' : ''}>${esc(l)}</option>`)
+                  .join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label for="jobCompress"><span>压缩方式</span></label>
+              <select id="jobCompress">
+                ${[
+                  ['zstd', 'ZSTD（推荐）'],
+                  ['gzip', 'GZIP'],
+                  ['lzo', 'LZO'],
+                  ['0', '不压缩'],
+                ]
+                  .map(([v, l]) => `<option value="${v}" ${(existingJob?.compress || 'zstd') === v ? 'selected' : ''}>${esc(l)}</option>`)
+                  .join('')}
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label><span>备份范围</span></label>
+            <div class="seg-control" id="jobScopeSeg" style="width:100%;">
+              <button type="button" class="${scopeMode === 'all' ? 'active' : ''}" data-job-scope="all" style="flex:1;">全部机器</button>
+              <button type="button" class="${scopeMode === 'selected' ? 'active' : ''}" data-job-scope="selected" style="flex:1;">指定虚拟机/容器</button>
+            </div>
+          </div>
+
+          <div id="jobVmPickerWrap" style="${scopeMode === 'selected' ? '' : 'display:none;'}">
+            <div class="pve-check-grid">
+              ${vms
+                .map(
+                  (v) => `
+                    <label class="pve-check-pill">
+                      <input type="checkbox" name="jobVmid" value="${esc(v.vmid)}" ${initVmidSet.has(String(v.vmid)) ? 'checked' : ''} />
+                      <span class="mono">#${esc(v.vmid)}</span>
+                      <span class="truncate">${esc(v.name)}</span>
+                    </label>
+                  `
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div class="field-inline">
+            <div>
+              <div style="font-size:13px;font-weight:600;">启用该计划</div>
+              <div class="muted" style="font-size:11.5px;">开启后由 PVE 宿主机自动按周期执行</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="jobEnabled" ${initEnabled ? 'checked' : ''} />
+              <span class="switch-thumb"></span>
+            </label>
+          </div>
+
+          <div style="display:flex;justify-content:flex-end;gap:10px;">
+            <button type="button" class="btn btn-tonal" id="btnJobCancel">取消</button>
+            <button type="submit" class="btn btn-primary" id="btnJobSave">${ICONS.check}<span>${isEdit ? '更新计划' : '创建计划'}</span></button>
+          </div>
+        </form>
+      `,
+      onMount(el) {
+        bindSegmentedIndicators(el);
+        el.querySelectorAll('[data-sched-preset]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const expr = btn.getAttribute('data-sched-preset') || '';
+            const inp = el.querySelector('#jobSchedule');
+            if (inp) inp.value = expr;
+          });
+        });
+        el.querySelectorAll('[data-job-scope]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            scopeMode = btn.getAttribute('data-job-scope') || 'all';
+            el.querySelectorAll('[data-job-scope]').forEach((b) => {
+              b.classList.toggle('active', b.getAttribute('data-job-scope') === scopeMode);
+            });
+            const wrap = el.querySelector('#jobVmPickerWrap');
+            if (wrap) wrap.style.display = scopeMode === 'selected' ? '' : 'none';
+            bindSegmentedIndicators(el);
+          });
+        });
+        el.querySelector('#btnJobCancel')?.addEventListener('click', () => closeDrawer(false));
+
+        el.querySelector('#pveBackupJobForm')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const schedule = String(el.querySelector('#jobSchedule')?.value || '').trim();
+          const storage = String(el.querySelector('#jobStorage')?.value || '').trim();
+          const mode = String(el.querySelector('#jobMode')?.value || 'snapshot');
+          const compress = String(el.querySelector('#jobCompress')?.value || 'zstd');
+          const keepLast = Math.max(1, Number(el.querySelector('#jobKeepLast')?.value) || 3);
+          const enabled = Boolean(el.querySelector('#jobEnabled')?.checked);
+
+          const selectedVmids = Array.from(el.querySelectorAll('input[name="jobVmid"]:checked')).map((c) => c.value);
+          if (scopeMode === 'selected' && !selectedVmids.length) {
+            toast('请至少勾选一台需要备份的虚拟机或容器', 'warn');
+            return;
+          }
+
+          const payload = {
+            schedule,
+            storage,
+            mode,
+            compress,
+            keepLast,
+            enabled: Boolean(enabled),
+            all: scopeMode === 'all',
+            ...(scopeMode === 'selected' ? { vmid: selectedVmids.join(',') } : {}),
+            ...(state.activeHostId ? { hostId: state.activeHostId } : {}),
+          };
+
+          const btn = el.querySelector('#btnJobSave');
+          if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = `${ICONS.spinner}<span>保存中…</span>`;
+          }
+          try {
+            if (isEdit) {
+              await apiPatch(
+                withHostQuery(`/api/pve/backup-jobs/${encodeURIComponent(existingJob.id)}`, state.activeHostId),
+                payload
+              );
+              toast('定时备份计划已更新', 'ok');
+            } else {
+              await apiPost(withHostQuery('/api/pve/backup-jobs', state.activeHostId), payload);
+              toast('定时备份计划已创建', 'ok');
+            }
+            closeDrawer(false);
+            ensureBackupsTabLoaded(true);
+          } catch (err) {
+            toast(err?.message || '保存定时备份计划失败', 'danger');
+            if (btn && document.body.contains(btn)) {
+              btn.disabled = false;
+              btn.innerHTML = `${ICONS.check}<span>${isEdit ? '更新计划' : '创建计划'}</span>`;
+            }
+          }
+        });
+      },
+    });
+  }
+
+  function openRestoreBackupModal(bak) {
+    const vms = getVms();
+    const origVmid = parseBackupVmid(bak);
+    const existingVm = origVmid !== null ? vms.find((v) => Number(v.vmid) === origVmid) || null : null;
+    const guestType = parseBackupGuestType(bak);
+    const targetStorages = getOnlineStoragesByContent(guestType === 'lxc' ? 'rootdir' : 'images');
+
+    let restoreMode = 'new'; // 'new' (safe default!) | 'overwrite'
+
+    openModal({
+      title: '一键还原备份归档',
+      subtitle: `${shortVolName(bak.volid)} (${fmtBytes(bak.size)})`,
+      width: 510,
+      contentHtml: `
+        <form id="pveRestoreForm" style="display:flex;flex-direction:column;gap:14px;">
+          <div class="field">
+            <label><span>还原目标模式</span></label>
+            <div class="seg-control" id="pveRestoreModeSeg" style="width:100%;">
+              <button type="button" class="active" data-restore-mode="new" style="flex:1;">恢复为新机器 (推荐 · 自动分配 VMID)</button>
+              <button type="button" data-restore-mode="overwrite" style="flex:1;" ${origVmid === null ? 'disabled' : ''}>覆盖原 VMID ${origVmid !== null ? `#${esc(origVmid)}` : ''}</button>
+            </div>
+          </div>
+
+          <div id="pveRestoreNewFields" class="field">
+            <label for="restoreNewVmid"><span>指定新 VMID（留空自动分配）</span></label>
+            <input id="restoreNewVmid" type="number" min="100" max="999999999" placeholder="自动分配下一个空闲 VMID" />
+          </div>
+
+          <div id="pveRestoreOverwriteWarn" style="display:none;">
+            <div class="pve-lock-banner">
+              <div class="pve-lock-banner-icon">${ICONS.shieldAlert}</div>
+              <div>
+                <div class="pve-lock-banner-title">
+                  ${existingVm?.protected ? '核心保护节点覆盖拦截' : '高危操作 · 覆盖原虚拟机'}
+                </div>
+                <div class="pve-lock-banner-desc">
+                  覆盖模式将直接清空并替换 #${esc(origVmid)}${existingVm ? ` (${esc(existingVm.name)})` : ''} 的当前磁盘与配置。
+                </div>
+              </div>
+            </div>
+            ${
+              existingVm
+                ? `
+                  <div class="field" style="margin-top:10px;">
+                    <label for="restoreConfirmVmName">
+                      <span>请准确输入原机器名称以确认覆盖</span>
+                      <span class="mono text-danger">${esc(existingVm.name)}</span>
+                    </label>
+                    <input id="restoreConfirmVmName" type="text" autocomplete="off" placeholder="请输入 ${esc(existingVm.name)}" />
+                  </div>
+                `
+                : ''
+            }
+          </div>
+
+          <div class="field">
+            <label for="restoreTargetStorage"><span>目标磁盘存储 *</span></label>
+            <select id="restoreTargetStorage" required>
+              ${
+                targetStorages.length
+                  ? targetStorages
+                      .map((s) => `<option value="${esc(s.storage)}">${esc(s.storage)} (${esc(storageTypeLabel(s.type))} · 可用 ${esc(fmtBytes(s.avail))})</option>`)
+                      .join('')
+                  : '<option value="local-lvm">local-lvm</option>'
+              }
+            </select>
+          </div>
+
+          <div class="field-inline">
+            <div>
+              <div style="font-size:12.5px;font-weight:600;">还原完成后自动开机</div>
+              <div class="muted" style="font-size:11.5px;">勾选后 PVE 会在磁盘恢复结束时立即启动该机器</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="restoreAutoStart" />
+              <span class="switch-thumb"></span>
+            </label>
+          </div>
+
+          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:6px;">
+            <button type="button" class="btn btn-tonal" id="btnRestoreCancel">取消</button>
+            <button type="submit" class="btn btn-primary" id="btnRestoreSubmit">${ICONS.check}<span>开始还原</span></button>
+          </div>
+        </form>
+      `,
+      onMount(bodyEl) {
+        bindSegmentedIndicators(bodyEl);
+        const newWrap = bodyEl.querySelector('#pveRestoreNewFields');
+        const owWrap = bodyEl.querySelector('#pveRestoreOverwriteWarn');
+        const confirmInp = bodyEl.querySelector('#restoreConfirmVmName');
+        const submitBtn = bodyEl.querySelector('#btnRestoreSubmit');
+
+        const syncSubmitEnabled = () => {
+          if (!submitBtn) return;
+          if (restoreMode === 'overwrite' && existingVm) {
+            const matched = String(confirmInp?.value || '').trim() === String(existingVm.name || '').trim();
+            submitBtn.disabled = !matched;
+            submitBtn.className = 'btn btn-danger';
+          } else if (restoreMode === 'overwrite') {
+            submitBtn.disabled = false;
+            submitBtn.className = 'btn btn-danger';
+          } else {
+            submitBtn.disabled = false;
+            submitBtn.className = 'btn btn-primary';
+          }
+        };
+
+        bodyEl.querySelectorAll('[data-restore-mode]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            restoreMode = btn.getAttribute('data-restore-mode') || 'new';
+            bodyEl.querySelectorAll('[data-restore-mode]').forEach((b) => {
+              b.classList.toggle('active', b.getAttribute('data-restore-mode') === restoreMode);
+            });
+            if (newWrap) newWrap.style.display = restoreMode === 'new' ? '' : 'none';
+            if (owWrap) owWrap.style.display = restoreMode === 'overwrite' ? '' : 'none';
+            bindSegmentedIndicators(bodyEl);
+            syncSubmitEnabled();
+          });
+        });
+
+        confirmInp?.addEventListener('input', syncSubmitEnabled);
+        bodyEl.querySelector('#btnRestoreCancel')?.addEventListener('click', () => closeModal(false));
+
+        bodyEl.querySelector('#pveRestoreForm')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const storage = String(bodyEl.querySelector('#restoreTargetStorage')?.value || '').trim();
+          const start = Boolean(bodyEl.querySelector('#restoreAutoStart')?.checked);
+          const newVmidRaw = String(bodyEl.querySelector('#restoreNewVmid')?.value || '').trim();
+          const confirmVmName = String(confirmInp?.value || '').trim();
+
+          const payload = {
+            archive: bak.volid,
+            volid: bak.volid,
+            type: guestType,
+            storage,
+            start,
+            force: restoreMode === 'overwrite',
+            ...(restoreMode === 'overwrite'
+              ? {
+                  vmid: origVmid,
+                  forceProtected: Boolean(existingVm?.protected),
+                  confirmVmName,
+                }
+              : newVmidRaw
+                ? { vmid: Number(newVmidRaw) }
+                : {}),
+            ...(state.activeHostId ? { hostId: state.activeHostId } : {}),
+          };
+
+          if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = `${ICONS.spinner}<span>提交还原…</span>`;
+          }
+          try {
+            const node = bak.node || getPrimaryNodeName();
+            const ep = withHostQuery(`/api/pve/nodes/${encodeURIComponent(node)}/backup/restore`, state.activeHostId);
+            const res = await apiPost(ep, payload);
+            closeModal(false);
+            toast('已提交备份还原任务', 'ok');
+            if (res?.upid) {
+              openTaskLogDrawer({
+                node,
+                upid: res.upid,
+                type: guestType === 'lxc' ? 'vzrestore' : 'qmrestore',
+                id: String(res.vmid || origVmid || ''),
+                hostId: state.activeHostId,
+              });
+            }
+            setTimeout(() => {
+              if (!destroyed) fetchOverview({ silent: true });
+            }, 1500);
+          } catch (err) {
+            toast(err?.message || '备份还原失败', 'danger');
+            if (submitBtn && document.body.contains(submitBtn)) {
+              submitBtn.innerHTML = `${ICONS.check}<span>开始还原</span>`;
+              syncSubmitEnabled();
+            }
+          }
+        });
+      },
+    });
+  }
+
+  /* ==========================================================================
+   * 10. Tab 4 — Host System Ops, Multi-Timeframe RRD, SMART, Services, APT & Live Task Logs
+   * ========================================================================== */
+  async function ensureSystemTabLoaded(forceReload = false) {
+    renderSystemPane();
+    const curHost = state.activeHostId || 'default';
+    const nodeName = getPrimaryNodeName();
+    if (!nodeName) return;
+
+    const loads = [];
+    if (forceReload || state.systemInfoLoadedForHost !== curHost) {
+      state.systemInfoLoadedForHost = curHost;
+      state.systemInfoLoading = true;
+      loads.push(
+        apiGet(withHostQuery(`/api/pve/nodes/${encodeURIComponent(nodeName)}/system`, state.activeHostId))
+          .then((res) => {
+            state.systemInfo = res || null;
+          })
+          .catch(() => {
+            state.systemInfo = null;
+          })
+          .finally(() => {
+            state.systemInfoLoading = false;
+          })
+      );
+    }
+
+    if (forceReload || !state.hostRrdData.length) {
+      if (state.hostRrdTimeframe === 'hour' && Array.isArray(state.data?.rrd) && state.data.rrd.length && !forceReload) {
+        state.hostRrdData = state.data.rrd;
+      } else {
+        loads.push(loadHostRrd(state.hostRrdTimeframe, false));
+      }
+    }
+
+    if (loads.length) {
+      renderSystemPane();
+      await Promise.all(loads);
+      if (!destroyed && state.mainTab === 'system') {
+        renderSystemPane();
+      }
+    }
+  }
+
+  async function loadHostRrd(timeframe = 'hour', rerender = true) {
+    const nodeName = getPrimaryNodeName();
+    state.hostRrdTimeframe = timeframe;
+    if (!nodeName) return;
+    state.hostRrdLoading = true;
+    if (rerender && state.mainTab === 'system') renderSystemPane();
+
+    try {
+      const url = withHostQuery(
+        `/api/pve/nodes/${encodeURIComponent(nodeName)}/rrd?timeframe=${encodeURIComponent(timeframe)}`,
+        state.activeHostId
+      );
+      const res = await apiGet(url);
+      state.hostRrdData = normalizeArrayResponse(res, 'rrd', 'points', 'data');
+    } catch {
+      state.hostRrdData = timeframe === 'hour' && Array.isArray(state.data?.rrd) ? state.data.rrd : [];
+    } finally {
+      state.hostRrdLoading = false;
+      if (rerender && !destroyed && state.mainTab === 'system') {
+        renderSystemPane();
+      }
+    }
+  }
+
+  function renderSystemPane() {
+    const pane = containerEl.querySelector('#pve-system-pane');
+    if (!pane) return;
+
+    const nodes = Array.isArray(state.data?.nodes) ? state.data.nodes : [];
+    const primaryNode = nodes[0] || {};
+    const nodeName = getPrimaryNodeName();
+    const sys = state.systemInfo || {};
+    const disks = normalizeArrayResponse(sys.disks, 'disks', 'items');
+    const services = normalizeArrayResponse(sys.services, 'services', 'items');
+    const aptUpdates = normalizeArrayResponse(sys.aptUpdates ?? sys.updates, 'updates', 'items');
+    const rrd = Array.isArray(state.hostRrdData) && state.hostRrdData.length
+      ? state.hostRrdData
+      : state.hostRrdTimeframe === 'hour' && Array.isArray(state.data?.rrd)
+        ? state.data.rrd
+        : [];
+    const tfLabel = TIMEFRAME_LABELS[state.hostRrdTimeframe] || '1小时';
+
+    // Tasks filter
+    const allTasks = Array.isArray(state.data?.tasks) ? state.data.tasks : [];
+    const isTaskRunning = (t) => !t.endtime && (!t.status || String(t.status).toLowerCase() === 'running');
+    const isTaskOk = (t) => !isTaskRunning(t) && (t.ok === true || String(t.status || '').toUpperCase() === 'OK');
+    const isTaskFailed = (t) => !isTaskRunning(t) && !isTaskOk(t);
+
+    const taskCounts = {
+      all: allTasks.length,
+      ok: allTasks.filter(isTaskOk).length,
+      failed: allTasks.filter(isTaskFailed).length,
+      running: allTasks.filter(isTaskRunning).length,
+    };
+
+    const filteredTasks = allTasks.filter((t) => {
+      if (state.taskFilter === 'ok') return isTaskOk(t);
+      if (state.taskFilter === 'failed') return isTaskFailed(t);
+      if (state.taskFilter === 'running') return isTaskRunning(t);
+      return true;
+    });
+
+    pane.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:20px;">
+        <!-- Hero Host Operations Bar -->
+        <section class="bento-card pve-sys-hero">
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="pulse-dot ${primaryNode.online === false ? 'danger' : 'ok ping'}"></span>
+              <span style="font-size:16px;font-weight:700;color:var(--text-primary);">宿主机 ${esc(nodeName || '未在线')}</span>
+              ${primaryNode.pveversion ? `<span class="badge badge-indigo mono">${esc(primaryNode.pveversion)}</span>` : ''}
+            </div>
+            <div class="muted mono" style="font-size:12px;margin-top:5px;">
+              ${esc([primaryNode.cpuModel, primaryNode.kernel, primaryNode.uptimeSec ? `已持续运行 ${fmtUptime(primaryNode.uptimeSec)}` : ''].filter(Boolean).join(' · ') || 'Proxmox VE 物理宿主机运维中心')}
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex-shrink:0;">
+            <button type="button" class="btn btn-primary btn-sm" id="btnPveOpenHostTerm" ${!nodeName ? 'disabled' : ''}>
+              ${ICONS.terminal}<span>打开宿主机终端</span>
+            </button>
+            <button type="button" class="btn btn-tonal btn-sm" id="btnPveAptRefresh" ${!nodeName ? 'disabled' : ''}>
+              ${ICONS.refresh}<span>检查系统更新</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Multi-Timeframe Host RRD Performance Charts -->
+        <section>
+          <div class="section-head">
+            <div class="section-head-left">
+              <div class="section-title">
+                <span>宿主机性能趋势 (RRD)</span>
+                <span class="badge badge-accent mono">${rrd.length} 采样点 · 近 ${esc(tfLabel)}</span>
+              </div>
+              <div class="section-sub">移动鼠标至曲线上方查看精确水位，支持切换 1 小时至 30 天时间窗口</div>
+            </div>
+            <div class="seg-control" id="pve-host-rrd-tf">
+              ${Object.entries(TIMEFRAME_LABELS)
+                .map(
+                  ([tf, lbl]) =>
+                    `<button type="button" class="${state.hostRrdTimeframe === tf ? 'active' : ''}" data-host-rrd-tf="${tf}">${esc(lbl)}</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div class="split-grid">
+            <div class="split-pane">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+                <span style="font-weight:700;font-size:14px;">CPU 使用率趋势</span>
+                <span class="badge badge-accent mono">近 ${esc(tfLabel)}</span>
+              </div>
+              <div id="pve-sys-rrd-cpu"></div>
+            </div>
+
+            <div class="split-pane">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+                <span style="font-weight:700;font-size:14px;">内存水位趋势</span>
+                <span class="badge badge-indigo mono">近 ${esc(tfLabel)}</span>
+              </div>
+              <div id="pve-sys-rrd-mem"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Physical Disks & S.M.A.R.T Health (Read-Only Safe) -->
+        <section>
+          <div class="section-head">
+            <div class="section-head-left">
+              <div class="section-title">
+                <span>物理硬盘与 S.M.A.R.T 健康状态</span>
+                <span class="badge badge-teal mono">${disks.length} 块磁盘</span>
+              </div>
+              <div class="section-sub">只读硬件健康监测与磨损度预警（安全锁定，不提供擦除或格式化入口）</div>
+            </div>
+          </div>
+
+          ${
+            state.systemInfoLoading
+              ? skeletonCardsHtml(3, 'card')
+              : disks.length
+                ? `
+                  <div class="bento-grid-3">
+                    ${disks
+                      .map((dk) => {
+                        const healthStr = String(dk.health || dk.smart || 'UNKNOWN').toUpperCase();
+                        const isPassed = healthStr === 'PASSED' || healthStr === 'OK';
+                        const isWarn = !isPassed && healthStr !== 'UNKNOWN';
+                        const rawType = String(dk.type || '').toLowerCase();
+                        const devPath = String(dk.devpath || dk.dev || '');
+                        const diskKind = devPath.includes('nvme')
+                          ? 'NVMe'
+                          : rawType === 'ssd'
+                            ? 'SSD'
+                            : rawType === 'hdd'
+                              ? 'HDD'
+                              : rawType ? rawType.toUpperCase() : 'DISK';
+                        const wearVal = Number(dk.wearout);
+                        const hasWear = Number.isFinite(wearVal) && wearVal >= 0 && wearVal <= 100 && dk.wearout !== 'N/A' && dk.wearout !== '';
+                        return `
+                          <article class="bento-card pve-disk-card">
+                            <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
+                              <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+                                <span class="icon-tile sm tone-${isWarn ? 'danger' : isPassed ? 'ok' : 'neutral'}">${ICONS.disk}</span>
+                                <div style="min-width:0;">
+                                  <div class="mono truncate" style="font-size:13.5px;font-weight:700;color:var(--text-primary);">${esc(devPath || dk.name || 'disk')}</div>
+                                  <div class="muted truncate" style="font-size:11.5px;margin-top:2px;" title="${esc(dk.model || '')}">${esc(dk.model || '物理硬盘')}</div>
+                                </div>
+                              </div>
+                              ${badgeHtml(isPassed ? 'PASSED' : healthStr, isPassed ? 'ok' : isWarn ? 'danger' : 'neutral')}
+                            </div>
+                            <div class="tonal-panel" style="padding:10px 12px;display:flex;flex-direction:column;gap:6px;">
+                              <div style="display:flex;justify-content:space-between;font-size:12px;">
+                                <span class="muted">容量 / 介质</span>
+                                <span class="mono" style="font-weight:600;">${esc(fmtBytes(dk.size))} · <span class="badge badge-indigo" style="padding:0 6px;font-size:10px;">${esc(diskKind)}</span></span>
+                              </div>
+                              ${
+                                hasWear
+                                  ? `
+                                    <div>
+                                      <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:4px;">
+                                        <span class="muted">介质磨损度 (Wearout)</span>
+                                        <span class="mono">${Math.round(wearVal)}%</span>
+                                      </div>
+                                      <div class="progress-bar">
+                                        <div class="progress-fill ${wearVal >= 85 ? 'danger' : wearVal >= 65 ? 'warn' : 'ok'}" style="width:${Math.round(wearVal)}%;"></div>
+                                      </div>
+                                    </div>
+                                  `
+                                  : ''
+                              }
+                              ${dk.used ? `<div style="display:flex;justify-content:space-between;font-size:11px;"><span class="muted">用途</span><span class="mono">${esc(dk.used)}</span></div>` : ''}
+                            </div>
+                          </article>
+                        `;
+                      })
+                      .join('')}
+                  </div>
+                `
+                : `<section class="bento-card">${emptyStateHtml({ title: '暂无物理硬盘 SMART 数据', desc: '请确认 API Token 具备 Sys.Audit 权限' })}</section>`
+          }
+        </section>
+
+        <!-- Core Services & APT Updates (2-Column Bento Grid) -->
+        <section class="split-grid">
+          <div class="split-pane">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
+              <div>
+                <div style="font-weight:700;font-size:14.5px;">核心服务状态</div>
+                <div class="muted" style="font-size:11.5px;margin-top:2px;">PVE 守护进程运行监控与安全重启</div>
+              </div>
+              <span class="badge badge-ok mono">${services.filter((s) => String(s.state || s.status).toLowerCase() === 'running').length}/${services.length} 运行中</span>
+            </div>
+            ${
+              services.length
+                ? `
+                  <div class="pve-service-list">
+                    ${services
+                      .map((sv) => {
+                        const svName = String(sv.service || sv.name || '');
+                        const running = String(sv.state || sv.status || '').toLowerCase() === 'running';
+                        return `
+                          <div class="pve-service-row">
+                            <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+                              <span class="pulse-dot ${running ? 'ok' : 'danger'}"></span>
+                              <div style="min-width:0;">
+                                <div class="mono" style="font-size:12.5px;font-weight:650;color:var(--text-primary);">${esc(svName)}</div>
+                                ${sv.desc ? `<div class="muted truncate" style="font-size:11px;">${esc(sv.desc)}</div>` : ''}
+                              </div>
+                            </div>
+                            <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                              ${badgeHtml(running ? 'running' : String(sv.state || 'stopped'), running ? 'ok' : 'danger')}
+                              <button type="button" class="btn btn-tonal btn-sm" data-sys-svc-restart="${esc(svName)}">重启</button>
+                            </div>
+                          </div>
+                        `;
+                      })
+                      .join('')}
+                  </div>
+                `
+                : `<div class="empty-state" style="padding:28px 12px;"><div class="empty-state-desc">暂无服务状态数据</div></div>`
+            }
+          </div>
+
+          <div class="split-pane">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
+              <div>
+                <div style="font-weight:700;font-size:14.5px;">系统更新概览 (APT)</div>
+                <div class="muted" style="font-size:11.5px;margin-top:2px;">只读安全预览 · 建议通过宿主机终端手动核验后升级</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                ${badgeHtml((sys.aptUpdatesCount ?? aptUpdates.length) ? `${sys.aptUpdatesCount ?? aptUpdates.length} 个可更新` : '已是最新', (sys.aptUpdatesCount ?? aptUpdates.length) ? 'warn' : 'ok')}
+                <button type="button" class="btn btn-tonal btn-sm" id="btnPveAptRefreshInline">刷新列表</button>
+              </div>
+            </div>
+            ${
+              aptUpdates.length
+                ? `
+                  <div class="pve-apt-list">
+                    ${aptUpdates
+                      .slice(0, 30)
+                      .map(
+                        (pkg) => `
+                          <div class="pve-apt-row">
+                            <span class="mono" style="font-size:12px;font-weight:650;color:var(--text-primary);">${esc(pkg.pkg || pkg.Package || pkg.package || pkg.name || '')}</span>
+                            <span class="mono muted" style="font-size:11px;text-align:right;">
+                              ${esc(pkg.oldVersion || pkg.OldVersion || '')} → <strong class="text-accent">${esc(pkg.newVersion || pkg.Version || pkg.version || '')}</strong>
+                            </span>
+                          </div>
+                        `
+                      )
+                      .join('')}
+                    ${
+                      (sys.aptUpdatesCount ?? aptUpdates.length) > 30
+                        ? `<div class="muted mono" style="font-size:11px;text-align:center;padding:8px 0;">仅展示前 30 项，共 ${sys.aptUpdatesCount ?? aptUpdates.length} 个待更新软件包</div>`
+                        : ''
+                    }
+                  </div>
+                `
+                : `<div class="empty-state" style="padding:36px 12px;"><div class="empty-state-title" style="font-size:13.5px;">系统软件包均处于最新状态</div><div class="empty-state-desc">点击「刷新列表」执行 apt update 检查新版本</div></div>`
+            }
+          </div>
+        </section>
+
+        <!-- Clickable Live Task Log Stream Table -->
+        <section class="band-flush">
+          <div class="toolbar">
+            <div class="toolbar-group">
+              <span style="font-weight:700;font-size:14px;">实时任务日志</span>
+              <div class="filter-pills">
+                ${[
+                  ['all', '全部'],
+                  ['ok', '成功'],
+                  ['failed', '失败'],
+                  ['running', '进行中'],
+                ]
+                  .map(
+                    ([k, lbl]) =>
+                      `<button type="button" class="pill ${state.taskFilter === k ? 'active' : ''}" data-pve-task-filter="${k}">${esc(lbl)} <span class="count">${taskCounts[k]}</span></button>`
+                  )
+                  .join('')}
+              </div>
+            </div>
+            <span class="muted mono" style="font-size:11.5px;">点击任意任务查看实时日志流</span>
+          </div>
+
+          ${
+            filteredTasks.length
+              ? `
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>开始时间 / 耗时</th>
+                        <th>任务类型</th>
+                        <th>目标节点 / VMID</th>
+                        <th>操作者</th>
+                        <th>执行状态</th>
+                        <th style="text-align:right;">日志</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${filteredTasks
+                        .map((t, idx) => {
+                          const running = isTaskRunning(t);
+                          const ok = isTaskOk(t);
+                          const failed = isTaskFailed(t);
+                          const typeCode = String(t.type || 'task');
+                          const typeLabel = TASK_TYPE_LABELS[typeCode] || typeCode;
+                          const statusText = running ? '进行中' : ok ? 'OK' : String(t.status || 'ERROR');
+
+                          return `
+                            <tr class="${failed ? 'row-danger' : ''} pve-task-row-clickable" data-task-row-idx="${idx}">
+                              <td>
+                                <div class="mono" style="font-size:12px;">${esc(fmtEpoch(t.starttime))}</div>
+                                <div class="muted mono" style="font-size:11px;">耗时 ${esc(fmtDuration(t.starttime, t.endtime))}</div>
+                              </td>
+                              <td>
+                                <div style="font-weight:600;color:var(--text-primary);">${esc(typeLabel)}</div>
+                                <div class="muted mono" style="font-size:11px;">${esc(typeCode)}</div>
+                              </td>
+                              <td>
+                                <div class="mono" style="font-size:12px;">
+                                  ${t.id ? `<span class="pve-vmid-tag">#${esc(t.id)}</span>` : '<span class="muted">宿主机</span>'}
+                                  <span class="muted" style="margin-left:5px;">${esc(t.node || '')}</span>
+                                </div>
+                              </td>
+                              <td class="mono" style="font-size:12px;color:var(--text-secondary);">${esc(t.user || '—')}</td>
+                              <td>
+                                ${
+                                  running
+                                    ? `<span class="badge badge-accent"><span class="pulse-dot ping"></span><span>进行中</span></span>`
+                                    : ok
+                                      ? badgeHtml('成功 · OK', 'ok')
+                                      : `
+                                        <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-start;">
+                                          ${badgeHtml('执行失败', 'danger')}
+                                          <span class="mono text-danger" style="font-size:11px;word-break:break-word;max-width:240px;">${esc(statusText)}</span>
+                                        </div>
+                                      `
+                                }
+                              </td>
+                              <td style="text-align:right;">
+                                <button type="button" class="btn btn-tonal btn-sm" data-task-open-log="${idx}">
+                                  ${ICONS.doc}<span>查看日志</span>
+                                </button>
+                              </td>
+                            </tr>
+                          `;
+                        })
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `
+              : emptyStateHtml({
+                  title: '暂无匹配的任务日志',
+                  desc: '宿主机与虚拟机电源、快照、备份与更新任务将实时汇总于此',
+                })
+          }
+        </section>
+      </div>
+    `;
+
+    bindSegmentedIndicators(pane);
+
+    // Render Host RRD Charts
+    renderRrdChart(pane.querySelector('#pve-sys-rrd-cpu'), rrd, 'cpuPct', {
+      colorVar: '--accent',
+      label: 'CPU',
+      emptyText: state.hostRrdLoading ? '正在加载 CPU 趋势…' : `暂无近 ${tfLabel} CPU 采样数据`,
+    });
+    renderRrdChart(pane.querySelector('#pve-sys-rrd-mem'), rrd, 'memPct', {
+      colorVar: '--indigo',
+      label: '内存',
+      emptyText: state.hostRrdLoading ? '正在加载内存趋势…' : `暂无近 ${tfLabel} 内存采样数据`,
+    });
+
+    // Bind Hero Buttons
+    pane.querySelector('#btnPveOpenHostTerm')?.addEventListener('click', () => {
+      openTermConsoleModal({
+        node: nodeName,
+        type: 'node',
+        hostId: state.activeHostId,
+        title: `宿主机终端 · ${nodeName}`,
+      });
+    });
+
+    const triggerAptRefresh = async () => {
+      if (!nodeName) return;
+      try {
+        const res = await apiPost(
+          withHostQuery(`/api/pve/nodes/${encodeURIComponent(nodeName)}/apt/refresh`, state.activeHostId),
+          state.activeHostId ? { hostId: state.activeHostId } : {}
+        );
+        toast('已触发宿主机 APT 软件源更新检查', 'ok');
+        if (res?.upid) {
+          openTaskLogDrawer({ node: nodeName, upid: res.upid, type: 'aptupdate', hostId: state.activeHostId });
+        }
+        setTimeout(() => {
+          if (!destroyed && state.mainTab === 'system') ensureSystemTabLoaded(true);
+        }, 2500);
+      } catch (err) {
+        toast(err?.message || '检查系统更新失败', 'danger');
+      }
+    };
+
+    pane.querySelector('#btnPveAptRefresh')?.addEventListener('click', triggerAptRefresh);
+    pane.querySelector('#btnPveAptRefreshInline')?.addEventListener('click', triggerAptRefresh);
+
+    // Bind RRD Timeframe Switcher
+    pane.querySelectorAll('[data-host-rrd-tf]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tf = btn.getAttribute('data-host-rrd-tf') || 'hour';
+        if (tf === state.hostRrdTimeframe) return;
+        loadHostRrd(tf, true);
+      });
+    });
+
+    // Bind Service Restart
+    pane.querySelectorAll('[data-sys-svc-restart]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const svc = btn.getAttribute('data-sys-svc-restart') || '';
+        if (!svc || !nodeName) return;
+        const ok = await confirmAction({
+          title: `重启宿主机服务「${svc}」？`,
+          message:
+            svc === 'pveproxy' || svc === 'pvedaemon'
+              ? `重启 ${svc} 将导致 PVE Web / API 短暂中断数秒，完成后会自动恢复。确定继续吗？`
+              : `确定在宿主机 ${nodeName} 上重启系统服务 ${svc} 吗？`,
+          confirmLabel: '确认重启',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          const res = await apiPost(
+            withHostQuery(
+              `/api/pve/nodes/${encodeURIComponent(nodeName)}/services/${encodeURIComponent(svc)}/restart`,
+              state.activeHostId
+            ),
+            state.activeHostId ? { hostId: state.activeHostId } : {}
+          );
+          toast(`已向服务 ${svc} 下发重启指令`, 'ok');
+          if (res?.upid) {
+            openTaskLogDrawer({ node: nodeName, upid: res.upid, type: 'srvrestart', id: svc, hostId: state.activeHostId });
+          }
+          setTimeout(() => {
+            if (!destroyed && state.mainTab === 'system') ensureSystemTabLoaded(true);
+          }, 1500);
+        } catch (err) {
+          toast(err?.message || `重启服务 ${svc} 失败`, 'danger');
+        }
+      });
+    });
+
+    // Bind Task Filter & Clickable Task Rows
+    pane.querySelectorAll('[data-pve-task-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.taskFilter = btn.getAttribute('data-pve-task-filter') || 'all';
+        renderSystemPane();
+      });
+    });
+
+    const openTaskByIdx = (idx) => {
+      const t = filteredTasks[idx];
+      if (!t?.upid) {
+        toast('该任务记录不包含可追踪的 UPID', 'warn');
+        return;
+      }
+      openTaskLogDrawer({
+        node: t.node || nodeName,
+        upid: t.upid,
+        type: t.type || '',
+        id: t.id || '',
+        hostId: t.hostId || state.activeHostId,
+      });
+    };
+
+    pane.querySelectorAll('[data-task-open-log]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openTaskByIdx(Number(btn.getAttribute('data-task-open-log')));
+      });
+    });
+
+    pane.querySelectorAll('[data-task-row-idx]').forEach((tr) => {
+      tr.addEventListener('click', () => {
+        openTaskByIdx(Number(tr.getAttribute('data-task-row-idx')));
+      });
+    });
+  }
+
+  /* ==========================================================================
+   * 11. Multi-PVE Host Connection & API Token Config Drawer
    * ========================================================================== */
   async function openHostConfigDrawer(initialEditId = null) {
     await fetchHostsSilent();
 
-    let editingId = initialEditId && initialEditId !== '__new__'
-      ? String(initialEditId)
-      : null;
+    let editingId = initialEditId && initialEditId !== '__new__' ? String(initialEditId) : null;
     let testResult = null;
     let testing = false;
     let saving = false;
@@ -2509,7 +6554,6 @@ export async function renderView(containerEl, ctx = {}) {
 
       root.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:20px;">
-          <!-- Upper Section: Configured Hosts List -->
           <div class="mesh-inset-group">
             <div class="mesh-inset-header">
               <span class="mesh-inset-title">已配置的 PVE 主机 (${state.hosts.length})</span>
@@ -2580,7 +6624,6 @@ export async function renderView(containerEl, ctx = {}) {
             }
           </div>
 
-          <!-- Lower Section: Add / Edit Host Form -->
           <div class="bento-card" style="padding:18px;border-radius:18px;box-shadow:var(--shadow-xs);">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;">
               <div>
@@ -2626,12 +6669,12 @@ export async function renderView(containerEl, ctx = {}) {
               <div class="field field-full">
                 <details class="details-fold">
                   <summary>
-                    <span>Proxmox VE 最小权限 API Token 授权指引</span>
+                    <span>Proxmox VE 推荐角色授权指引（pveum）</span>
                     <span class="muted" style="font-size:11px;">点击展开</span>
                   </summary>
                   <div>
                     <div style="font-size:12px;color:var(--text-secondary);margin-bottom:8px;line-height:1.55;">
-                      建议取消勾选「Privilege Separation」或为独立 Token 创建最小权限角色，按需授予审计、电源、快照与 VNC 控制台权限：
+                      建议取消勾选「Privilege Separation」或为独立 Token 创建 HomeNetHub 角色：
                     </div>
                     <div class="code-block" style="font-size:11.5px;">${esc(PVE_ACL_EXAMPLE)}</div>
                     <div style="margin-top:8px;display:flex;justify-content:flex-end;">
@@ -2645,7 +6688,7 @@ export async function renderView(containerEl, ctx = {}) {
                 <div class="field-inline">
                   <div>
                     <div style="font-size:12.5px;font-weight:600;color:var(--text-primary);">允许自签 / 不安全 TLS 证书</div>
-                    <div class="muted" style="font-size:11.5px;margin-top:2px;">仅作用于此 PVE 主机 API 与 VNC 代理连接，不影响系统全局 TLS 安全校验</div>
+                    <div class="muted" style="font-size:11.5px;margin-top:2px;">仅作用于此 PVE 主机 API、VNC 与终端代理连接</div>
                   </div>
                   <label class="switch">
                     <input type="checkbox" id="pveFormTlsInsecure" ${curEdit ? (curEdit.tlsInsecure ? 'checked' : '') : 'checked'} />
@@ -2724,7 +6767,9 @@ export async function renderView(containerEl, ctx = {}) {
         { key: 'canAudit', label: 'VM.Audit', desc: '监控与审计', ok: caps.canAudit !== false },
         { key: 'canPower', label: 'VM.PowerMgmt', desc: '电源控制', ok: Boolean(caps.canPower) },
         { key: 'canSnapshot', label: 'VM.Snapshot', desc: '快照管理', ok: Boolean(caps.canSnapshot) },
-        { key: 'canConsole', label: 'VM.Console', desc: 'VNC 控制台', ok: Boolean(caps.canConsole) },
+        { key: 'canConsole', label: 'VM.Console', desc: 'VNC / Web 终端', ok: Boolean(caps.canConsole) },
+        { key: 'canConfig', label: 'VM.Config.*', desc: '配置与扩容', ok: Boolean(caps.canConfig) },
+        { key: 'canBackup', label: 'VM.Backup', desc: '备份与还原', ok: Boolean(caps.canBackup ?? caps.canSnapshot) },
       ];
 
       host.innerHTML = `
@@ -2828,7 +6873,7 @@ export async function renderView(containerEl, ctx = {}) {
       });
 
       root.querySelector('#btnPveFormCopyAcl')?.addEventListener('click', () => {
-        copyText(PVE_ACL_EXAMPLE, '已复制 PVE 最小权限授权命令');
+        copyText(PVE_ACL_EXAMPLE, '已复制 PVE 推荐角色授权命令');
       });
 
       root.querySelectorAll('[data-host-use]').forEach((btn) => {
@@ -2837,6 +6882,7 @@ export async function renderView(containerEl, ctx = {}) {
           if (!id) return;
           state.activeHostId = id;
           localStorage.setItem(STORAGE_ACTIVE_HOST, id);
+          resetPerHostCaches();
           closeDrawer(false);
           await fetchOverview({ silent: true, showToast: true });
         });
@@ -2884,6 +6930,7 @@ export async function renderView(containerEl, ctx = {}) {
             if (state.activeHostId === id) {
               state.activeHostId = '';
               localStorage.removeItem(STORAGE_ACTIVE_HOST);
+              resetPerHostCaches();
             }
             await fetchHostsSilent();
             renderDrawerContent();
@@ -2945,6 +6992,7 @@ export async function renderView(containerEl, ctx = {}) {
             if (newId) {
               state.activeHostId = String(newId);
               localStorage.setItem(STORAGE_ACTIVE_HOST, state.activeHostId);
+              resetPerHostCaches();
             }
             toast(`已添加 PVE 主机「${payload.name}」`, 'ok');
           }
@@ -2969,261 +7017,18 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   /* ==========================================================================
-   * 9. Tab 2 — Storage Pools & 1-Hour RRD Performance Trends
-   * ========================================================================== */
-  function renderStoragePane() {
-    const pane = containerEl.querySelector('#pve-storage-pane');
-    if (!pane) return;
-
-    const storages = Array.isArray(state.data?.storages) ? state.data.storages : [];
-    const rrd = Array.isArray(state.data?.rrd) ? state.data.rrd : [];
-
-    pane.innerHTML = `
-      <div style="display:flex;flex-direction:column;gap:18px;">
-        <section>
-          <div class="section-head">
-            <div class="section-head-left">
-              <div class="section-title">
-                <span>存储池状态墙</span>
-                <span class="badge badge-teal mono">${storages.length} 个存储池</span>
-              </div>
-              <div class="section-sub">实时容量水位、支持内容类型与离线池即时告警</div>
-            </div>
-          </div>
-
-          ${
-            storages.length
-              ? `
-                <div class="bento-grid-3">
-                  ${storages
-                    .map((st) => {
-                      const active = st.active !== false;
-                      const usedPct = Math.max(0, Math.min(100, Number(st.usedPct) || (st.total ? (st.used / st.total) * 100 : 0)));
-                      const tone = !active ? 'danger' : pctTone(usedPct, true);
-                      const contentTags = Array.isArray(st.content)
-                        ? st.content
-                        : String(st.content || '')
-                            .split(/[,\s]+/)
-                            .map((s) => s.trim())
-                            .filter(Boolean);
-
-                      return `
-                        <article class="bento-card pve-storage-card ${active ? '' : 'is-offline'}">
-                          <div class="pve-storage-top">
-                            <div style="min-width:0;">
-                              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                                <span style="font-size:15px;font-weight:700;color:var(--text-primary);">${esc(st.storage)}</span>
-                                <span class="badge badge-neutral mono">${esc(st.type || 'storage')}</span>
-                                ${!active ? badgeHtml('离线告警', 'danger') : badgeHtml('在线', 'ok')}
-                              </div>
-                              <div class="muted mono" style="font-size:11.5px;margin-top:3px;">宿主机 ${esc(st.node || '—')}</div>
-                            </div>
-                            ${ringGaugeSvg(active ? usedPct : 0, {
-                              size: 64,
-                              stroke: 6,
-                              tone,
-                              label: active ? `${Math.round(usedPct)}%` : 'OFF',
-                            })}
-                          </div>
-
-                          <div class="tonal-panel" style="padding:11px 13px;">
-                            <div style="display:flex;justify-content:space-between;font-size:12px;">
-                              <span class="muted">已用 / 总计</span>
-                              <span class="mono" style="font-weight:600;">${esc(fmtBytes(st.used))} / ${esc(fmtBytes(st.total))}</span>
-                            </div>
-                            <div style="display:flex;justify-content:space-between;font-size:12px;margin-top:5px;">
-                              <span class="muted">剩余可用</span>
-                              <span class="mono">${esc(fmtBytes(st.avail))}</span>
-                            </div>
-                          </div>
-
-                          ${
-                            contentTags.length
-                              ? `<div class="chip-row">${contentTags.map((tag) => `<span class="badge badge-neutral mono" style="padding:2px 8px;font-size:10.5px;">${esc(tag)}</span>`).join('')}</div>`
-                              : ''
-                          }
-                        </article>
-                      `;
-                    })
-                    .join('')}
-                </div>
-              `
-              : `<section class="bento-card">${emptyStateHtml({ title: '暂无存储池信息', desc: '请确认 API Token 具备 Datastore.Audit 权限' })}</section>`
-          }
-        </section>
-
-        <section>
-          <div class="section-head">
-            <div class="section-head-left">
-              <div class="section-title">
-                <span>宿主机近 1 小时性能趋势 (RRD)</span>
-                <span class="badge badge-accent mono">${rrd.length} 采样点</span>
-              </div>
-              <div class="section-sub">移动鼠标至曲线上方查看对应时刻的 CPU 与内存精确水位</div>
-            </div>
-          </div>
-
-          <div class="split-grid">
-            <div class="split-pane">
-              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
-                <span style="font-weight:700;font-size:14px;">CPU 使用率趋势</span>
-                <span class="badge badge-accent mono">近 1 小时</span>
-              </div>
-              <div id="pve-rrd-cpu-chart"></div>
-            </div>
-
-            <div class="split-pane">
-              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
-                <span style="font-weight:700;font-size:14px;">内存水位趋势</span>
-                <span class="badge badge-indigo mono">近 1 小时</span>
-              </div>
-              <div id="pve-rrd-mem-chart"></div>
-            </div>
-          </div>
-        </section>
-      </div>
-    `;
-
-    renderRrdChart(pane.querySelector('#pve-rrd-cpu-chart'), rrd, 'cpuPct', { colorVar: '--accent', label: 'CPU' });
-    renderRrdChart(pane.querySelector('#pve-rrd-mem-chart'), rrd, 'memPct', { colorVar: '--indigo', label: '内存' });
-  }
-
-  /* ==========================================================================
-   * 10. Tab 3 — High-Density Task Log Table
-   * ========================================================================== */
-  function renderTasksPane() {
-    const pane = containerEl.querySelector('#pve-tasks-pane');
-    if (!pane) return;
-
-    const allTasks = Array.isArray(state.data?.tasks) ? state.data.tasks : [];
-    const isTaskRunning = (t) => !t.endtime && (!t.status || String(t.status).toLowerCase() === 'running');
-    const isTaskOk = (t) => !isTaskRunning(t) && (t.ok === true || String(t.status || '').toUpperCase() === 'OK');
-    const isTaskFailed = (t) => !isTaskRunning(t) && !isTaskOk(t);
-
-    const counts = {
-      all: allTasks.length,
-      ok: allTasks.filter(isTaskOk).length,
-      failed: allTasks.filter(isTaskFailed).length,
-      running: allTasks.filter(isTaskRunning).length,
-    };
-
-    const filtered = allTasks.filter((t) => {
-      if (state.taskFilter === 'ok') return isTaskOk(t);
-      if (state.taskFilter === 'failed') return isTaskFailed(t);
-      if (state.taskFilter === 'running') return isTaskRunning(t);
-      return true;
-    });
-
-    pane.innerHTML = `
-      <section class="band-flush">
-        <div class="toolbar">
-          <div class="toolbar-group">
-            <span style="font-weight:700;font-size:14px;">宿主机任务日志</span>
-            <div class="filter-pills">
-              ${[
-                ['all', '全部'],
-                ['ok', '成功'],
-                ['failed', '失败'],
-                ['running', '进行中'],
-              ]
-                .map(
-                  ([k, lbl]) =>
-                    `<button type="button" class="pill ${state.taskFilter === k ? 'active' : ''}" data-pve-task-filter="${k}">${esc(lbl)} <span class="count">${counts[k]}</span></button>`
-                )
-                .join('')}
-            </div>
-          </div>
-          <span class="muted mono" style="font-size:11.5px;">共 ${filtered.length} 条记录</span>
-        </div>
-
-        ${
-          filtered.length
-            ? `
-              <div class="table-wrap">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>开始时间 / 耗时</th>
-                      <th>任务类型</th>
-                      <th>目标节点 / VMID</th>
-                      <th>操作者</th>
-                      <th>执行状态与详情</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${filtered
-                      .map((t) => {
-                        const running = isTaskRunning(t);
-                        const ok = isTaskOk(t);
-                        const failed = isTaskFailed(t);
-                        const typeCode = String(t.type || 'task');
-                        const typeLabel = TASK_TYPE_LABELS[typeCode] || typeCode;
-                        const statusText = running ? '进行中' : ok ? 'OK' : String(t.status || 'ERROR');
-
-                        return `
-                          <tr class="${failed ? 'row-danger' : ''}">
-                            <td>
-                              <div class="mono" style="font-size:12px;">${esc(fmtEpoch(t.starttime))}</div>
-                              <div class="muted mono" style="font-size:11px;">耗时 ${esc(fmtDuration(t.starttime, t.endtime))}</div>
-                            </td>
-                            <td>
-                              <div style="font-weight:600;color:var(--text-primary);">${esc(typeLabel)}</div>
-                              <div class="muted mono" style="font-size:11px;">${esc(typeCode)}</div>
-                            </td>
-                            <td>
-                              <div class="mono" style="font-size:12px;">
-                                ${t.id ? `<span class="pve-vmid-tag">#${esc(t.id)}</span>` : '<span class="muted">宿主机</span>'}
-                                <span class="muted" style="margin-left:5px;">${esc(t.node || '')}</span>
-                              </div>
-                            </td>
-                            <td class="mono" style="font-size:12px;color:var(--text-secondary);">${esc(t.user || '—')}</td>
-                            <td>
-                              ${
-                                running
-                                  ? `<span class="badge badge-accent"><span class="pulse-dot ping"></span><span>进行中</span></span>`
-                                  : ok
-                                    ? badgeHtml('成功 · OK', 'ok')
-                                    : `
-                                      <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-start;">
-                                        ${badgeHtml('执行失败', 'danger')}
-                                        <span class="mono text-danger" style="font-size:11.5px;word-break:break-word;">${esc(statusText)}</span>
-                                      </div>
-                                    `
-                              }
-                            </td>
-                          </tr>
-                        `;
-                      })
-                      .join('')}
-                  </tbody>
-                </table>
-              </div>
-            `
-            : emptyStateHtml({
-                title: '暂无匹配的任务日志',
-                desc: '宿主机与虚拟机电源、快照、备份与控制台操作日志将汇总于此',
-              })
-        }
-      </section>
-    `;
-
-    pane.querySelectorAll('[data-pve-task-filter]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        state.taskFilter = btn.getAttribute('data-pve-task-filter') || 'all';
-        renderTasksPane();
-      });
-    });
-  }
-
-  /* ==========================================================================
-   * Global Listeners & View Cleanup
+   * Global Listeners & View Unmount Cleanup
    * ========================================================================== */
   const onThemeChange = () => {
     if (destroyed || !shellMounted) return;
-    if (state.mainTab === 'storage') {
-      const rrd = Array.isArray(state.data?.rrd) ? state.data.rrd : [];
-      renderRrdChart(containerEl.querySelector('#pve-rrd-cpu-chart'), rrd, 'cpuPct', { colorVar: '--accent', label: 'CPU' });
-      renderRrdChart(containerEl.querySelector('#pve-rrd-mem-chart'), rrd, 'memPct', { colorVar: '--indigo', label: '内存' });
+    if (state.mainTab === 'system') {
+      const rrd = Array.isArray(state.hostRrdData) && state.hostRrdData.length
+        ? state.hostRrdData
+        : Array.isArray(state.data?.rrd)
+          ? state.data.rrd
+          : [];
+      renderRrdChart(containerEl.querySelector('#pve-sys-rrd-cpu'), rrd, 'cpuPct', { colorVar: '--accent', label: 'CPU' });
+      renderRrdChart(containerEl.querySelector('#pve-sys-rrd-mem'), rrd, 'memPct', { colorVar: '--indigo', label: '内存' });
     }
   };
   const onOpenHostsEvent = () => {
@@ -3238,7 +7043,9 @@ export async function renderView(containerEl, ctx = {}) {
   return () => {
     destroyed = true;
     clearTimeout(searchTimer);
+    stopTaskLogPolling();
     closeActiveVnc();
+    closeActiveTerm();
     window.removeEventListener('homenet:theme-change', onThemeChange);
     window.removeEventListener('homenet:pve-open-hosts', onOpenHostsEvent);
     if (typeof segCleanup === 'function') {

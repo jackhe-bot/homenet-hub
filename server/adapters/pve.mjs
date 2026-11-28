@@ -21,7 +21,49 @@ const DESTRUCTIVE_POWER_ACTIONS = new Set([
   'suspend',
 ]);
 const SNAPNAME_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/;
+const VALID_RRD_TIMEFRAMES = new Set(['hour', 'day', 'week', 'month']);
+const STORAGE_ID_RE = /^[a-zA-Z][a-zA-Z0-9._-]{0,31}$/;
+const GUEST_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$/;
+const DISK_KEY_RE = /^(scsi|virtio|sata|ide|mp)\d+$|^rootfs$/;
+const RESIZE_INCREMENT_RE = /^\+(\d{1,4})([GM])$/i;
+const BRIDGE_RE = /^[a-zA-Z0-9._-]{1,32}$/;
+const TAGS_RE = /^[a-zA-Z0-9._;-]{1,200}$/;
+const ISO_VOLID_RE = /^[a-zA-Z][a-zA-Z0-9._-]{0,31}:iso\/[a-zA-Z0-9._\-() +]{1,180}\.iso$/i;
+const BACKUP_VOLID_RE = /^[a-zA-Z][a-zA-Z0-9._-]{0,31}:backup\/[a-zA-Z0-9._\-+@:\/]{1,200}$/;
+const VALID_STORAGE_TYPES = new Set(['cifs', 'nfs', 'pbs', 'dir']);
+const VALID_STORAGE_CONTENTS = new Set(['images', 'rootdir', 'vztmpl', 'iso', 'backup', 'snippets', 'import']);
+const VALID_CONTENT_FILTERS = new Set(['iso', 'vztmpl', 'backup', 'images', 'rootdir', 'snippets']);
+const VALID_DOWNLOAD_CONTENTS = new Set(['iso', 'vztmpl']);
+const VALID_SMB_VERSIONS = new Set(['default', '2.0', '2.1', '3', '3.0', '3.11']);
+const VALID_BACKUP_MODES = new Set(['snapshot', 'suspend', 'stop']);
+const VALID_BACKUP_COMPRESS = new Set(['zstd', 'gzip', 'lzo', '0']);
+const VALID_CHECKSUM_ALGOS = new Set(['md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512']);
+const SERVER_HOST_RE = /^[a-zA-Z0-9._:\[\]-]{1,128}$/;
+const CIFS_SHARE_RE = /^[a-zA-Z0-9._\- $]{1,128}$/;
+const DATASTORE_RE = /^[a-zA-Z0-9._-]{1,64}$/;
+const FILENAME_RE = /^[a-zA-Z0-9._-]{1,180}$/;
+const UPID_RE = /^UPID:[a-zA-Z0-9._:@/-]{8,240}$/;
+const BACKUP_JOB_ID_RE = /^[a-zA-Z0-9._:-]{1,64}$/;
+const SCHEDULE_RE = /^[a-zA-Z0-9:*.,\/\- ]{1,64}$/;
+const CORE_SERVICES = ['pveproxy', 'pvedaemon', 'pvestatd', 'pve-cluster', 'sshd', 'cron', 'corosync'];
+const CORE_SERVICE_SET = new Set(CORE_SERVICES);
+const BUILTIN_STORAGES = new Set(['local', 'local-lvm']);
 const PVE_TIMEOUT_MS = 6000;
+
+function emptyCapabilities() {
+  return {
+    canAudit: false,
+    canPower: false,
+    canSnapshot: false,
+    canConsole: false,
+    canConfig: false,
+    canBackup: false,
+    canStorage: false,
+    canSysModify: false,
+    canSysConsole: false,
+    canAllocate: false,
+  };
+}
 
 function createHttpError(statusCode, message, { errorCode = null, extra = null } = {}) {
   const err = new Error(message);
@@ -78,9 +120,157 @@ export function validateSnapname(rawSnapname) {
   return snapname;
 }
 
+export function validateTimeframe(rawTimeframe) {
+  const tf = String(rawTimeframe ?? '').trim().toLowerCase() || 'hour';
+  if (!VALID_RRD_TIMEFRAMES.has(tf)) {
+    throw createHttpError(400, 'Invalid timeframe (must be hour, day, week, or month)');
+  }
+  return tf;
+}
+
+export function validateStorageId(rawStorage) {
+  const storage = String(rawStorage ?? '').trim();
+  if (!STORAGE_ID_RE.test(storage)) {
+    throw createHttpError(400, 'Invalid storage ID');
+  }
+  return storage;
+}
+
+export function validateUpid(rawUpid) {
+  const upid = String(rawUpid ?? '').trim();
+  if (!UPID_RE.test(upid)) {
+    throw createHttpError(400, 'Invalid PVE task UPID');
+  }
+  return upid;
+}
+
+function validateUnixAbsPath(rawPath, label = 'path') {
+  const val = String(rawPath ?? '').trim();
+  if (!val || !val.startsWith('/') || val.length > 255 || val.includes('..') || /[\x00-\x1f\x7f]/.test(val)) {
+    throw createHttpError(400, `Invalid ${label} (must be an absolute path without '..' or control characters)`);
+  }
+  return val;
+}
+
+function validateStorageContentList(rawContent) {
+  const raw = Array.isArray(rawContent) ? rawContent.join(',') : String(rawContent ?? '');
+  const parts = raw
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (parts.length === 0) {
+    throw createHttpError(400, 'Storage content list must contain at least one valid type');
+  }
+  const unique = [];
+  for (const item of parts) {
+    if (!VALID_STORAGE_CONTENTS.has(item)) {
+      throw createHttpError(400, `Unsupported storage content type: ${item}`);
+    }
+    if (!unique.includes(item)) unique.push(item);
+  }
+  return unique.join(',');
+}
+
+function sanitizeDescription(raw, maxLen = 1024) {
+  return String(raw ?? '')
+    .replace(/[\x00-\x09\x0b-\x1f\x7f]/g, '')
+    .slice(0, maxLen);
+}
+
+function formatRrdLabel(unixSec, timeframe = 'hour') {
+  const dt = new Date(Number(unixSec || 0) * 1000);
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const min = String(dt.getMinutes()).padStart(2, '0');
+  if (timeframe === 'month') return `${mm}-${dd}`;
+  if (timeframe === 'week') return `${mm}-${dd} ${hh}:${min}`;
+  return `${hh}:${min}`;
+}
+
+function parsePruneBackups(raw) {
+  if (!raw) return {};
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  const out = {};
+  for (const part of String(raw).split(',')) {
+    const eq = part.indexOf('=');
+    if (eq > 0) {
+      const k = part.slice(0, eq).trim();
+      const v = Number(part.slice(eq + 1).trim());
+      if (k && Number.isFinite(v)) out[k] = v;
+    }
+  }
+  return out;
+}
+
+function updateNetConfigString(rawNet, { bridge, disconnect, tag, isQemu = true } = {}) {
+  const entries = [];
+  for (const part of String(rawNet || '').split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq > 0) {
+      entries.push([trimmed.slice(0, eq).trim(), trimmed.slice(eq + 1).trim()]);
+    } else {
+      entries.push([trimmed, null]);
+    }
+  }
+
+  const setKey = (key, val) => {
+    const idx = entries.findIndex(([k]) => k === key);
+    if (idx >= 0) {
+      entries[idx][1] = val;
+    } else {
+      entries.push([key, val]);
+    }
+  };
+  const delKey = (key) => {
+    for (let i = entries.length - 1; i >= 0; i--) {
+      if (entries[i][0] === key) entries.splice(i, 1);
+    }
+  };
+
+  if (bridge !== undefined) {
+    setKey('bridge', bridge);
+  }
+  if (disconnect !== undefined) {
+    if (isQemu && disconnect) {
+      setKey('link_down', '1');
+    } else {
+      delKey('link_down');
+    }
+  }
+  if (tag !== undefined) {
+    if (tag === '' || tag === null) {
+      delKey('tag');
+    } else {
+      setKey('tag', String(tag));
+    }
+  }
+
+  return entries.map(([k, v]) => (v === null ? k : `${k}=${v}`)).join(',');
+}
+
+function addDiskSizeString(rawSize, addAmount, addUnit) {
+  const addMb = addUnit === 'G' ? addAmount * 1024 : addAmount;
+  let curMb = 0;
+  const m = String(rawSize || '').trim().match(/^(\d+(?:\.\d+)?)([KMGT])$/i);
+  if (m) {
+    const val = Number(m[1]);
+    const u = m[2].toUpperCase();
+    if (u === 'K') curMb = Math.round(val / 1024);
+    else if (u === 'M') curMb = Math.round(val);
+    else if (u === 'G') curMb = Math.round(val * 1024);
+    else if (u === 'T') curMb = Math.round(val * 1024 * 1024);
+  }
+  const totalMb = curMb + addMb;
+  const formatted = totalMb % 1024 === 0 ? `${totalMb / 1024}G` : `${totalMb}M`;
+  return { formatted, deltaBytes: addMb * 1024 * 1024 };
+}
+
 export function parseCapabilities(permsData, vmid = null) {
   if (!permsData || typeof permsData !== 'object') {
-    return { canAudit: false, canPower: false, canSnapshot: false, canConsole: false };
+    return emptyCapabilities();
   }
 
   const checkPaths = (priv) => {
@@ -107,8 +297,38 @@ export function parseCapabilities(permsData, vmid = null) {
   const canPower = checkPaths('VM.PowerMgmt');
   const canSnapshot = checkPaths('VM.Snapshot');
   const canConsole = checkPaths('VM.Console');
+  const canConfig =
+    checkPaths('VM.Config.CPU') ||
+    checkPaths('VM.Config.Memory') ||
+    checkPaths('VM.Config.Disk') ||
+    checkPaths('VM.Config.Options');
+  const canBackup =
+    checkPaths('VM.Backup') ||
+    Boolean(permsData['/']?.['Datastore.AllocateSpace']) ||
+    Boolean(permsData['/storage']?.['Datastore.AllocateSpace']);
+  const canStorage = Boolean(
+    permsData['/']?.['Datastore.Allocate'] || permsData['/storage']?.['Datastore.Allocate']
+  );
+  const canSysModify = Boolean(
+    permsData['/']?.['Sys.Modify'] || permsData['/nodes']?.['Sys.Modify']
+  );
+  const canSysConsole = Boolean(
+    permsData['/']?.['Sys.Console'] || permsData['/nodes']?.['Sys.Console']
+  );
+  const canAllocate = checkPaths('VM.Allocate') || checkPaths('VM.Clone');
 
-  return { canAudit, canPower, canSnapshot, canConsole };
+  return {
+    canAudit,
+    canPower,
+    canSnapshot,
+    canConsole,
+    canConfig,
+    canBackup,
+    canStorage,
+    canSysModify,
+    canSysConsole,
+    canAllocate,
+  };
 }
 
 function round1(val) {
@@ -172,6 +392,7 @@ function parseGuestConfig(rawConfig = {}, type = 'qemu') {
         tag: opts.tag || '',
         ip: opts.ip || '',
         gw: opts.gw || '',
+        linkDown: opts.link_down === '1',
         raw: val,
       });
     } else if (pciKeyRe.test(key)) {
@@ -187,6 +408,7 @@ function parseGuestConfig(rawConfig = {}, type = 'qemu') {
         deviceId,
         pcie: opts.pcie === '1',
         rombar: opts.rombar !== '0',
+        romfile: opts.romfile || '',
         mdev: opts.mdev || '',
         raw: val,
       });
@@ -245,24 +467,71 @@ function normalizeSnapshots(rawSnapshots) {
     .sort((a, b) => (b.snaptime || 0) - (a.snaptime || 0));
 }
 
-function buildDemoRrd() {
+function buildDemoRrd(timeframe = 'hour', node = 'pve-demo') {
   const nowSec = Math.floor(Date.now() / 1000);
+  const spec =
+    timeframe === 'month'
+      ? { count: 30, stepSec: 86400 }
+      : timeframe === 'week'
+        ? { count: 28, stepSec: 21600 }
+        : timeframe === 'day'
+          ? { count: 24, stepSec: 3600 }
+          : { count: 24, stepSec: 150 };
   const points = [];
-  for (let i = 23; i >= 0; i--) {
-    const t = nowSec - i * 150;
-    const dt = new Date(t * 1000);
-    const label = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
-    const idx = 23 - i;
+  for (let i = spec.count - 1; i >= 0; i--) {
+    const t = nowSec - i * spec.stepSec;
+    const idx = spec.count - 1 - i;
     points.push({
       hostId: 'demo',
-      node: 'pve-demo',
+      node,
       time: t,
-      label,
+      label: formatRrdLabel(t, timeframe),
       cpuPct: round1(16 + Math.sin(idx / 3.5) * 6.5 + (idx % 4) * 1.4),
       memPct: round1(62 + Math.cos(idx / 5) * 2.5 + (idx % 3) * 0.4),
       netInMbps: round1(18 + Math.abs(Math.sin(idx / 2.8)) * 42),
       netOutMbps: round1(9 + Math.abs(Math.cos(idx / 3.2)) * 24),
       loadavg: round1(0.55 + Math.abs(Math.sin(idx / 4)) * 0.45),
+    });
+  }
+  return points;
+}
+
+function buildDemoGuestRrd(guest, timeframe = 'hour') {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const spec =
+    timeframe === 'month'
+      ? { count: 30, stepSec: 86400 }
+      : timeframe === 'week'
+        ? { count: 28, stepSec: 21600 }
+        : timeframe === 'day'
+          ? { count: 24, stepSec: 3600 }
+          : { count: 24, stepSec: 150 };
+  const baseCpu = guest.status === 'running' ? Math.max(2, Number(guest.cpu || 0.1) * 100) : 0;
+  const baseMem =
+    guest.status === 'running' && guest.maxmem > 0 ? (guest.mem / guest.maxmem) * 100 : 0;
+  const points = [];
+  for (let i = spec.count - 1; i >= 0; i--) {
+    const t = nowSec - i * spec.stepSec;
+    const idx = spec.count - 1 - i;
+    points.push({
+      time: t,
+      label: formatRrdLabel(t, timeframe),
+      cpuPct:
+        guest.status === 'running'
+          ? round1(Math.min(100, Math.max(0.5, baseCpu + Math.sin(idx / 3.1) * 4.2)))
+          : 0,
+      memPct:
+        guest.status === 'running'
+          ? round1(Math.min(100, Math.max(1, baseMem + Math.cos(idx / 4.5) * 2.1)))
+          : 0,
+      netInMbps:
+        guest.status === 'running' ? round1(4 + Math.abs(Math.sin(idx / 2.5)) * 18) : 0,
+      netOutMbps:
+        guest.status === 'running' ? round1(2 + Math.abs(Math.cos(idx / 2.9)) * 11) : 0,
+      diskReadMbps:
+        guest.status === 'running' ? round1(1.5 + Math.abs(Math.sin(idx / 3.7)) * 12) : 0,
+      diskWriteMbps:
+        guest.status === 'running' ? round1(0.8 + Math.abs(Math.cos(idx / 4.1)) * 7) : 0,
     });
   }
   return points;
@@ -276,6 +545,7 @@ export class PveAdapter {
     this._secureAgent = new https.Agent({ rejectUnauthorized: true, keepAlive: false });
     this._insecureAgent = new https.Agent({ rejectUnauthorized: false, keepAlive: false });
     this._lastGuestHostIndex = new Map();
+    this._lastNodeHostIndex = new Map();
     this._initDemoState();
   }
 
@@ -287,6 +557,12 @@ export class PveAdapter {
       canPower: true,
       canSnapshot: true,
       canConsole: true,
+      canConfig: true,
+      canBackup: true,
+      canStorage: true,
+      canSysModify: true,
+      canSysConsole: true,
+      canAllocate: true,
     };
     this._demoVersion = {
       version: '8.3.2',
@@ -561,6 +837,208 @@ export class PveAdapter {
       },
     ];
     this._demoTaskSeq = 1;
+    this._demoStorageConfigs = [
+      {
+        storage: 'local',
+        type: 'dir',
+        content: 'iso,vztmpl,backup',
+        disable: false,
+        enabled: true,
+        server: '',
+        share: '',
+        export: '',
+        path: '/var/lib/vz',
+        datastore: '',
+        username: '',
+        nodes: '',
+        shared: false,
+        builtin: true,
+      },
+      {
+        storage: 'local-lvm',
+        type: 'lvmthin',
+        content: 'images,rootdir',
+        disable: false,
+        enabled: true,
+        server: '',
+        share: '',
+        export: '',
+        path: '',
+        datastore: '',
+        username: '',
+        nodes: '',
+        shared: false,
+        builtin: true,
+      },
+      {
+        storage: 'pbs-offsite',
+        type: 'pbs',
+        content: 'backup',
+        disable: false,
+        enabled: true,
+        server: '10.0.0.50',
+        share: '',
+        export: '',
+        path: '',
+        datastore: 'homelab-backups',
+        username: 'backup@pbs',
+        nodes: '',
+        shared: true,
+        builtin: false,
+      },
+    ];
+    this._demoStorageContents = {
+      local: [
+        {
+          volid: 'local:iso/debian-12.7.0-amd64-netinst.iso',
+          content: 'iso',
+          format: 'iso',
+          size: 660602880,
+          ctime: nowSec - 86400 * 14,
+          vmid: null,
+          notes: '',
+        },
+        {
+          volid: 'local:iso/ubuntu-24.04.1-live-server-amd64.iso',
+          content: 'iso',
+          format: 'iso',
+          size: 2789212160,
+          ctime: nowSec - 86400 * 9,
+          vmid: null,
+          notes: '',
+        },
+        {
+          volid: 'local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst',
+          content: 'vztmpl',
+          format: 'tzst',
+          size: 126877696,
+          ctime: nowSec - 86400 * 21,
+          vmid: null,
+          notes: '',
+        },
+        {
+          volid: 'local:backup/vzdump-qemu-103-2026_11_20-02_00_01.vma.zst',
+          content: 'backup',
+          format: 'vma.zst',
+          size: 4620912640,
+          ctime: nowSec - 86400 * 5,
+          vmid: 103,
+          notes: 'nas-storage weekly snapshot',
+        },
+        {
+          volid: 'local:backup/vzdump-lxc-201-2026_11_21-02_10_00.tar.zst',
+          content: 'backup',
+          format: 'tar.zst',
+          size: 842006528,
+          ctime: nowSec - 86400 * 4,
+          vmid: 201,
+          notes: 'media-runner weekly snapshot',
+        },
+      ],
+      'local-lvm': [
+        {
+          volid: 'local-lvm:vm-100-disk-0',
+          content: 'images',
+          format: 'raw',
+          size: 16 * gib,
+          ctime: nowSec - 86400 * 30,
+          vmid: 100,
+          notes: '',
+        },
+        {
+          volid: 'local-lvm:vm-101-disk-0',
+          content: 'images',
+          format: 'raw',
+          size: 120 * gib,
+          ctime: nowSec - 86400 * 30,
+          vmid: 101,
+          notes: '',
+        },
+        {
+          volid: 'local-lvm:vm-103-disk-0',
+          content: 'images',
+          format: 'raw',
+          size: 64 * gib,
+          ctime: nowSec - 86400 * 20,
+          vmid: 103,
+          notes: '',
+        },
+        {
+          volid: 'local-lvm:subvol-201-disk-0',
+          content: 'rootdir',
+          format: 'subvol',
+          size: 32 * gib,
+          ctime: nowSec - 86400 * 15,
+          vmid: 201,
+          notes: '',
+        },
+      ],
+      'pbs-offsite': [],
+    };
+    this._demoBackupJobs = [
+      {
+        id: 'backup-weekly-demo',
+        enabled: true,
+        all: true,
+        vmid: '',
+        storage: 'local',
+        schedule: 'sun 02:00',
+        mode: 'snapshot',
+        compress: 'zstd',
+        nextRun: nowSec + 86400 * 2,
+        pruneBackups: { 'keep-last': 4 },
+        notesTemplate: '{{guestname}}',
+      },
+    ];
+    this._demoBackupJobSeq = 1;
+    this._demoSystem = {
+      disks: [
+        {
+          devpath: '/dev/nvme0n1',
+          model: 'Samsung SSD 980 PRO 1TB (Demo)',
+          size: 1000204886016,
+          health: 'PASSED',
+          type: 'nvme',
+          wearout: 96,
+          used: 'LVM',
+          serial: 'DEMO-NVME-980P-001',
+          vendor: 'Samsung',
+        },
+        {
+          devpath: '/dev/sda',
+          model: 'Crucial MX500 2TB (Demo)',
+          size: 2000398934016,
+          health: 'PASSED',
+          type: 'ssd',
+          wearout: 99,
+          used: 'ext4',
+          serial: 'DEMO-SATA-MX500-002',
+          vendor: 'Crucial',
+        },
+      ],
+      services: [
+        { service: 'pveproxy', name: 'pveproxy', state: 'running', activeState: 'active', unitState: 'enabled', desc: 'PVE API Proxy Server' },
+        { service: 'pvedaemon', name: 'pvedaemon', state: 'running', activeState: 'active', unitState: 'enabled', desc: 'PVE API Daemon' },
+        { service: 'pvestatd', name: 'pvestatd', state: 'running', activeState: 'active', unitState: 'enabled', desc: 'PVE Status Daemon' },
+        { service: 'pve-cluster', name: 'pve-cluster', state: 'running', activeState: 'active', unitState: 'enabled', desc: 'The Proxmox VE cluster filesystem' },
+        { service: 'sshd', name: 'sshd', state: 'running', activeState: 'active', unitState: 'enabled', desc: 'OpenBSD Secure Shell server' },
+        { service: 'cron', name: 'cron', state: 'running', activeState: 'active', unitState: 'enabled', desc: 'Regular background program processing daemon' },
+      ],
+      aptUpdates: [
+        { pkg: 'pve-manager', title: 'Proxmox Virtual Environment Management Tools', oldVersion: '8.3.1', newVersion: '8.3.2', priority: 'optional', origin: 'Proxmox' },
+        { pkg: 'pve-qemu-kvm', title: 'Full virtualization on x86 hardware', oldVersion: '9.0.2-3', newVersion: '9.0.2-4', priority: 'optional', origin: 'Proxmox' },
+        { pkg: 'proxmox-kernel-6.8', title: 'Latest Proxmox VE Kernel Image', oldVersion: '6.8.12-3', newVersion: '6.8.12-4', priority: 'optional', origin: 'Proxmox' },
+        { pkg: 'libpve-storage-perl', title: 'Proxmox VE storage management library', oldVersion: '8.2.8', newVersion: '8.2.9', priority: 'optional', origin: 'Proxmox' },
+        { pkg: 'qemu-server', title: 'Qemu Server Tools', oldVersion: '8.3.0', newVersion: '8.3.1', priority: 'optional', origin: 'Proxmox' },
+        { pkg: 'lxc-pve', title: 'Linux containers userspace tools', oldVersion: '6.0.0-1', newVersion: '6.0.0-2', priority: 'optional', origin: 'Proxmox' },
+        { pkg: 'openssl', title: 'Secure Sockets Layer toolkit', oldVersion: '3.0.14-1~deb12u2', newVersion: '3.0.15-1~deb12u1', priority: 'optional', origin: 'Debian' },
+        { pkg: 'openssh-server', title: 'secure shell (SSH) server', oldVersion: '1:9.2p1-2+deb12u2', newVersion: '1:9.2p1-2+deb12u3', priority: 'optional', origin: 'Debian' },
+        { pkg: 'systemd', title: 'system and service manager', oldVersion: '252.30-1~deb12u2', newVersion: '252.31-1~deb12u1', priority: 'important', origin: 'Debian' },
+        { pkg: 'curl', title: 'command line tool for transferring data', oldVersion: '7.88.1-10+deb12u7', newVersion: '7.88.1-10+deb12u8', priority: 'optional', origin: 'Debian' },
+        { pkg: 'ca-certificates', title: 'Common CA certificates', oldVersion: '20230311', newVersion: '20240203~deb12u1', priority: 'optional', origin: 'Debian' },
+        { pkg: 'tzdata', title: 'time zone and daylight-saving time data', oldVersion: '2024a-0+deb12u1', newVersion: '2024b-0+deb12u1', priority: 'required', origin: 'Debian' },
+      ],
+    };
   }
 
   _getConfiguredHostsWithSecrets() {
@@ -653,6 +1131,14 @@ export class PveAdapter {
       }
     }
 
+    if (node) {
+      const nodeMappedId = this._lastNodeHostIndex.get(node);
+      if (nodeMappedId) {
+        const mapped = enabledHosts.find((h) => h.id === nodeMappedId);
+        if (mapped) return { ...mapped, isDemo: false };
+      }
+    }
+
     if (enabledHosts.length === 0) {
       throw createHttpError(503, 'No enabled PVE hosts configured');
     }
@@ -708,6 +1194,7 @@ export class PveAdapter {
           : {}),
       };
 
+      const safeApiPath = String(apiPath || '').split('?')[0];
       const req = transport.request(reqOptions, (res) => {
         const chunks = [];
         let total = 0;
@@ -734,7 +1221,7 @@ export class PveAdapter {
             reject(
               createHttpError(
                 code === 401 || code === 403 || code === 404 || code === 400 ? code : 502,
-                `PVE API ${apiPath} failed (HTTP ${code}): ${String(upstreamMsg).slice(0, 180)}`
+                `PVE API ${safeApiPath} failed (HTTP ${code}): ${String(upstreamMsg).slice(0, 180)}`
               )
             );
             return;
@@ -744,7 +1231,7 @@ export class PveAdapter {
       });
 
       req.setTimeout(timeoutMs, () => {
-        req.destroy(createHttpError(504, `PVE API ${apiPath} timed out after ${timeoutMs}ms`));
+        req.destroy(createHttpError(504, `PVE API ${safeApiPath} timed out after ${timeoutMs}ms`));
       });
       req.on('error', (err) => {
         if (err.statusCode) {
@@ -944,6 +1431,7 @@ export class PveAdapter {
       rawNodes.map(async (rawNode) => {
         const nodeName = String(rawNode?.node || '').trim();
         if (!nodeName || !NODE_RE.test(nodeName)) return;
+        this._lastNodeHostIndex.set(nodeName, host.id);
         const isOnline = String(rawNode.status || '').toLowerCase() === 'online';
 
         const [statusRes, qemuRes, lxcRes, storageRes, tasksRes, rrdRes] = isOnline
@@ -1137,7 +1625,7 @@ export class PveAdapter {
             status: 'error',
             error: err.message,
             version: { version: '', release: '', repoid: '' },
-            capabilities: { canAudit: false, canPower: false, canSnapshot: false, canConsole: false },
+            capabilities: emptyCapabilities(),
             nodes: [],
             vms: [],
             storages: [],
@@ -1175,6 +1663,12 @@ export class PveAdapter {
       canPower: settled.some((s) => s.capabilities.canPower),
       canSnapshot: settled.some((s) => s.capabilities.canSnapshot),
       canConsole: settled.some((s) => s.capabilities.canConsole),
+      canConfig: settled.some((s) => s.capabilities.canConfig),
+      canBackup: settled.some((s) => s.capabilities.canBackup),
+      canStorage: settled.some((s) => s.capabilities.canStorage),
+      canSysModify: settled.some((s) => s.capabilities.canSysModify),
+      canSysConsole: settled.some((s) => s.capabilities.canSysConsole),
+      canAllocate: settled.some((s) => s.capabilities.canAllocate),
     };
 
     const okCount = settled.filter((s) => s.status === 'connected').length;
@@ -1254,7 +1748,7 @@ export class PveAdapter {
         ok: false,
         version: null,
         nodes: [],
-        capabilities: { canAudit: false, canPower: false, canSnapshot: false, canConsole: false },
+        capabilities: emptyCapabilities(),
         error: err.message,
       };
     }
@@ -1706,6 +2200,1812 @@ export class PveAdapter {
       type,
       vmid,
       vmName: guestName,
+      isDemo: false,
+    };
+  }
+
+  _pushDemoTask(host, node, taskType, id = '', { status = 'OK', ok = true, durationSec = 2 } = {}) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    this._demoTaskSeq += 1;
+    const seqHex = String(this._demoTaskSeq).padStart(4, '0');
+    const upid = `UPID:${node}:0000${seqHex}:00120000:${nowSec.toString(16)}:${taskType}:${id}:demo@pam:`;
+    this._demoTasks.unshift({
+      hostId: 'demo',
+      hostName: host.name,
+      node,
+      upid,
+      type: taskType,
+      id: String(id),
+      user: 'demo@pam',
+      status,
+      ok,
+      starttime: nowSec,
+      endtime: status === 'running' ? 0 : nowSec + durationSec,
+      durationSec: status === 'running' ? 0 : durationSec,
+    });
+    return upid;
+  }
+
+  async _getLiveClusterCaps(host) {
+    const permsRes = await this._requestHost(host, 'GET', '/api2/json/access/permissions').catch(() => ({}));
+    return parseCapabilities(permsRes);
+  }
+
+  // ==================== 1. Multi-Timeframe RRD Monitoring ====================
+
+  async getNodeRrd(rawNode, { timeframe: rawTimeframe = 'hour', hostId = '' } = {}) {
+    const node = validateNodeName(rawNode);
+    const timeframe = validateTimeframe(rawTimeframe);
+    const host = this._resolveTargetHost({ hostId, node });
+
+    if (host.isDemo) {
+      if (node !== this._demoNode.node) {
+        throw createHttpError(404, `PVE node ${node} not found`);
+      }
+      const points = buildDemoRrd(timeframe, node).map((p) => ({
+        time: p.time,
+        label: p.label,
+        cpuPct: p.cpuPct,
+        memPct: p.memPct,
+        netInMbps: p.netInMbps,
+        netOutMbps: p.netOutMbps,
+        loadavg: p.loadavg,
+      }));
+      return { hostId: host.id, node, timeframe, points };
+    }
+
+    const rrdRes = await this._requestHost(
+      host,
+      'GET',
+      `/api2/json/nodes/${encodeURIComponent(node)}/rrddata?timeframe=${encodeURIComponent(timeframe)}`
+    );
+    const points = [];
+    for (const pt of Array.isArray(rrdRes) ? rrdRes : []) {
+      const t = Number(pt.time || 0);
+      if (!t) continue;
+      const ptMemTotal = Number(pt.memtotal || 0);
+      const ptMemUsed = Number(pt.memused || 0);
+      points.push({
+        time: t,
+        label: formatRrdLabel(t, timeframe),
+        cpuPct: round1(Number(pt.cpu || 0) * 100),
+        memPct: ptMemTotal > 0 ? round1((ptMemUsed / ptMemTotal) * 100) : 0,
+        netInMbps: round1((Number(pt.netin || 0) * 8) / 1_000_000),
+        netOutMbps: round1((Number(pt.netout || 0) * 8) / 1_000_000),
+        loadavg: round1(Number(pt.loadavg || 0)),
+      });
+    }
+    return { hostId: host.id, node, timeframe, points };
+  }
+
+  async getGuestRrd(rawNode, rawType, rawVmid, { timeframe: rawTimeframe = 'hour', hostId = '' } = {}) {
+    const node = validateNodeName(rawNode);
+    const type = validateGuestType(rawType);
+    const vmid = validateVmid(rawVmid);
+    const timeframe = validateTimeframe(rawTimeframe);
+    const host = this._resolveTargetHost({ hostId, node, type, vmid });
+
+    if (host.isDemo) {
+      const guest = this._findDemoGuest(node, type, vmid);
+      const points = buildDemoGuestRrd(guest, timeframe);
+      return { hostId: host.id, node, type, vmid, timeframe, points };
+    }
+
+    const rrdRes = await this._requestHost(
+      host,
+      'GET',
+      `/api2/json/nodes/${encodeURIComponent(node)}/${type}/${vmid}/rrddata?timeframe=${encodeURIComponent(timeframe)}`
+    );
+    const points = [];
+    for (const pt of Array.isArray(rrdRes) ? rrdRes : []) {
+      const t = Number(pt.time || 0);
+      if (!t) continue;
+      const maxmem = Number(pt.maxmem || 0);
+      const mem = Number(pt.mem || 0);
+      points.push({
+        time: t,
+        label: formatRrdLabel(t, timeframe),
+        cpuPct: round1(Number(pt.cpu || 0) * 100),
+        memPct: maxmem > 0 ? round1((mem / maxmem) * 100) : 0,
+        netInMbps: round1((Number(pt.netin || 0) * 8) / 1_000_000),
+        netOutMbps: round1((Number(pt.netout || 0) * 8) / 1_000_000),
+        diskReadMbps: round1(Number(pt.diskread || 0) / (1024 * 1024)),
+        diskWriteMbps: round1(Number(pt.diskwrite || 0) / (1024 * 1024)),
+      });
+    }
+    return { hostId: host.id, node, type, vmid, timeframe, points };
+  }
+
+  // ==================== 2. Single Guest Resource Management ====================
+
+  async updateGuestConfig(rawNode, rawType, rawVmid, body = {}) {
+    const node = validateNodeName(rawNode);
+    const type = validateGuestType(rawType);
+    const vmid = validateVmid(rawVmid);
+    const hostId = String(body.hostId || '').trim();
+    const host = this._resolveTargetHost({ hostId, node, type, vmid });
+
+    const payload = {};
+
+    if (body.cores !== undefined && body.cores !== null && body.cores !== '') {
+      const cores = Number(body.cores);
+      if (!Number.isInteger(cores) || cores < 1 || cores > 128) {
+        throw createHttpError(400, 'Invalid cores (must be an integer between 1 and 128)');
+      }
+      payload.cores = cores;
+    }
+
+    if (body.sockets !== undefined && body.sockets !== null && body.sockets !== '') {
+      if (type !== 'qemu') {
+        throw createHttpError(400, 'sockets is only supported for QEMU VMs');
+      }
+      const sockets = Number(body.sockets);
+      if (!Number.isInteger(sockets) || sockets < 1 || sockets > 8) {
+        throw createHttpError(400, 'Invalid sockets (must be an integer between 1 and 8)');
+      }
+      payload.sockets = sockets;
+    }
+
+    if (body.memory !== undefined && body.memory !== null && body.memory !== '') {
+      const memory = Number(body.memory);
+      if (!Number.isInteger(memory) || memory < 128 || memory > 524288) {
+        throw createHttpError(400, 'Invalid memory (must be an integer between 128 and 524288 MB)');
+      }
+      payload.memory = memory;
+    }
+
+    if (body.onboot !== undefined) {
+      payload.onboot = Boolean(body.onboot) ? 1 : 0;
+    }
+
+    if (body.description !== undefined) {
+      if (typeof body.description !== 'string' || body.description.length > 1024) {
+        throw createHttpError(400, 'Invalid description (string up to 1024 characters)');
+      }
+      payload.description = sanitizeDescription(body.description, 1024);
+    }
+
+    if (body.tags !== undefined) {
+      const tags = String(body.tags ?? '').trim();
+      if (tags.length > 200 || (tags && !TAGS_RE.test(tags))) {
+        throw createHttpError(400, 'Invalid tags (up to 200 chars, allowed: a-z A-Z 0-9 . _ ; -)');
+      }
+      payload.tags = tags;
+    }
+
+    if (body.cdrom !== undefined) {
+      if (type !== 'qemu') {
+        throw createHttpError(400, 'CD/DVD ISO mounting is only supported for QEMU VMs');
+      }
+      const cdrom = String(body.cdrom ?? '').trim();
+      if (!cdrom || cdrom.toLowerCase() === 'none') {
+        payload.ide2 = 'none,media=cdrom';
+      } else {
+        if (cdrom.includes('..') || !ISO_VOLID_RE.test(cdrom)) {
+          throw createHttpError(400, 'Invalid ISO volume ID format (expected "<storage>:iso/<name>.iso")');
+        }
+        payload.ide2 = `${cdrom},media=cdrom`;
+      }
+    }
+
+    const wantsNet0 =
+      body.net0Bridge !== undefined ||
+      body.net0Disconnect !== undefined ||
+      body.net0Tag !== undefined;
+    let validatedNetBridge;
+    let validatedNetDisconnect;
+    let validatedNetTag;
+
+    if (wantsNet0) {
+      if (body.net0Bridge !== undefined) {
+        const br = String(body.net0Bridge ?? '').trim();
+        if (!BRIDGE_RE.test(br)) {
+          throw createHttpError(400, 'Invalid net0Bridge (expected 1-32 alphanumeric, ., _, -)');
+        }
+        validatedNetBridge = br;
+      }
+      if (body.net0Disconnect !== undefined) {
+        validatedNetDisconnect = Boolean(body.net0Disconnect);
+      }
+      if (body.net0Tag !== undefined) {
+        if (body.net0Tag === '' || body.net0Tag === null || body.net0Tag === 0) {
+          validatedNetTag = '';
+        } else {
+          const vlan = Number(body.net0Tag);
+          if (!Number.isInteger(vlan) || vlan < 1 || vlan > 4094) {
+            throw createHttpError(400, 'Invalid net0Tag VLAN ID (must be 1..4094 or empty)');
+          }
+          validatedNetTag = vlan;
+        }
+      }
+    }
+
+    if (Object.keys(payload).length === 0 && !wantsNet0) {
+      throw createHttpError(400, 'No valid configuration fields provided');
+    }
+
+    if (host.isDemo) {
+      if (!this._demoCapabilities.canConfig) {
+        throw createHttpError(403, 'PVE API token lacks VM.Config.* privilege', {
+          errorCode: 'pve_permission_denied',
+          extra: { missingPrivilege: 'VM.Config.Options' },
+        });
+      }
+      const guest = this._findDemoGuest(node, type, vmid);
+      if (wantsNet0) {
+        if (!guest.config?.net0) {
+          throw createHttpError(400, 'Guest has no net0 interface configured');
+        }
+        payload.net0 = updateNetConfigString(guest.config.net0, {
+          bridge: validatedNetBridge,
+          disconnect: validatedNetDisconnect,
+          tag: validatedNetTag,
+          isQemu: type === 'qemu',
+        });
+      }
+      Object.assign(guest.config, payload);
+      if (payload.cores !== undefined || payload.sockets !== undefined) {
+        const c = Number(guest.config.cores || guest.cpus || 1);
+        const s = type === 'qemu' ? Number(guest.config.sockets || 1) : 1;
+        guest.cpus = c * s;
+      }
+      if (payload.memory !== undefined) {
+        guest.maxmem = payload.memory * 1024 * 1024;
+        if (guest.mem > guest.maxmem) guest.mem = Math.round(guest.maxmem * 0.7);
+      }
+      if (payload.tags !== undefined) {
+        guest.tags = payload.tags;
+      }
+      this._pushDemoTask(host, node, `${type === 'qemu' ? 'qm' : 'vz'}config`, String(vmid));
+      return {
+        ok: true,
+        hostId: host.id,
+        node,
+        type,
+        vmid,
+        vmName: guest.name,
+        updatedFields: Object.keys(payload),
+      };
+    }
+
+    const { guestName, capabilities } = await this._getLiveGuestMetaAndCaps(host, node, type, vmid);
+    if (!capabilities.canConfig) {
+      throw createHttpError(403, 'PVE API token lacks VM.Config.* privilege', {
+        errorCode: 'pve_permission_denied',
+        extra: { missingPrivilege: 'VM.Config.Options' },
+      });
+    }
+
+    const basePath = `/api2/json/nodes/${encodeURIComponent(node)}/${type}/${vmid}`;
+    if (wantsNet0) {
+      const currentCfg = await this._requestHost(host, 'GET', `${basePath}/config`);
+      if (!currentCfg?.net0) {
+        throw createHttpError(400, 'Guest has no net0 interface configured');
+      }
+      payload.net0 = updateNetConfigString(currentCfg.net0, {
+        bridge: validatedNetBridge,
+        disconnect: validatedNetDisconnect,
+        tag: validatedNetTag,
+        isQemu: type === 'qemu',
+      });
+    }
+
+    await this._requestHost(host, 'PUT', `${basePath}/config`, payload);
+    return {
+      ok: true,
+      hostId: host.id,
+      node,
+      type,
+      vmid,
+      vmName: guestName,
+      updatedFields: Object.keys(payload),
+    };
+  }
+
+  async resizeGuestDisk(rawNode, rawType, rawVmid, { disk: rawDisk, size: rawSize, hostId = '' } = {}) {
+    const node = validateNodeName(rawNode);
+    const type = validateGuestType(rawType);
+    const vmid = validateVmid(rawVmid);
+    const disk = String(rawDisk ?? '').trim();
+    if (!DISK_KEY_RE.test(disk)) {
+      throw createHttpError(400, 'Invalid disk key (expected scsiN, virtioN, sataN, ideN, mpN, or rootfs)');
+    }
+    const sizeMatch = String(rawSize ?? '').trim().match(RESIZE_INCREMENT_RE);
+    if (!sizeMatch) {
+      throw createHttpError(400, 'Invalid disk resize increment (only positive +<1..9999><G|M> expansion is allowed)');
+    }
+    const amount = Number.parseInt(sizeMatch[1], 10);
+    const unit = sizeMatch[2].toUpperCase();
+    if (!Number.isInteger(amount) || amount <= 0) {
+      throw createHttpError(400, 'Disk resize increment must be positive');
+    }
+    const normalizedSize = `+${amount}${unit}`;
+    const host = this._resolveTargetHost({ hostId, node, type, vmid });
+
+    if (host.isDemo) {
+      if (!this._demoCapabilities.canConfig) {
+        throw createHttpError(403, 'PVE API token lacks VM.Config.Disk privilege', {
+          errorCode: 'pve_permission_denied',
+          extra: { missingPrivilege: 'VM.Config.Disk' },
+        });
+      }
+      const guest = this._findDemoGuest(node, type, vmid);
+      const rawDiskVal = guest.config?.[disk];
+      if (!rawDiskVal) {
+        throw createHttpError(404, `Disk "${disk}" not found on guest ${vmid}`);
+      }
+      const parts = String(rawDiskVal).split(',');
+      let updated = false;
+      let deltaBytes = 0;
+      const newParts = parts.map((p) => {
+        if (p.trim().startsWith('size=')) {
+          const cur = p.trim().slice(5);
+          const next = addDiskSizeString(cur, amount, unit);
+          deltaBytes = next.deltaBytes;
+          updated = true;
+          return `size=${next.formatted}`;
+        }
+        return p;
+      });
+      if (!updated) {
+        const next = addDiskSizeString('0G', amount, unit);
+        deltaBytes = next.deltaBytes;
+        newParts.push(`size=${next.formatted}`);
+      }
+      guest.config[disk] = newParts.join(',');
+      guest.maxdisk = Number(guest.maxdisk || 0) + deltaBytes;
+      this._pushDemoTask(host, node, `${type === 'qemu' ? 'qm' : 'vz'}resize`, String(vmid));
+      return { ok: true, hostId: host.id, node, type, vmid, vmName: guest.name, disk, size: normalizedSize };
+    }
+
+    const { guestName, capabilities } = await this._getLiveGuestMetaAndCaps(host, node, type, vmid);
+    if (!capabilities.canConfig) {
+      throw createHttpError(403, 'PVE API token lacks VM.Config.Disk privilege', {
+        errorCode: 'pve_permission_denied',
+        extra: { missingPrivilege: 'VM.Config.Disk' },
+      });
+    }
+
+    await this._requestHost(
+      host,
+      'PUT',
+      `/api2/json/nodes/${encodeURIComponent(node)}/${type}/${vmid}/resize`,
+      { disk, size: normalizedSize }
+    );
+    return { ok: true, hostId: host.id, node, type, vmid, vmName: guestName, disk, size: normalizedSize };
+  }
+
+  async getNextId({ hostId = '' } = {}) {
+    const host = this._resolveTargetHost({ hostId });
+    if (host.isDemo) {
+      const maxId = this._demoGuests.reduce((m, g) => Math.max(m, Number(g.vmid || 0)), 100);
+      return { ok: true, nextid: maxId + 1, hostId: host.id };
+    }
+    const res = await this._requestHost(host, 'GET', '/api2/json/cluster/nextid');
+    return { ok: true, nextid: Number(res), hostId: host.id };
+  }
+
+  async cloneGuest(rawNode, rawType, rawVmid, body = {}) {
+    const node = validateNodeName(rawNode);
+    const type = validateGuestType(rawType);
+    const vmid = validateVmid(rawVmid);
+    const hostId = String(body.hostId || '').trim();
+    const host = this._resolveTargetHost({ hostId, node, type, vmid });
+
+    const name = String(body.name ?? '').trim();
+    if (!GUEST_NAME_RE.test(name)) {
+      throw createHttpError(400, 'Invalid guest name (1-63 chars starting with alphanumeric, allowed: a-z A-Z 0-9 . _ -)');
+    }
+    const full = body.full !== false;
+    let storage = '';
+    if (body.storage !== undefined && body.storage !== null && String(body.storage).trim() !== '') {
+      storage = validateStorageId(body.storage);
+    }
+    const description =
+      body.description !== undefined ? sanitizeDescription(body.description, 1024) : '';
+
+    let newid;
+    if (body.newid === undefined || body.newid === null || String(body.newid).trim() === '') {
+      const next = await this.getNextId({ hostId: host.id });
+      newid = validateVmid(next.nextid);
+    } else {
+      newid = validateVmid(body.newid);
+    }
+
+    if (host.isDemo) {
+      if (!this._demoCapabilities.canAllocate) {
+        throw createHttpError(403, 'PVE API token lacks VM.Allocate / VM.Clone privilege', {
+          errorCode: 'pve_permission_denied',
+          extra: { missingPrivilege: 'VM.Clone' },
+        });
+      }
+      const source = this._findDemoGuest(node, type, vmid);
+      if (this._demoGuests.some((g) => g.vmid === newid)) {
+        throw createHttpError(409, `Target VMID ${newid} already exists`);
+      }
+      const clonedConfig = { ...source.config };
+      if (description) clonedConfig.description = description;
+      for (const [k, v] of Object.entries(clonedConfig)) {
+        if (DISK_KEY_RE.test(k) && typeof v === 'string') {
+          clonedConfig[k] = v
+            .replace(`vm-${vmid}-`, `vm-${newid}-`)
+            .replace(`subvol-${vmid}-`, `subvol-${newid}-`);
+        }
+      }
+      this._demoGuests.push({
+        node: source.node,
+        type: source.type,
+        vmid: newid,
+        name,
+        status: 'stopped',
+        cpus: source.cpus,
+        cpu: 0,
+        mem: 0,
+        maxmem: source.maxmem,
+        maxdisk: source.maxdisk,
+        uptime: 0,
+        tags: source.tags || '',
+        ipHint: '',
+        config: clonedConfig,
+        agentIps: [],
+        snapshots: [],
+      });
+      const upid = this._pushDemoTask(host, node, `${type === 'qemu' ? 'qm' : 'vz'}clone`, String(vmid));
+      return { ok: true, upid, newid, name, hostId: host.id, node, type, sourceVmid: vmid };
+    }
+
+    const { capabilities } = await this._getLiveGuestMetaAndCaps(host, node, type, vmid);
+    if (!capabilities.canAllocate) {
+      throw createHttpError(403, 'PVE API token lacks VM.Allocate / VM.Clone privilege', {
+        errorCode: 'pve_permission_denied',
+        extra: { missingPrivilege: 'VM.Clone' },
+      });
+    }
+
+    const form = {
+      newid,
+      ...(type === 'qemu' ? { name } : { hostname: name }),
+      full: full ? 1 : 0,
+      ...(storage ? { storage } : {}),
+      ...(description ? { description } : {}),
+    };
+    const upid = await this._requestHost(
+      host,
+      'POST',
+      `/api2/json/nodes/${encodeURIComponent(node)}/${type}/${vmid}/clone`,
+      form
+    );
+    return {
+      ok: true,
+      upid: String(upid || ''),
+      newid,
+      name,
+      hostId: host.id,
+      node,
+      type,
+      sourceVmid: vmid,
+    };
+  }
+
+  async destroyGuest(
+    rawNode,
+    rawType,
+    rawVmid,
+    { confirmVmName = '', forceProtected = false, purge = true, hostId = '' } = {}
+  ) {
+    const node = validateNodeName(rawNode);
+    const type = validateGuestType(rawType);
+    const vmid = validateVmid(rawVmid);
+    const host = this._resolveTargetHost({ hostId, node, type, vmid });
+
+    if (host.isDemo) {
+      if (!this._demoCapabilities.canAllocate) {
+        throw createHttpError(403, 'PVE API token lacks VM.Allocate privilege', {
+          errorCode: 'pve_permission_denied',
+          extra: { missingPrivilege: 'VM.Allocate' },
+        });
+      }
+      const idx = this._demoGuests.findIndex(
+        (g) => g.node === node && g.type === type && g.vmid === vmid
+      );
+      if (idx === -1) {
+        throw createHttpError(404, `PVE guest ${type}/${vmid} on node ${node} not found`);
+      }
+      const guest = this._demoGuests[idx];
+      this._assertProtectedLock(host, vmid, guest.name, 'destroy', { forceProtected, confirmVmName });
+      if (typeof confirmVmName !== 'string' || confirmVmName.trim() !== guest.name) {
+        throw createHttpError(
+          400,
+          `Destroying guest ${vmid} requires exact confirmVmName="${guest.name}"`
+        );
+      }
+      if (guest.status !== 'stopped') {
+        throw createHttpError(409, '请先停止虚拟机/容器后再销毁');
+      }
+      this._demoGuests.splice(idx, 1);
+      const upid = this._pushDemoTask(host, node, `${type === 'qemu' ? 'qm' : 'vz'}destroy`, String(vmid));
+      return { ok: true, upid, hostId: host.id, node, type, vmid, vmName: guest.name };
+    }
+
+    const { guestName, status, capabilities } = await this._getLiveGuestMetaAndCaps(host, node, type, vmid);
+    if (!capabilities.canAllocate) {
+      throw createHttpError(403, 'PVE API token lacks VM.Allocate privilege', {
+        errorCode: 'pve_permission_denied',
+        extra: { missingPrivilege: 'VM.Allocate' },
+      });
+    }
+    this._assertProtectedLock(host, vmid, guestName, 'destroy', { forceProtected, confirmVmName });
+    if (typeof confirmVmName !== 'string' || confirmVmName.trim() !== guestName) {
+      throw createHttpError(
+        400,
+        `Destroying guest ${vmid} requires exact confirmVmName="${guestName}"`
+      );
+    }
+    if (status !== 'stopped') {
+      throw createHttpError(409, '请先停止虚拟机/容器后再销毁');
+    }
+
+    const purgeFlag = purge === false ? 0 : 1;
+    const upid = await this._requestHost(
+      host,
+      'DELETE',
+      `/api2/json/nodes/${encodeURIComponent(node)}/${type}/${vmid}?purge=${purgeFlag}&destroy-unreferenced-disks=1`
+    );
+    return {
+      ok: true,
+      upid: String(upid || ''),
+      hostId: host.id,
+      node,
+      type,
+      vmid,
+      vmName: guestName,
+    };
+  }
+
+  // ==================== 3. Storage & External Disk Management ====================
+
+  async getStoragesConfig({ hostId = '' } = {}) {
+    const host = this._resolveTargetHost({ hostId });
+    if (host.isDemo) {
+      return {
+        hostId: host.id,
+        storages: this._demoStorageConfigs.map((s) => ({ ...s })),
+      };
+    }
+
+    const raw = await this._requestHost(host, 'GET', '/api2/json/storage');
+    const storages = (Array.isArray(raw) ? raw : []).map((s) => {
+      const name = String(s.storage || '');
+      const disable = Number(s.disable || 0) === 1;
+      // Whitelist-only sanitization: NEVER return password, encryption-key, keyring, or secrets
+      return {
+        storage: name,
+        type: String(s.type || ''),
+        content: String(s.content || ''),
+        disable,
+        enabled: !disable,
+        server: String(s.server || ''),
+        share: String(s.share || ''),
+        export: String(s.export || ''),
+        path: String(s.path || ''),
+        datastore: String(s.datastore || ''),
+        username: String(s.username || ''),
+        nodes: String(s.nodes || ''),
+        shared: Number(s.shared || 0) === 1,
+        builtin: BUILTIN_STORAGES.has(name),
+      };
+    });
+    return { hostId: host.id, storages };
+  }
+
+  async createStorage(body = {}) {
+    const hostId = String(body.hostId || '').trim();
+    const host = this._resolveTargetHost({ hostId });
+    const storage = validateStorageId(body.storage);
+    const type = String(body.type ?? '').trim().toLowerCase();
+    if (!VALID_STORAGE_TYPES.has(type)) {
+      throw createHttpError(400, 'Invalid storage type (must be cifs, nfs, pbs, or dir)');
+    }
+    const content = validateStorageContentList(body.content);
+
+    const form = { storage, type, content };
+    const summaryMeta = { server: '', share: '', export: '', path: '', datastore: '', username: '' };
+
+    if (type === 'cifs') {
+      const server = String(body.server ?? '').trim();
+      const share = String(body.share ?? '').trim();
+      if (!SERVER_HOST_RE.test(server)) {
+        throw createHttpError(400, 'Invalid CIFS server hostname or IP');
+      }
+      if (!CIFS_SHARE_RE.test(share)) {
+        throw createHttpError(400, 'Invalid CIFS share name');
+      }
+      form.server = server;
+      form.share = share;
+      summaryMeta.server = server;
+      summaryMeta.share = share;
+      if (body.username !== undefined && String(body.username).trim() !== '') {
+        const username = String(body.username).trim();
+        if (username.length > 128 || /[\x00-\x1f\x7f]/.test(username)) {
+          throw createHttpError(400, 'Invalid CIFS username');
+        }
+        form.username = username;
+        summaryMeta.username = username;
+      }
+      if (body.password !== undefined && String(body.password) !== '') {
+        const password = String(body.password);
+        if (password.length > 256 || /[\x00-\x1f\x7f]/.test(password)) {
+          throw createHttpError(400, 'Invalid CIFS password');
+        }
+        form.password = password;
+      }
+      if (body.smbversion !== undefined && String(body.smbversion).trim() !== '') {
+        const smbversion = String(body.smbversion).trim();
+        if (!VALID_SMB_VERSIONS.has(smbversion)) {
+          throw createHttpError(400, 'Invalid SMB version');
+        }
+        if (smbversion !== 'default') {
+          form.smbversion = smbversion;
+        }
+      }
+    } else if (type === 'nfs') {
+      const server = String(body.server ?? '').trim();
+      if (!SERVER_HOST_RE.test(server)) {
+        throw createHttpError(400, 'Invalid NFS server hostname or IP');
+      }
+      const exp = validateUnixAbsPath(body.export, 'NFS export');
+      form.server = server;
+      form.export = exp;
+      summaryMeta.server = server;
+      summaryMeta.export = exp;
+    } else if (type === 'pbs') {
+      const server = String(body.server ?? '').trim();
+      const datastore = String(body.datastore ?? '').trim();
+      const username = String(body.username ?? '').trim();
+      const password = String(body.password ?? '');
+      if (!SERVER_HOST_RE.test(server)) {
+        throw createHttpError(400, 'Invalid PBS server hostname or IP');
+      }
+      if (!DATASTORE_RE.test(datastore)) {
+        throw createHttpError(400, 'Invalid PBS datastore name');
+      }
+      if (!username || username.length > 128 || /[\x00-\x1f\x7f]/.test(username)) {
+        throw createHttpError(400, 'Invalid PBS username');
+      }
+      if (!password || password.length > 256 || /[\x00-\x1f\x7f]/.test(password)) {
+        throw createHttpError(400, 'PBS password is required');
+      }
+      form.server = server;
+      form.datastore = datastore;
+      form.username = username;
+      form.password = password;
+      summaryMeta.server = server;
+      summaryMeta.datastore = datastore;
+      summaryMeta.username = username;
+      if (body.fingerprint !== undefined && String(body.fingerprint).trim() !== '') {
+        const fp = String(body.fingerprint).trim();
+        if (!/^[0-9a-fA-F:]{16,128}$/.test(fp)) {
+          throw createHttpError(400, 'Invalid PBS fingerprint');
+        }
+        form.fingerprint = fp;
+      }
+    } else if (type === 'dir') {
+      const dirPath = validateUnixAbsPath(body.path, 'directory path');
+      form.path = dirPath;
+      summaryMeta.path = dirPath;
+    }
+
+    if (host.isDemo) {
+      if (!this._demoCapabilities.canStorage) {
+        throw createHttpError(403, 'PVE API token lacks Datastore.Allocate privilege', {
+          errorCode: 'pve_permission_denied',
+          extra: { missingPrivilege: 'Datastore.Allocate' },
+        });
+      }
+      if (this._demoStorageConfigs.some((s) => s.storage === storage)) {
+        throw createHttpError(409, `Storage "${storage}" already exists`);
+      }
+      const gib = 1024 ** 3;
+      this._demoStorageConfigs.push({
+        storage,
+        type,
+        content,
+        disable: false,
+        enabled: true,
+        ...summaryMeta,
+        nodes: '',
+        shared: type !== 'dir',
+        builtin: false,
+      });
+      this._demoStorages.push({
+        hostId: 'demo',
+        hostName: 'PVE Demo Cluster',
+        node: this._demoNode.node,
+        storage,
+        type,
+        content,
+        active: true,
+        enabled: true,
+        online: true,
+        status: 'available',
+        used: 12 * gib,
+        total: 1000 * gib,
+        avail: 988 * gib,
+        usedPct: 1.2,
+      });
+      this._demoStorageContents[storage] = [];
+      return { ok: true, storage, type, hostId: host.id };
+    }
+
+    const caps = await this._getLiveClusterCaps(host);
+    if (!caps.canStorage) {
+      throw createHttpError(403, 'PVE API token lacks Datastore.Allocate privilege', {
+        errorCode: 'pve_permission_denied',
+        extra: { missingPrivilege: 'Datastore.Allocate' },
+      });
+    }
+
+    await this._requestHost(host, 'POST', '/api2/json/storage', form);
+    return { ok: true, storage, type, hostId: host.id };
+  }
+
+  async updateStorage(rawStorage, body = {}) {
+    const storage = validateStorageId(rawStorage);
+    const hostId = String(body.hostId || '').trim();
+    const host = this._resolveTargetHost({ hostId });
+
+    const form = {};
+    if (body.content !== undefined) {
+      form.content = validateStorageContentList(body.content);
+    }
+    if (body.disable !== undefined) {
+      form.disable = Boolean(body.disable) ? 1 : 0;
+    }
+    if (Object.keys(form).length === 0) {
+      throw createHttpError(400, 'No valid storage fields provided to update');
+    }
+
+    if (host.isDemo) {
+      if (!this._demoCapabilities.canStorage) {
+        throw createHttpError(403, 'PVE API token lacks Datastore.Allocate privilege', {
+          errorCode: 'pve_permission_denied',
+          extra: { missingPrivilege: 'Datastore.Allocate' },
+        });
+      }
+      const cfg = this._demoStorageConfigs.find((s) => s.storage === storage);
+      if (!cfg) {
+        throw createHttpError(404, `Storage "${storage}" not found`);
+      }
+      if (form.content !== undefined) cfg.content = form.content;
+      if (form.disable !== undefined) {
+        cfg.disable = form.disable === 1;
+        cfg.enabled = !cfg.disable;
+      }
+      const st = this._demoStorages.find((s) => s.storage === storage);
+      if (st) {
+        if (form.content !== undefined) st.content = form.content;
+        if (form.disable !== undefined) {
+          st.enabled = form.disable === 0;
+          st.online = st.enabled ? st.active : true;
+        }
+      }
+      return { ok: true, storage, hostId: host.id };
+    }
+
+    const caps = await this._getLiveClusterCaps(host);
+    if (!caps.canStorage) {
+      throw createHttpError(403, 'PVE API token lacks Datastore.Allocate privilege', {
+        errorCode: 'pve_permission_denied',
+        extra: { missingPrivilege: 'Datastore.Allocate' },
+      });
+    }
+
+    await this._requestHost(host, 'PUT', `/api2/json/storage/${encodeURIComponent(storage)}`, form);
+    return { ok: true, storage, hostId: host.id };
+  }
+
+  async deleteStorage(rawStorage, { hostId = '' } = {}) {
+    const storage = validateStorageId(rawStorage);
+    if (BUILTIN_STORAGES.has(storage)) {
+      throw createHttpError(400, 'Cannot delete built-in storage');
+    }
+    const host = this._resolveTargetHost({ hostId });
+
+    if (host.isDemo) {
+      if (!this._demoCapabilities.canStorage) {
+        throw createHttpError(403, 'PVE API token lacks Datastore.Allocate privilege', {
+          errorCode: 'pve_permission_denied',
+          extra: { missingPrivilege: 'Datastore.Allocate' },
+        });
+      }
+      const cfgIdx = this._demoStorageConfigs.findIndex((s) => s.storage === storage);
+      if (cfgIdx === -1) {
+        throw createHttpError(404, `Storage "${storage}" not found`);
+      }
+      this._demoStorageConfigs.splice(cfgIdx, 1);
+      const stIdx = this._demoStorages.findIndex((s) => s.storage === storage);
+      if (stIdx !== -1) this._demoStorages.splice(stIdx, 1);
+      delete this._demoStorageContents[storage];
+      return { ok: true, storage, hostId: host.id };
+    }
+
+    const caps = await this._getLiveClusterCaps(host);
+    if (!caps.canStorage) {
+      throw createHttpError(403, 'PVE API token lacks Datastore.Allocate privilege', {
+        errorCode: 'pve_permission_denied',
+        extra: { missingPrivilege: 'Datastore.Allocate' },
+      });
+    }
+
+    await this._requestHost(host, 'DELETE', `/api2/json/storage/${encodeURIComponent(storage)}`);
+    return { ok: true, storage, hostId: host.id };
+  }
+
+  async scanStorage(rawNode, body = {}) {
+    const node = validateNodeName(rawNode);
+    const type = String(body.type ?? '').trim().toLowerCase();
+    if (type !== 'cifs' && type !== 'nfs') {
+      throw createHttpError(400, 'Invalid scan storage type (must be cifs or nfs)');
+    }
+    const server = String(body.server ?? '').trim();
+    if (!SERVER_HOST_RE.test(server)) {
+      throw createHttpError(400, 'Invalid server hostname or IP');
+    }
+    const hostId = String(body.hostId || '').trim();
+    const host = this._resolveTargetHost({ hostId, node });
+
+    if (host.isDemo) {
+      const items =
+        type === 'cifs'
+          ? [
+              { share: 'backups', description: 'NAS Backups (Demo)' },
+              { share: 'media-iso', description: 'ISO & Templates (Demo)' },
+            ]
+          : [{ path: '/volume1/pve-backups', options: 'rw' }];
+      return { ok: true, type, server, items, hostId: host.id };
+    }
+
+    const qs = new URLSearchParams({ server });
+    if (type === 'cifs') {
+      if (body.username !== undefined && String(body.username).trim() !== '') {
+        qs.set('username', String(body.username).trim());
+      }
+      if (body.password !== undefined && String(body.password) !== '') {
+        qs.set('password', String(body.password));
+      }
+    }
+    const raw = await this._requestHost(
+      host,
+      'GET',
+      `/api2/json/nodes/${encodeURIComponent(node)}/scan/${type}?${qs.toString()}`
+    );
+    const items = Array.isArray(raw) ? raw : [];
+    return { ok: true, type, server, items, hostId: host.id };
+  }
+
+  async getStorageContent(rawNode, rawStorage, { content = '', hostId = '' } = {}) {
+    const node = validateNodeName(rawNode);
+    const storage = validateStorageId(rawStorage);
+    const filter = String(content ?? '').trim().toLowerCase();
+    if (filter && !VALID_CONTENT_FILTERS.has(filter)) {
+      throw createHttpError(400, `Invalid storage content filter: ${filter}`);
+    }
+    const host = this._resolveTargetHost({ hostId, node });
+
+    if (host.isDemo) {
+      const list = this._demoStorageContents[storage];
+      if (!list) {
+        const exists = this._demoStorageConfigs.some((s) => s.storage === storage);
+        if (!exists) throw createHttpError(404, `Storage "${storage}" not found`);
+      }
+      const items = (list || [])
+        .filter((i) => !filter || i.content === filter)
+        .map((i) => ({ ...i }))
+        .sort((a, b) => (b.ctime || 0) - (a.ctime || 0));
+      return { hostId: host.id, node, storage, items };
+    }
+
+    const qs = filter ? `?content=${encodeURIComponent(filter)}` : '';
+    const raw = await this._requestHost(
+      host,
+      'GET',
+      `/api2/json/nodes/${encodeURIComponent(node)}/storage/${encodeURIComponent(storage)}/content${qs}`
+    );
+    const items = (Array.isArray(raw) ? raw : [])
+      .map((i) => ({
+        volid: String(i.volid || ''),
+        content: String(i.content || ''),
+        format: String(i.format || ''),
+        size: Number(i.size || 0),
+        ctime: Number(i.ctime || 0),
+        vmid: i.vmid !== undefined && i.vmid !== null ? Number(i.vmid) : null,
+        notes: String(i.notes || ''),
+      }))
+      .sort((a, b) => (b.ctime || 0) - (a.ctime || 0));
+    return { hostId: host.id, node, storage, items };
+  }
+
+  async downloadStorageUrl(rawNode, rawStorage, body = {}) {
+    const node = validateNodeName(rawNode);
+    const storage = validateStorageId(rawStorage);
+    const downloadUrl = String(body.url ?? '').trim();
+    if (!isValidHttpUrl(downloadUrl, { allowEmpty: false })) {
+      throw createHttpError(400, 'url must be a valid http:// or https:// URL');
+    }
+    const filename = String(body.filename ?? '').trim();
+    if (!FILENAME_RE.test(filename) || filename.includes('..')) {
+      throw createHttpError(400, 'Invalid filename (1-180 safe characters, no "..")');
+    }
+    const content = String(body.content ?? 'iso').trim().toLowerCase();
+    if (!VALID_DOWNLOAD_CONTENTS.has(content)) {
+      throw createHttpError(400, 'Invalid download content type (must be iso or vztmpl)');
+    }
+    const checksum = String(body.checksum ?? '').trim();
+    if (checksum && !/^[a-fA-F0-9]{32,128}$/.test(checksum)) {
+      throw createHttpError(400, 'Invalid checksum format (expected hex digest)');
+    }
+    const checksumAlgorithm = String(body.checksumAlgorithm ?? '').trim().toLowerCase();
+    if (checksumAlgorithm && !VALID_CHECKSUM_ALGOS.has(checksumAlgorithm)) {
+      throw createHttpError(400, 'Invalid checksum algorithm');
+    }
+
+    const hostId = String(body.hostId || '').trim();
+    const host = this._resolveTargetHost({ hostId, node });
+
+    if (host.isDemo) {
+      if (!this._demoStorageContents[storage]) {
+        const exists = this._demoStorageConfigs.some((s) => s.storage === storage);
+        if (!exists) throw createHttpError(404, `Storage "${storage}" not found`);
+        this._demoStorageContents[storage] = [];
+      }
+      const volid = `${storage}:${content}/${filename}`;
+      if (!this._demoStorageContents[storage].some((i) => i.volid === volid)) {
+        this._demoStorageContents[storage].unshift({
+          volid,
+          content,
+          format: content === 'iso' ? 'iso' : 'tzst',
+          size: content === 'iso' ? 734003200 : 134217728,
+          ctime: Math.floor(Date.now() / 1000),
+          vmid: null,
+          notes: '',
+        });
+      }
+      const upid = this._pushDemoTask(host, node, 'download', filename);
+      return { ok: true, upid, filename, storage, hostId: host.id };
+    }
+
+    const form = {
+      url: downloadUrl,
+      filename,
+      content,
+      ...(checksum ? { checksum } : {}),
+      ...(checksumAlgorithm ? { 'checksum-algorithm': checksumAlgorithm } : {}),
+    };
+    const upid = await this._requestHost(
+      host,
+      'POST',
+      `/api2/json/nodes/${encodeURIComponent(node)}/storage/${encodeURIComponent(storage)}/download-url`,
+      form
+    );
+    return { ok: true, upid: String(upid || ''), filename, storage, hostId: host.id };
+  }
+
+  async deleteStorageContent(rawNode, rawStorage, rawVolid, { hostId = '' } = {}) {
+    const node = validateNodeName(rawNode);
+    const storage = validateStorageId(rawStorage);
+    const volid = String(rawVolid ?? '').trim();
+    if (
+      !volid ||
+      volid.length > 256 ||
+      !volid.startsWith(`${storage}:`) ||
+      volid.includes('..') ||
+      /[\x00-\x1f\x7f]/.test(volid)
+    ) {
+      throw createHttpError(400, `Invalid volume ID for storage "${storage}"`);
+    }
+    const host = this._resolveTargetHost({ hostId, node });
+
+    if (host.isDemo) {
+      const list = this._demoStorageContents[storage] || [];
+      const idx = list.findIndex((i) => i.volid === volid);
+      if (idx === -1) {
+        throw createHttpError(404, `Storage volume "${volid}" not found`);
+      }
+      list.splice(idx, 1);
+      const upid = this._pushDemoTask(host, node, 'imgdel', storage);
+      return { ok: true, upid, storage, volid, hostId: host.id };
+    }
+
+    const upid = await this._requestHost(
+      host,
+      'DELETE',
+      `/api2/json/nodes/${encodeURIComponent(node)}/storage/${encodeURIComponent(storage)}/content/${encodeURIComponent(volid)}`
+    );
+    return { ok: true, upid: String(upid || ''), storage, volid, hostId: host.id };
+  }
+
+  // ==================== 4. Backup & Scheduled Backup Jobs ====================
+
+  async runBackup(rawNode, body = {}) {
+    const node = validateNodeName(rawNode);
+    const vmid = validateVmid(body.vmid);
+    const storage = validateStorageId(body.storage);
+    const mode = String(body.mode ?? 'snapshot').trim().toLowerCase() || 'snapshot';
+    if (!VALID_BACKUP_MODES.has(mode)) {
+      throw createHttpError(400, 'Invalid backup mode (must be snapshot, suspend, or stop)');
+    }
+    const compress = String(body.compress ?? 'zstd').trim().toLowerCase() || 'zstd';
+    if (!VALID_BACKUP_COMPRESS.has(compress)) {
+      throw createHttpError(400, 'Invalid backup compression (must be zstd, gzip, lzo, or 0)');
+    }
+    const notesTemplate =
+      body.notesTemplate !== undefined ? sanitizeDescription(body.notesTemplate, 256).trim() : '';
+    const hostId = String(body.hostId || '').trim();
+    const host = this._resolveTargetHost({ hostId, node });
+
+    if (host.isDemo) {
+      if (!this._demoCapabilities.canBackup) {
+        throw createHttpError(403, 'PVE API token lacks VM.Backup privilege', {
+          errorCode: 'pve_permission_denied',
+          extra: { missingPrivilege: 'VM.Backup' },
+        });
+      }
+      const guest = this._demoGuests.find((g) => g.node === node && g.vmid === vmid);
+      if (!guest) {
+        throw createHttpError(404, `Guest ${vmid} on node ${node} not found`);
+      }
+      if (!this._demoStorageContents[storage]) {
+        const exists = this._demoStorageConfigs.some((s) => s.storage === storage);
+        if (!exists) throw createHttpError(404, `Storage "${storage}" not found`);
+        this._demoStorageContents[storage] = [];
+      }
+      const now = new Date();
+      const stamp = `${now.getFullYear()}_${String(now.getMonth() + 1).padStart(2, '0')}_${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}_${String(now.getMinutes()).padStart(2, '0')}_${String(now.getSeconds()).padStart(2, '0')}`;
+      const baseExt = guest.type === 'lxc' ? 'tar' : 'vma';
+      const compExt = compress === 'zstd' ? '.zst' : compress === 'gzip' ? '.gz' : compress === 'lzo' ? '.lzo' : '';
+      const volid = `${storage}:backup/vzdump-${guest.type}-${vmid}-${stamp}.${baseExt}${compExt}`;
+      this._demoStorageContents[storage].unshift({
+        volid,
+        content: 'backup',
+        format: `${baseExt}${compExt}`,
+        size: Math.max(512 * 1024 * 1024, Math.round((guest.maxdisk || 16 * 1024 ** 3) * 0.12)),
+        ctime: Math.floor(Date.now() / 1000),
+        vmid,
+        notes: notesTemplate || `${guest.name} manual backup`,
+      });
+      const upid = this._pushDemoTask(host, node, 'vzdump', String(vmid));
+      return { ok: true, upid, vmid, storage, mode, compress, archive: volid, hostId: host.id };
+    }
+
+    const caps = await this._getLiveClusterCaps(host);
+    if (!caps.canBackup) {
+      throw createHttpError(403, 'PVE API token lacks VM.Backup privilege', {
+        errorCode: 'pve_permission_denied',
+        extra: { missingPrivilege: 'VM.Backup' },
+      });
+    }
+
+    const form = {
+      vmid,
+      storage,
+      mode,
+      compress,
+      ...(notesTemplate ? { 'notes-template': notesTemplate } : {}),
+    };
+    const upid = await this._requestHost(
+      host,
+      'POST',
+      `/api2/json/nodes/${encodeURIComponent(node)}/vzdump`,
+      form
+    );
+    return { ok: true, upid: String(upid || ''), vmid, storage, mode, compress, hostId: host.id };
+  }
+
+  async restoreBackup(rawNode, body = {}) {
+    const node = validateNodeName(rawNode);
+    const archive = String(body.archive ?? '').trim();
+    if (!archive || archive.includes('..') || !BACKUP_VOLID_RE.test(archive)) {
+      throw createHttpError(400, 'Invalid backup archive volume ID');
+    }
+    const type = body.type
+      ? validateGuestType(body.type)
+      : /vzdump-lxc-/i.test(archive)
+        ? 'lxc'
+        : 'qemu';
+    let storage = '';
+    if (body.storage !== undefined && body.storage !== null && String(body.storage).trim() !== '') {
+      storage = validateStorageId(body.storage);
+    }
+    const force = body.force === true;
+    const start = body.start === true;
+    const forceProtected = body.forceProtected === true;
+    const confirmVmName = typeof body.confirmVmName === 'string' ? body.confirmVmName : '';
+    const hostId = String(body.hostId || '').trim();
+    const host = this._resolveTargetHost({ hostId, node });
+
+    let vmid;
+    if (body.vmid === undefined || body.vmid === null || String(body.vmid).trim() === '') {
+      const next = await this.getNextId({ hostId: host.id });
+      vmid = validateVmid(next.nextid);
+    } else {
+      vmid = validateVmid(body.vmid);
+    }
+
+    if (host.isDemo) {
+      if (!this._demoCapabilities.canBackup) {
+        throw createHttpError(403, 'PVE API token lacks VM.Backup privilege', {
+          errorCode: 'pve_permission_denied',
+          extra: { missingPrivilege: 'VM.Backup' },
+        });
+      }
+      const existingIdx = this._demoGuests.findIndex((g) => g.vmid === vmid);
+      const existing = existingIdx >= 0 ? this._demoGuests[existingIdx] : null;
+      if (existing && !force) {
+        throw createHttpError(409, `Target VMID ${vmid} already exists; set force=true to overwrite`);
+      }
+      if (force) {
+        const targetName = existing ? existing.name : `${type}-${vmid}`;
+        this._assertProtectedLock(host, vmid, targetName, 'backup_restore', {
+          forceProtected,
+          confirmVmName,
+        });
+      }
+      const gib = 1024 ** 3;
+      const restoredGuest = {
+        node,
+        type,
+        vmid,
+        name: existing ? existing.name : `restored-${type}-${vmid}`,
+        status: start ? 'running' : 'stopped',
+        cpus: existing ? existing.cpus : 2,
+        cpu: start ? 0.05 : 0,
+        mem: start ? Math.round(1.0 * gib) : 0,
+        maxmem: existing ? existing.maxmem : 4 * gib,
+        maxdisk: existing ? existing.maxdisk : 32 * gib,
+        uptime: start ? 1 : 0,
+        tags: existing ? existing.tags : 'restored',
+        ipHint: existing ? existing.ipHint : '',
+        config:
+          type === 'qemu'
+            ? {
+                cores: existing?.config?.cores || 2,
+                sockets: existing?.config?.sockets || 1,
+                memory: existing?.config?.memory || 4096,
+                onboot: 0,
+                ostype: 'l26',
+                scsi0: `${storage || 'local-lvm'}:vm-${vmid}-disk-0,size=32G`,
+                net0: `virtio=BC:24:11:00:09:${String(vmid % 100).padStart(2, '0')},bridge=vmbr0`,
+                description: `Restored from ${archive}`,
+              }
+            : {
+                cores: existing?.config?.cores || 2,
+                memory: existing?.config?.memory || 2048,
+                onboot: 0,
+                ostype: 'debian',
+                rootfs: `${storage || 'local-lvm'}:subvol-${vmid}-disk-0,size=16G`,
+                net0: `name=eth0,bridge=vmbr0,ip=dhcp`,
+                description: `Restored from ${archive}`,
+              },
+        agentIps: [],
+        snapshots: [],
+      };
+      if (existingIdx >= 0) {
+        this._demoGuests[existingIdx] = restoredGuest;
+      } else {
+        this._demoGuests.push(restoredGuest);
+      }
+      const upid = this._pushDemoTask(host, node, `${type === 'qemu' ? 'qm' : 'vz'}restore`, String(vmid));
+      return { ok: true, upid, vmid, type, archive, hostId: host.id };
+    }
+
+    const caps = await this._getLiveClusterCaps(host);
+    if (!caps.canBackup && !caps.canAllocate) {
+      throw createHttpError(403, 'PVE API token lacks VM.Backup / VM.Allocate privilege', {
+        errorCode: 'pve_permission_denied',
+        extra: { missingPrivilege: 'VM.Backup' },
+      });
+    }
+
+    if (force) {
+      const protectedSet = new Set(host.protectedVmids || []);
+      if (protectedSet.has(vmid)) {
+        const existingStatus = await this._requestHost(
+          host,
+          'GET',
+          `/api2/json/nodes/${encodeURIComponent(node)}/${type}/${vmid}/status/current`
+        ).catch(() => null);
+        const existingName = String(existingStatus?.name || `${type}-${vmid}`);
+        this._assertProtectedLock(host, vmid, existingName, 'backup_restore', {
+          forceProtected,
+          confirmVmName,
+        });
+      }
+    }
+
+    const form =
+      type === 'qemu'
+        ? {
+            vmid,
+            archive,
+            ...(storage ? { storage } : {}),
+            ...(force ? { force: 1 } : {}),
+            ...(start ? { start: 1 } : {}),
+          }
+        : {
+            vmid,
+            ostemplate: archive,
+            restore: 1,
+            ...(storage ? { storage } : {}),
+            ...(force ? { force: 1 } : {}),
+            ...(start ? { start: 1 } : {}),
+          };
+
+    const upid = await this._requestHost(
+      host,
+      'POST',
+      `/api2/json/nodes/${encodeURIComponent(node)}/${type}`,
+      form
+    );
+    return { ok: true, upid: String(upid || ''), vmid, type, archive, hostId: host.id };
+  }
+
+  async getBackupJobs({ hostId = '' } = {}) {
+    const host = this._resolveTargetHost({ hostId });
+    if (host.isDemo) {
+      return {
+        hostId: host.id,
+        jobs: this._demoBackupJobs.map((j) => ({ ...j, pruneBackups: { ...(j.pruneBackups || {}) } })),
+      };
+    }
+
+    const raw = await this._requestHost(host, 'GET', '/api2/json/cluster/backup');
+    const jobs = (Array.isArray(raw) ? raw : []).map((j) => ({
+      id: String(j.id || ''),
+      enabled: Number(j.enabled ?? 1) !== 0,
+      all: Number(j.all || 0) === 1,
+      vmid: String(j.vmid || ''),
+      storage: String(j.storage || ''),
+      schedule: String(j.schedule || ''),
+      mode: String(j.mode || 'snapshot'),
+      compress: String(j.compress || 'zstd'),
+      nextRun: Number(j['next-run'] || 0),
+      pruneBackups: parsePruneBackups(j['prune-backups']),
+      notesTemplate: String(j['notes-template'] || ''),
+    }));
+    return { hostId: host.id, jobs };
+  }
+
+  _validateBackupJobPayload(body, { isPatch = false } = {}) {
+    const form = {};
+    if (!isPatch || body.schedule !== undefined) {
+      const schedule = String(body.schedule ?? '').trim();
+      if (!schedule || schedule.length > 64 || !SCHEDULE_RE.test(schedule)) {
+        throw createHttpError(400, 'Invalid backup job schedule (e.g., "daily", "sun 01:00", "03:00")');
+      }
+      form.schedule = schedule;
+    }
+    if (!isPatch || body.storage !== undefined) {
+      form.storage = validateStorageId(body.storage);
+    }
+    if (body.mode !== undefined || !isPatch) {
+      const mode = String(body.mode ?? 'snapshot').trim().toLowerCase() || 'snapshot';
+      if (!VALID_BACKUP_MODES.has(mode)) {
+        throw createHttpError(400, 'Invalid backup job mode');
+      }
+      form.mode = mode;
+    }
+    if (body.compress !== undefined || !isPatch) {
+      const compress = String(body.compress ?? 'zstd').trim().toLowerCase() || 'zstd';
+      if (!VALID_BACKUP_COMPRESS.has(compress)) {
+        throw createHttpError(400, 'Invalid backup job compress');
+      }
+      form.compress = compress;
+    }
+    if (body.all !== undefined || !isPatch) {
+      const all = body.all === true || (body.all === undefined && !body.vmid);
+      form.all = all ? 1 : 0;
+      if (!all && body.vmid !== undefined) {
+        const list = String(body.vmid)
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (list.length === 0) {
+          throw createHttpError(400, 'Specify at least one vmid when all=false');
+        }
+        form.vmid = list.map((id) => validateVmid(id)).join(',');
+      }
+    } else if (body.vmid !== undefined) {
+      const list = String(body.vmid)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      form.vmid = list.map((id) => validateVmid(id)).join(',');
+    }
+    if (body.enabled !== undefined || !isPatch) {
+      form.enabled = body.enabled === false ? 0 : 1;
+    }
+    if (body.keepLast !== undefined && body.keepLast !== null && body.keepLast !== '') {
+      const kl = Number(body.keepLast);
+      if (!Number.isInteger(kl) || kl < 1 || kl > 365) {
+        throw createHttpError(400, 'Invalid keepLast (must be integer 1..365)');
+      }
+      form['prune-backups'] = `keep-last=${kl}`;
+    }
+    if (body.notesTemplate !== undefined) {
+      form['notes-template'] = sanitizeDescription(body.notesTemplate, 256).trim();
+    }
+    return form;
+  }
+
+  async createBackupJob(body = {}) {
+    const hostId = String(body.hostId || '').trim();
+    const host = this._resolveTargetHost({ hostId });
+    const form = this._validateBackupJobPayload(body, { isPatch: false });
+
+    if (host.isDemo) {
+      if (!this._demoCapabilities.canBackup) {
+        throw createHttpError(403, 'PVE API token lacks VM.Backup privilege', {
+          errorCode: 'pve_permission_denied',
+          extra: { missingPrivilege: 'VM.Backup' },
+        });
+      }
+      this._demoBackupJobSeq += 1;
+      const id = `backup-job-${this._demoBackupJobSeq}`;
+      const job = {
+        id,
+        enabled: form.enabled !== 0,
+        all: form.all === 1,
+        vmid: String(form.vmid || ''),
+        storage: form.storage,
+        schedule: form.schedule,
+        mode: form.mode,
+        compress: form.compress,
+        nextRun: Math.floor(Date.now() / 1000) + 86400,
+        pruneBackups: parsePruneBackups(form['prune-backups']),
+        notesTemplate: String(form['notes-template'] || ''),
+      };
+      this._demoBackupJobs.push(job);
+      return { ok: true, id, job, hostId: host.id };
+    }
+
+    const caps = await this._getLiveClusterCaps(host);
+    if (!caps.canBackup) {
+      throw createHttpError(403, 'PVE API token lacks VM.Backup privilege', {
+        errorCode: 'pve_permission_denied',
+        extra: { missingPrivilege: 'VM.Backup' },
+      });
+    }
+
+    await this._requestHost(host, 'POST', '/api2/json/cluster/backup', form);
+    return { ok: true, hostId: host.id, schedule: form.schedule, storage: form.storage };
+  }
+
+  async updateBackupJob(rawId, body = {}) {
+    const id = String(rawId ?? '').trim();
+    if (!BACKUP_JOB_ID_RE.test(id)) {
+      throw createHttpError(400, 'Invalid backup job ID');
+    }
+    const hostId = String(body.hostId || '').trim();
+    const host = this._resolveTargetHost({ hostId });
+    const form = this._validateBackupJobPayload(body, { isPatch: true });
+    if (Object.keys(form).length === 0) {
+      throw createHttpError(400, 'No valid backup job fields provided');
+    }
+
+    if (host.isDemo) {
+      if (!this._demoCapabilities.canBackup) {
+        throw createHttpError(403, 'PVE API token lacks VM.Backup privilege', {
+          errorCode: 'pve_permission_denied',
+          extra: { missingPrivilege: 'VM.Backup' },
+        });
+      }
+      const job = this._demoBackupJobs.find((j) => j.id === id);
+      if (!job) {
+        throw createHttpError(404, `Backup job "${id}" not found`);
+      }
+      if (form.schedule !== undefined) job.schedule = form.schedule;
+      if (form.storage !== undefined) job.storage = form.storage;
+      if (form.mode !== undefined) job.mode = form.mode;
+      if (form.compress !== undefined) job.compress = form.compress;
+      if (form.all !== undefined) job.all = form.all === 1;
+      if (form.vmid !== undefined) job.vmid = form.vmid;
+      if (form.enabled !== undefined) job.enabled = form.enabled !== 0;
+      if (form['prune-backups'] !== undefined) job.pruneBackups = parsePruneBackups(form['prune-backups']);
+      if (form['notes-template'] !== undefined) job.notesTemplate = form['notes-template'];
+      return { ok: true, id, job: { ...job }, hostId: host.id };
+    }
+
+    const caps = await this._getLiveClusterCaps(host);
+    if (!caps.canBackup) {
+      throw createHttpError(403, 'PVE API token lacks VM.Backup privilege', {
+        errorCode: 'pve_permission_denied',
+        extra: { missingPrivilege: 'VM.Backup' },
+      });
+    }
+
+    await this._requestHost(host, 'PUT', `/api2/json/cluster/backup/${encodeURIComponent(id)}`, form);
+    return { ok: true, id, hostId: host.id };
+  }
+
+  async deleteBackupJob(rawId, { hostId = '' } = {}) {
+    const id = String(rawId ?? '').trim();
+    if (!BACKUP_JOB_ID_RE.test(id)) {
+      throw createHttpError(400, 'Invalid backup job ID');
+    }
+    const host = this._resolveTargetHost({ hostId });
+
+    if (host.isDemo) {
+      if (!this._demoCapabilities.canBackup) {
+        throw createHttpError(403, 'PVE API token lacks VM.Backup privilege', {
+          errorCode: 'pve_permission_denied',
+          extra: { missingPrivilege: 'VM.Backup' },
+        });
+      }
+      const idx = this._demoBackupJobs.findIndex((j) => j.id === id);
+      if (idx === -1) {
+        throw createHttpError(404, `Backup job "${id}" not found`);
+      }
+      this._demoBackupJobs.splice(idx, 1);
+      return { ok: true, id, hostId: host.id };
+    }
+
+    const caps = await this._getLiveClusterCaps(host);
+    if (!caps.canBackup) {
+      throw createHttpError(403, 'PVE API token lacks VM.Backup privilege', {
+        errorCode: 'pve_permission_denied',
+        extra: { missingPrivilege: 'VM.Backup' },
+      });
+    }
+
+    await this._requestHost(host, 'DELETE', `/api2/json/cluster/backup/${encodeURIComponent(id)}`);
+    return { ok: true, id, hostId: host.id };
+  }
+
+  // ==================== 5. Host Maintenance, Task Logs & Terminal Proxy ====================
+
+  async getTaskLog(rawNode, rawUpid, { start: rawStart = 0, limit: rawLimit = 200, hostId = '' } = {}) {
+    const node = validateNodeName(rawNode);
+    const upid = validateUpid(rawUpid);
+    const start = Math.max(0, Number.parseInt(String(rawStart ?? 0), 10) || 0);
+    const limit = Math.min(1000, Math.max(1, Number.parseInt(String(rawLimit ?? 200), 10) || 200));
+    const host = this._resolveTargetHost({ hostId, node });
+
+    if (host.isDemo) {
+      const task = this._demoTasks.find((t) => t.upid === upid);
+      const taskType = task?.type || 'task';
+      const taskId = task?.id || '-';
+      const ok = task ? task.ok !== false : true;
+      const exitstatus = task ? task.status : 'OK';
+      const allLines = [
+        `INFO: starting ${taskType} task for target ${taskId} on node ${node}`,
+        `INFO: UPID=${upid}`,
+        `INFO: acquiring lock & validating cluster quorum... OK`,
+        ok
+          ? `INFO: ${taskType} completed successfully in ${task?.durationSec || 2}s`
+          : `ERROR: ${exitstatus}`,
+        ok ? 'TASK OK' : exitstatus,
+      ].map((t, i) => ({ n: i + 1, t }));
+      return {
+        hostId: host.id,
+        node,
+        upid,
+        status: task?.status === 'running' ? 'running' : 'stopped',
+        exitstatus: task?.status === 'running' ? '' : exitstatus,
+        active: task?.status === 'running',
+        lines: allLines.slice(start, start + limit),
+      };
+    }
+
+    const baseTaskPath = `/api2/json/nodes/${encodeURIComponent(node)}/tasks/${encodeURIComponent(upid)}`;
+    const [statusRes, logRes] = await Promise.all([
+      this._requestHost(host, 'GET', `${baseTaskPath}/status`),
+      this._requestHost(host, 'GET', `${baseTaskPath}/log?start=${start}&limit=${limit}`),
+    ]);
+
+    return {
+      hostId: host.id,
+      node,
+      upid,
+      status: String(statusRes?.status || ''),
+      exitstatus: String(statusRes?.exitstatus || ''),
+      active: statusRes?.status === 'running',
+      lines: (Array.isArray(logRes) ? logRes : []).map((l) => ({
+        n: Number(l.n || 0),
+        t: String(l.t ?? ''),
+      })),
+    };
+  }
+
+  async stopTask(rawNode, rawUpid, { hostId = '' } = {}) {
+    const node = validateNodeName(rawNode);
+    const upid = validateUpid(rawUpid);
+    const host = this._resolveTargetHost({ hostId, node });
+
+    if (host.isDemo) {
+      const task = this._demoTasks.find((t) => t.upid === upid);
+      if (task) {
+        task.status = 'TASK ERROR: interrupted by user';
+        task.ok = false;
+        task.endtime = Math.floor(Date.now() / 1000);
+      }
+      return { ok: true, hostId: host.id, node, upid };
+    }
+
+    const caps = await this._getLiveClusterCaps(host);
+    if (!caps.canSysModify && !caps.canPower) {
+      throw createHttpError(403, 'PVE API token lacks Sys.Modify privilege', {
+        errorCode: 'pve_permission_denied',
+        extra: { missingPrivilege: 'Sys.Modify' },
+      });
+    }
+
+    await this._requestHost(
+      host,
+      'DELETE',
+      `/api2/json/nodes/${encodeURIComponent(node)}/tasks/${encodeURIComponent(upid)}`
+    );
+    return { ok: true, hostId: host.id, node, upid };
+  }
+
+  async getNodeSystem(rawNode, { hostId = '' } = {}) {
+    const node = validateNodeName(rawNode);
+    const host = this._resolveTargetHost({ hostId, node });
+
+    if (host.isDemo) {
+      if (node !== this._demoNode.node) {
+        throw createHttpError(404, `PVE node ${node} not found`);
+      }
+      return {
+        hostId: host.id,
+        node,
+        disks: this._demoSystem.disks.map((d) => ({ ...d })),
+        services: this._demoSystem.services.map((s) => ({ ...s })),
+        aptUpdatesCount: this._demoSystem.aptUpdates.length,
+        aptUpdates: this._demoSystem.aptUpdates.slice(0, 30).map((a) => ({ ...a })),
+      };
+    }
+
+    const baseNode = `/api2/json/nodes/${encodeURIComponent(node)}`;
+    const [rawDisks, rawServices, rawApt] = await Promise.all([
+      this._requestHost(host, 'GET', `${baseNode}/disks/list`).catch(() => []),
+      this._requestHost(host, 'GET', `${baseNode}/services`).catch(() => []),
+      this._requestHost(host, 'GET', `${baseNode}/apt/update`).catch(() => []),
+    ]);
+
+    const disks = (Array.isArray(rawDisks) ? rawDisks : []).map((d) => ({
+      devpath: String(d.devpath || ''),
+      model: String(d.model || ''),
+      size: Number(d.size || 0),
+      health: String(d.health || 'UNKNOWN'),
+      type: String(d.type || ''),
+      wearout: d.wearout !== undefined && d.wearout !== null && d.wearout !== 'N/A' ? Number(d.wearout) : null,
+      used: String(d.used || ''),
+      serial: String(d.serial || ''),
+      vendor: String(d.vendor || ''),
+    }));
+
+    const services = (Array.isArray(rawServices) ? rawServices : [])
+      .filter((s) => CORE_SERVICE_SET.has(String(s.service || s.name || '')))
+      .map((s) => ({
+        service: String(s.service || s.name || ''),
+        name: String(s.name || s.service || ''),
+        state: String(s.state || ''),
+        activeState: String(s['active-state'] || s.activeState || ''),
+        unitState: String(s['unit-state'] || s.unitState || ''),
+        desc: String(s.desc || ''),
+      }));
+
+    const aptList = Array.isArray(rawApt) ? rawApt : [];
+    const aptUpdates = aptList.slice(0, 30).map((a) => ({
+      pkg: String(a.Package || a.pkg || ''),
+      title: String(a.Title || a.title || ''),
+      oldVersion: String(a.OldVersion || a.oldVersion || ''),
+      newVersion: String(a.Version || a.newVersion || ''),
+      priority: String(a.Priority || a.priority || ''),
+      origin: String(a.Origin || a.origin || ''),
+    }));
+
+    return {
+      hostId: host.id,
+      node,
+      disks,
+      services,
+      aptUpdatesCount: aptList.length,
+      aptUpdates,
+    };
+  }
+
+  async restartNodeService(rawNode, rawService, { hostId = '' } = {}) {
+    const node = validateNodeName(rawNode);
+    const service = String(rawService ?? '').trim();
+    if (!CORE_SERVICE_SET.has(service)) {
+      throw createHttpError(
+        400,
+        `Service "${service}" is not in the curated restart whitelist (${CORE_SERVICES.join(', ')})`
+      );
+    }
+    const host = this._resolveTargetHost({ hostId, node });
+
+    if (host.isDemo) {
+      if (!this._demoCapabilities.canSysModify) {
+        throw createHttpError(403, 'PVE API token lacks Sys.Modify privilege', {
+          errorCode: 'pve_permission_denied',
+          extra: { missingPrivilege: 'Sys.Modify' },
+        });
+      }
+      const upid = this._pushDemoTask(host, node, 'srvrestart', service);
+      return { ok: true, upid, service, hostId: host.id, node };
+    }
+
+    const caps = await this._getLiveClusterCaps(host);
+    if (!caps.canSysModify) {
+      throw createHttpError(403, 'PVE API token lacks Sys.Modify privilege', {
+        errorCode: 'pve_permission_denied',
+        extra: { missingPrivilege: 'Sys.Modify' },
+      });
+    }
+
+    const upid = await this._requestHost(
+      host,
+      'POST',
+      `/api2/json/nodes/${encodeURIComponent(node)}/services/${encodeURIComponent(service)}/restart`
+    );
+    return { ok: true, upid: String(upid || ''), service, hostId: host.id, node };
+  }
+
+  async refreshNodeApt(rawNode, { hostId = '' } = {}) {
+    const node = validateNodeName(rawNode);
+    const host = this._resolveTargetHost({ hostId, node });
+
+    if (host.isDemo) {
+      if (!this._demoCapabilities.canSysModify) {
+        throw createHttpError(403, 'PVE API token lacks Sys.Modify privilege', {
+          errorCode: 'pve_permission_denied',
+          extra: { missingPrivilege: 'Sys.Modify' },
+        });
+      }
+      const upid = this._pushDemoTask(host, node, 'aptupdate', node);
+      return { ok: true, upid, hostId: host.id, node };
+    }
+
+    const caps = await this._getLiveClusterCaps(host);
+    if (!caps.canSysModify) {
+      throw createHttpError(403, 'PVE API token lacks Sys.Modify privilege', {
+        errorCode: 'pve_permission_denied',
+        extra: { missingPrivilege: 'Sys.Modify' },
+      });
+    }
+
+    const upid = await this._requestHost(
+      host,
+      'POST',
+      `/api2/json/nodes/${encodeURIComponent(node)}/apt/update`
+    );
+    return { ok: true, upid: String(upid || ''), hostId: host.id, node };
+  }
+
+  async createTermProxy(rawNode, { type: rawType = 'node', vmid: rawVmid = null, hostId = '' } = {}) {
+    const node = validateNodeName(rawNode);
+    const type = String(rawType ?? 'node').trim().toLowerCase() || 'node';
+    if (type !== 'node' && type !== 'lxc') {
+      throw createHttpError(400, 'Invalid terminal target type (must be node or lxc)');
+    }
+    const vmid = type === 'lxc' ? validateVmid(rawVmid) : null;
+    const host = this._resolveTargetHost({ hostId, node, type: type === 'lxc' ? 'lxc' : '', vmid });
+
+    if (host.isDemo) {
+      if (type === 'node') {
+        if (!this._demoCapabilities.canSysConsole) {
+          throw createHttpError(403, 'PVE API token lacks Sys.Console privilege', {
+            errorCode: 'pve_permission_denied',
+            extra: { missingPrivilege: 'Sys.Console' },
+          });
+        }
+        if (node !== this._demoNode.node) {
+          throw createHttpError(404, `PVE node ${node} not found`);
+        }
+        const nowSec = Math.floor(Date.now() / 1000);
+        return {
+          port: 5900,
+          ticket: `PVETERM:demo-node-${nowSec}`,
+          termUser: 'demo@pam',
+          upid: `UPID:${node}:0000TRM1:00120000:${nowSec.toString(16)}:termproxy::demo@pam:`,
+          hostId: host.id,
+          hostName: host.name,
+          node,
+          type: 'node',
+          vmid: null,
+          title: `${node} Shell`,
+          isDemo: true,
+        };
+      }
+
+      if (!this._demoCapabilities.canConsole) {
+        throw createHttpError(403, 'PVE API token lacks VM.Console privilege', {
+          errorCode: 'pve_permission_denied',
+          extra: { missingPrivilege: 'VM.Console' },
+        });
+      }
+      const guest = this._findDemoGuest(node, 'lxc', vmid);
+      const nowSec = Math.floor(Date.now() / 1000);
+      return {
+        port: 5900,
+        ticket: `PVETERM:demo-lxc-${vmid}-${nowSec}`,
+        termUser: 'demo@pam',
+        upid: `UPID:${node}:0000TRM2:00120000:${nowSec.toString(16)}:vztermproxy:${vmid}:demo@pam:`,
+        hostId: host.id,
+        hostName: host.name,
+        node,
+        type: 'lxc',
+        vmid,
+        title: `${guest.name} (#${vmid})`,
+        isDemo: true,
+      };
+    }
+
+    if (type === 'node') {
+      const caps = await this._getLiveClusterCaps(host);
+      if (!caps.canSysConsole) {
+        throw createHttpError(403, 'PVE API token lacks Sys.Console privilege', {
+          errorCode: 'pve_permission_denied',
+          extra: { missingPrivilege: 'Sys.Console' },
+        });
+      }
+      const data = await this._requestHost(
+        host,
+        'POST',
+        `/api2/json/nodes/${encodeURIComponent(node)}/termproxy`
+      );
+      const port = Number(data?.port || 0);
+      const ticket = String(data?.ticket || '');
+      const termUser = String(data?.user || '');
+      if (!port || !ticket || !termUser) {
+        throw createHttpError(502, 'PVE termproxy returned incomplete ticket, user, or port');
+      }
+      return {
+        port,
+        ticket,
+        termUser,
+        upid: String(data?.upid || ''),
+        hostId: host.id,
+        hostName: host.name,
+        node,
+        type: 'node',
+        vmid: null,
+        title: `${node} Shell`,
+        isDemo: false,
+      };
+    }
+
+    const { guestName, capabilities } = await this._getLiveGuestMetaAndCaps(host, node, 'lxc', vmid);
+    if (!capabilities.canConsole) {
+      throw createHttpError(403, 'PVE API token lacks VM.Console privilege', {
+        errorCode: 'pve_permission_denied',
+        extra: { missingPrivilege: 'VM.Console' },
+      });
+    }
+    const data = await this._requestHost(
+      host,
+      'POST',
+      `/api2/json/nodes/${encodeURIComponent(node)}/lxc/${vmid}/termproxy`
+    );
+    const port = Number(data?.port || 0);
+    const ticket = String(data?.ticket || '');
+    const termUser = String(data?.user || '');
+    if (!port || !ticket || !termUser) {
+      throw createHttpError(502, 'PVE LXC termproxy returned incomplete ticket, user, or port');
+    }
+    return {
+      port,
+      ticket,
+      termUser,
+      upid: String(data?.upid || ''),
+      hostId: host.id,
+      hostName: host.name,
+      node,
+      type: 'lxc',
+      vmid,
+      title: `${guestName} (#${vmid})`,
       isDemo: false,
     };
   }

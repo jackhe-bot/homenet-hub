@@ -6587,3 +6587,529 @@ textarea:focus-visible {
     justify-content: space-between;
   }
 }
+
+/* ============================================================================
+ * PVE Control Plane v2 — Web Terminal, Live Task Logs, Storage, Backups & Ops
+ * ============================================================================ */
+
+.pve-main-seg {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.pve-main-seg::-webkit-scrollbar {
+  display: none;
+}
+
+.pve-vm-clickable {
+  cursor: pointer;
+}
+
+.pve-vm-clickable:hover .pve-vm-name {
+  color: var(--accent-text);
+}
+
+/* Guest Detail 4-Subtab Drawer Header & RRD Grid */
+.pve-drawer-head-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.pve-drawer-seg {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.pve-drawer-seg::-webkit-scrollbar {
+  display: none;
+}
+
+.pve-mini-seg button {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+
+.pve-inline-task-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 13px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--ok-border);
+  background: var(--ok-dim);
+  color: var(--text-primary);
+}
+
+.pve-pci-item-rich {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pve-guest-rrd-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pve-rrd-mini-card {
+  padding: 12px 13px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  box-shadow: var(--shadow-xs);
+}
+
+.pve-rrd-mini-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.pve-rrd-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.pve-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pve-leg-item i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+/* Guest Resource Config & Disk Resize Cards */
+.pve-net-quick-card {
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+}
+
+.pve-disk-resize-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pve-disk-resize-card {
+  padding: 12px 14px;
+  border-radius: 15px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  box-shadow: var(--shadow-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pve-disk-resize-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pve-disk-resize-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pve-resize-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pve-resize-custom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pve-resize-input {
+  width: 84px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.pve-resize-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--bg-input-focus);
+}
+
+.pve-drawer-bak-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.pve-drawer-bak-row:last-child {
+  border-bottom: none;
+}
+
+.pve-danger-zone {
+  padding: 15px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--danger-border);
+  background: var(--danger-dim);
+}
+
+.pve-danger-zone svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+/* Storage Pool Card Enhancements & Check Grid */
+.pve-storage-card.is-selected {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 2px var(--accent-dim), var(--shadow-card);
+}
+
+.pve-storage-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.pve-check-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pve-check-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color var(--t-fast) ease, background var(--t-fast) ease;
+}
+
+.pve-check-pill:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-tonal);
+}
+
+.pve-check-pill input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+
+/* Backup Schedule Cards */
+.pve-job-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+}
+
+.pve-job-card.is-disabled {
+  opacity: 0.72;
+}
+
+/* System Operations Hero, SMART Disks, Services & APT Updates */
+.pve-sys-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 18px 20px;
+}
+
+.pve-disk-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+}
+
+.pve-service-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-card);
+  overflow: hidden;
+}
+
+.pve-service-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 13px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.pve-service-row:last-child {
+  border-bottom: none;
+}
+
+.pve-apt-list {
+  max-height: 310px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-card);
+}
+
+.pve-apt-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 13px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.pve-apt-row:last-child {
+  border-bottom: none;
+}
+
+.pve-task-row-clickable {
+  cursor: pointer;
+}
+
+/* Live Task Log Stream Console Drawer */
+.pve-task-log-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+}
+
+.pve-task-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pve-task-log-upid {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--bg-tonal);
+  border: 1px solid var(--border-subtle);
+  word-break: break-all;
+}
+
+.pve-task-log-box {
+  margin: 0;
+  padding: 14px 16px;
+  min-height: 340px;
+  max-height: 62vh;
+  overflow: auto;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #0C0E14;
+  color: #E2E8F0;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+/* Zero-Dependency ANSI Web Terminal Modal & ANSI SGR Colors */
+.pve-term-modal {
+  width: min(96vw, 1180px);
+  height: min(88vh, 780px);
+}
+
+.pve-term-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: #0B0D13;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.pve-term-viewport,
+.pve-term-host {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 14px 16px;
+  background: #0B0D13;
+  color: #E6EDF7;
+  outline: none;
+  cursor: text;
+}
+
+.pve-term-host:focus {
+  box-shadow: inset 0 0 0 1.5px rgba(10, 132, 255, 0.45);
+}
+
+.pve-term-screen {
+  font-size: 13px;
+  line-height: 1.48;
+  white-space: pre-wrap;
+  word-break: break-all;
+  tab-size: 8;
+}
+
+.pve-term-line {
+  min-height: 1.48em;
+}
+
+.pve-term-measure {
+  position: absolute;
+  top: -9999px;
+  left: -9999px;
+  visibility: hidden;
+  font-size: 13px;
+  line-height: 1.48;
+  white-space: pre;
+}
+
+.pve-term-cursor {
+  display: inline-block;
+  min-width: 0.6em;
+  background: #64B5FF;
+  color: #0B0D13;
+  border-radius: 2px;
+  animation: pveTermBlink 1.1s steps(1, end) infinite;
+}
+
+@keyframes pveTermBlink {
+  0%, 55% { opacity: 1; }
+  56%, 100% { opacity: 0.25; }
+}
+
+/* Standard 16-color macOS Dark ANSI Palette */
+.ansi-bold { font-weight: 700; }
+.ansi-dim { opacity: 0.62; }
+.ansi-italic { font-style: italic; }
+.ansi-underline { text-decoration: underline; }
+.ansi-inverse { background: #E6EDF7; color: #0B0D13; }
+
+.ansi-fg-30 { color: #545D6E; }
+.ansi-fg-31 { color: #FF6B6B; }
+.ansi-fg-32 { color: #4ADE80; }
+.ansi-fg-33 { color: #FACC15; }
+.ansi-fg-34 { color: #60A5FA; }
+.ansi-fg-35 { color: #C084FC; }
+.ansi-fg-36 { color: #38BDF8; }
+.ansi-fg-37 { color: #E6EDF7; }
+
+.ansi-fg-90 { color: #7E889B; }
+.ansi-fg-91 { color: #FF8787; }
+.ansi-fg-92 { color: #86EFAC; }
+.ansi-fg-93 { color: #FDE047; }
+.ansi-fg-94 { color: #93C5FD; }
+.ansi-fg-95 { color: #D8B4FE; }
+.ansi-fg-96 { color: #7DD3FC; }
+.ansi-fg-97 { color: #FFFFFF; }
+
+.ansi-bg-40 { background: #1E2430; }
+.ansi-bg-41 { background: rgba(239, 68, 68, 0.35); }
+.ansi-bg-42 { background: rgba(34, 197, 94, 0.32); }
+.ansi-bg-43 { background: rgba(234, 179, 8, 0.32); }
+.ansi-bg-44 { background: rgba(59, 130, 246, 0.35); }
+.ansi-bg-45 { background: rgba(168, 85, 247, 0.35); }
+.ansi-bg-46 { background: rgba(14, 165, 233, 0.35); }
+.ansi-bg-47 { background: rgba(226, 232, 240, 0.25); }
+
+.ansi-bg-100 { background: rgba(100, 116, 139, 0.45); }
+.ansi-bg-101 { background: rgba(248, 113, 113, 0.42); }
+.ansi-bg-102 { background: rgba(74, 222, 128, 0.40); }
+.ansi-bg-103 { background: rgba(250, 204, 21, 0.40); }
+.ansi-bg-104 { background: rgba(96, 165, 250, 0.42); }
+.ansi-bg-105 { background: rgba(192, 132, 252, 0.42); }
+.ansi-bg-106 { background: rgba(56, 189, 248, 0.42); }
+.ansi-bg-107 { background: rgba(255, 255, 255, 0.35); }
+
+/* 390px Mobile Zero-Overflow Refinements */
+@media (max-width: 768px) {
+  .pve-guest-rrd-grid {
+    grid-template-columns: 1fr;
+  }
+  .pve-check-grid {
+    grid-template-columns: 1fr;
+  }
+  .pve-term-modal {
+    width: 100%;
+    height: 94vh;
+    border-radius: 16px;
+  }
+  .pve-term-host {
+    padding: 10px 11px;
+  }
+  .pve-term-screen {
+    font-size: 12px;
+  }
+  .pve-disk-resize-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .pve-resize-custom {
+    justify-content: flex-end;
+  }
+  .pve-sys-hero {
+    padding: 15px 16px;
+  }
+}

@@ -10,6 +10,7 @@ const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
 const UPSTREAM_HANDSHAKE_TIMEOUT_MS = 8000;
 const SAFE_HOST_RE = /^[a-z0-9.\-:\[\]]+$/i;
 const VNC_WS_PATH_RE = /^\/api\/pve\/vnc-ws\/([A-Za-z0-9_-]{16,128})$/;
+const TERM_WS_PATH_RE = /^\/api\/pve\/term-ws\/([A-Za-z0-9_-]{16,128})$/;
 
 function computeWsAccept(secKey) {
   return crypto
@@ -64,11 +65,213 @@ function buildWsBinaryFrame(payloadBuf) {
   if (len < 126) {
     return Buffer.concat([Buffer.from([0x82, len]), payloadBuf]);
   }
-  const header = Buffer.alloc(4);
+  if (len < 65536) {
+    const header = Buffer.alloc(4);
+    header[0] = 0x82;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+    return Buffer.concat([header, payloadBuf]);
+  }
+  const header = Buffer.alloc(10);
   header[0] = 0x82;
-  header[1] = 126;
-  header.writeUInt16BE(len, 2);
+  header[1] = 127;
+  header.writeBigUInt64BE(BigInt(len), 2);
   return Buffer.concat([header, payloadBuf]);
+}
+
+function buildWsControlFrame(opcode, payloadBuf = Buffer.alloc(0)) {
+  const len = Math.min(payloadBuf.length, 125);
+  return Buffer.concat([Buffer.from([0x80 | (opcode & 0x0f), len]), payloadBuf.subarray(0, len)]);
+}
+
+function buildWsClientMaskedFrame(payloadBuf, opcode = 0x02) {
+  const mask = crypto.randomBytes(4);
+  const len = payloadBuf.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.alloc(6);
+    header[0] = 0x80 | (opcode & 0x0f);
+    header[1] = 0x80 | len;
+    mask.copy(header, 2);
+  } else if (len < 65536) {
+    header = Buffer.alloc(8);
+    header[0] = 0x80 | (opcode & 0x0f);
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(len, 2);
+    mask.copy(header, 4);
+  } else {
+    header = Buffer.alloc(14);
+    header[0] = 0x80 | (opcode & 0x0f);
+    header[1] = 0x80 | 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+    mask.copy(header, 10);
+  }
+  const masked = Buffer.alloc(len);
+  for (let i = 0; i < len; i++) {
+    masked[i] = payloadBuf[i] ^ mask[i & 3];
+  }
+  return Buffer.concat([header, masked]);
+}
+
+/**
+ * Minimal RFC 6455 frame parser for Demo interactive terminal & upstream OK-ack detection.
+ * Returns { frames: [{ fin, opcode, payload }], rest: Buffer }
+ */
+function parseWsFrames(buf) {
+  const frames = [];
+  let offset = 0;
+  while (offset + 2 <= buf.length) {
+    const b0 = buf[offset];
+    const b1 = buf[offset + 1];
+    const fin = (b0 & 0x80) !== 0;
+    const opcode = b0 & 0x0f;
+    const masked = (b1 & 0x80) !== 0;
+    let payloadLen = b1 & 0x7f;
+    let headerLen = 2;
+
+    if (payloadLen === 126) {
+      if (offset + 4 > buf.length) break;
+      payloadLen = buf.readUInt16BE(offset + 2);
+      headerLen = 4;
+    } else if (payloadLen === 127) {
+      if (offset + 10 > buf.length) break;
+      payloadLen = Number(buf.readBigUInt64BE(offset + 2));
+      headerLen = 10;
+    }
+
+    const maskOffset = offset + headerLen;
+    const dataOffset = maskOffset + (masked ? 4 : 0);
+    if (dataOffset + payloadLen > buf.length) break;
+
+    let payload;
+    if (masked) {
+      const mask = buf.subarray(maskOffset, maskOffset + 4);
+      payload = Buffer.alloc(payloadLen);
+      for (let i = 0; i < payloadLen; i++) {
+        payload[i] = buf[dataOffset + i] ^ mask[i & 3];
+      }
+    } else {
+      payload = buf.subarray(dataOffset, dataOffset + payloadLen);
+    }
+
+    frames.push({ fin, opcode, payload, totalLen: dataOffset + payloadLen - offset });
+    offset = dataOffset + payloadLen;
+  }
+  return { frames, rest: buf.subarray(offset) };
+}
+
+function attachDemoTerminalSession(socket, entry, idleTimeoutMs) {
+  const nodeName = entry.node || 'pve-demo';
+  const targetLabel = entry.type === 'lxc' && entry.vmid ? `lxc-${entry.vmid}@${nodeName}` : `root@${nodeName}`;
+  const prompt = `${targetLabel}:~# `;
+  const sendText = (str) => {
+    if (!socket.destroyed && socket.writable) {
+      socket.write(buildWsBinaryFrame(Buffer.from(str, 'utf8')));
+    }
+  };
+
+  sendText(`Welcome to PVE Demo Terminal (${nodeName}) — read-only interactive simulation\r\n${prompt}`);
+
+  let rxBuf = Buffer.alloc(0);
+  let lineBuf = '';
+
+  const runCommand = (rawCmd) => {
+    const cmd = rawCmd.trim();
+    if (!cmd) {
+      sendText(`\r\n${prompt}`);
+      return;
+    }
+    if (cmd === 'clear') {
+      sendText(`\x1b[2J\x1b[H${prompt}`);
+      return;
+    }
+    let output = '';
+    if (cmd === 'help') {
+      output =
+        'Available demo commands: help, uname -a, uptime, free -h, ls, clear\r\n' +
+        '(Demo mode simulates a read-only Proxmox VE shell; no host commands are executed.)';
+    } else if (cmd === 'uname -a' || cmd === 'uname') {
+      output = `Linux ${nodeName} 6.8.12-4-pve #1 SMP PREEMPT_DYNAMIC x86_64 GNU/Linux`;
+    } else if (cmd === 'uptime') {
+      output = ' 12:00:00 up 16 days, 12:51,  1 user,  load average: 0.68, 0.74, 0.62';
+    } else if (cmd === 'free -h' || cmd === 'free') {
+      output =
+        '               total        used        free      shared  buff/cache   available\r\n' +
+        'Mem:            32Gi        20Gi       4.2Gi       256Mi       7.8Gi        11Gi\r\n' +
+        'Swap:          8.0Gi          0B       8.0Gi';
+    } else if (cmd === 'ls' || cmd.startsWith('ls ')) {
+      output = 'README.txt  backups  scripts';
+    } else {
+      output = `bash: ${cmd.split(/\s+/)[0]}: command not found (demo simulation — try 'help')`;
+    }
+    sendText(`\r\n${output}\r\n${prompt}`);
+  };
+
+  const handleTermPayload = (text) => {
+    // Parse PVE termproxy frames:
+    //   0:<len>:<data>  -> stdin
+    //   1:<cols>:<rows>: -> resize
+    //   2               -> keepalive ping
+    if (text === '2') return;
+    if (text.startsWith('1:')) return;
+
+    let stdinData = '';
+    if (text.startsWith('0:')) {
+      const secondColon = text.indexOf(':', 2);
+      if (secondColon > 2) {
+        stdinData = text.slice(secondColon + 1);
+      }
+    } else {
+      // Fallback: raw text input
+      stdinData = text;
+    }
+
+    for (const ch of stdinData) {
+      if (ch === '\r' || ch === '\n') {
+        const current = lineBuf;
+        lineBuf = '';
+        runCommand(current);
+      } else if (ch === '\x7f' || ch === '\b') {
+        if (lineBuf.length > 0) {
+          lineBuf = lineBuf.slice(0, -1);
+          sendText('\b \b');
+        }
+      } else if (ch === '\x03') {
+        lineBuf = '';
+        sendText(`^C\r\n${prompt}`);
+      } else if (ch >= ' ') {
+        lineBuf += ch;
+        sendText(ch);
+      }
+    }
+  };
+
+  socket.setTimeout(idleTimeoutMs, () => socket.destroy());
+  socket.on('error', () => {
+    if (!socket.destroyed) socket.destroy();
+  });
+  socket.on('data', (chunk) => {
+    rxBuf = Buffer.concat([rxBuf, chunk]);
+    if (rxBuf.length > 65536) {
+      rxBuf = Buffer.alloc(0);
+      return;
+    }
+    const { frames, rest } = parseWsFrames(rxBuf);
+    rxBuf = Buffer.from(rest);
+    for (const f of frames) {
+      if (f.opcode === 0x08) {
+        socket.end(buildWsControlFrame(0x08));
+        return;
+      }
+      if (f.opcode === 0x09) {
+        socket.write(buildWsControlFrame(0x0a, f.payload));
+        continue;
+      }
+      if (f.opcode === 0x01 || f.opcode === 0x02) {
+        handleTermPayload(f.payload.toString('utf8'));
+      }
+    }
+  });
 }
 
 function negotiateSubprotocol(rawHeader) {
@@ -97,19 +300,26 @@ export class VncProxyManager {
   }
 
   issueSession({
+    kind = 'vnc',
     adminSessionToken,
     username,
     hostId = 'demo',
     node,
     type,
-    vmid,
+    vmid = null,
     port,
     vncTicket,
+    termUser = '',
     isDemo = false,
   }) {
     this._pruneExpired();
+    const sessionKind = kind === 'term' ? 'term' : 'vnc';
     if (!adminSessionToken || typeof adminSessionToken !== 'string') {
-      const err = new Error('Active admin session cookie is required for VNC console');
+      const err = new Error(
+        sessionKind === 'term'
+          ? 'Active admin session cookie is required for terminal console'
+          : 'Active admin session cookie is required for VNC console'
+      );
       err.statusCode = 403;
       throw err;
     }
@@ -118,21 +328,23 @@ export class VncProxyManager {
     const expiresAt = Date.now() + EPHEMERAL_TTL_MS;
     this._sessions.set(token, {
       token,
+      kind: sessionKind,
       adminSessionToken,
       username: String(username || ''),
       hostId: String(hostId || 'demo'),
       node: String(node || ''),
       type: String(type || ''),
-      vmid: Number(vmid),
+      vmid: vmid !== null && vmid !== undefined ? Number(vmid) : null,
       port: Number(port || 0),
       vncTicket: String(vncTicket || ''),
+      termUser: String(termUser || ''),
       isDemo: Boolean(isDemo),
       expiresAt,
     });
 
     return {
       token,
-      wsPath: `/api/pve/vnc-ws/${token}`,
+      wsPath: sessionKind === 'term' ? `/api/pve/term-ws/${token}` : `/api/pve/vnc-ws/${token}`,
       expiresInSec: Math.round(EPHEMERAL_TTL_MS / 1000),
     };
   }
@@ -184,10 +396,13 @@ export class VncProxyManager {
 
     const qIdx = rawUrl.indexOf('?');
     const pathname = (qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx)).replace(/\/{2,}/g, '/');
-    const match = pathname.match(VNC_WS_PATH_RE);
-    if (!match) {
+    const vncMatch = pathname.match(VNC_WS_PATH_RE);
+    const termMatch = !vncMatch ? pathname.match(TERM_WS_PATH_RE) : null;
+    if (!vncMatch && !termMatch) {
       return rejectUpgrade(socket, 404, 'Not Found', 'Unknown WebSocket endpoint');
     }
+    const expectedKind = termMatch ? 'term' : 'vnc';
+    const ephemeralToken = termMatch ? termMatch[1] : vncMatch[1];
 
     // 1. Strict CSWSH Origin check (must be present & same-origin with Host)
     const originCheck = this._verifySameOriginStrict(
@@ -212,15 +427,17 @@ export class VncProxyManager {
       return rejectUpgrade(socket, 401, 'Unauthorized', 'Invalid or expired session');
     }
 
-    // 3. Single-use ephemeral token lookup + constant-time admin session binding check
-    const ephemeralToken = match[1];
+    // 3. Single-use ephemeral token lookup + constant-time admin session & kind binding check
     const entry = this._sessions.get(ephemeralToken);
     if (!entry || entry.expiresAt <= Date.now()) {
       this._sessions.delete(ephemeralToken);
-      return rejectUpgrade(socket, 401, 'Unauthorized', 'Invalid or expired VNC token');
+      return rejectUpgrade(socket, 401, 'Unauthorized', 'Invalid or expired console token');
+    }
+    if (entry.kind !== expectedKind) {
+      return rejectUpgrade(socket, 401, 'Unauthorized', 'Console token endpoint mismatch');
     }
     if (!safeEqualString(cookieSessionToken, entry.adminSessionToken)) {
-      return rejectUpgrade(socket, 401, 'Unauthorized', 'VNC token session mismatch');
+      return rejectUpgrade(socket, 401, 'Unauthorized', 'Console token session mismatch');
     }
 
     // Immediately consume single-use token (replay must fail with 401)
@@ -238,7 +455,7 @@ export class VncProxyManager {
     this._activeSockets.add(socket);
     socket.once('close', () => this._activeSockets.delete(socket));
 
-    // 5a. Demo mode: respond 101 + send RFB 003.008 greeting frame
+    // 5a. Demo mode: respond 101 + VNC RFB greeting OR interactive Demo terminal shell
     if (entry.isDemo) {
       const respLines = [
         'HTTP/1.1 101 Switching Protocols',
@@ -250,11 +467,20 @@ export class VncProxyManager {
         respLines.push(`Sec-WebSocket-Protocol: ${requestedProto}`);
       }
       respLines.push('', '');
+      socket.write(respLines.join('\r\n'));
+
+      if (entry.kind === 'term') {
+        attachDemoTerminalSession(socket, entry, IDLE_TIMEOUT_MS);
+        if (head && head.length > 0) {
+          socket.emit('data', head);
+        }
+        return;
+      }
+
       socket.setTimeout(IDLE_TIMEOUT_MS, () => socket.destroy());
       socket.on('error', () => {
         if (!socket.destroyed) socket.destroy();
       });
-      socket.write(respLines.join('\r\n'));
       socket.write(buildWsBinaryFrame(Buffer.from('RFB 003.008\n', 'ascii')));
       return;
     }
@@ -276,9 +502,16 @@ export class VncProxyManager {
 
     const isHttps = hostUrl.protocol === 'https:';
     const upstreamPort = Number(hostUrl.port || (isHttps ? 443 : 80));
-    const upstreamPath =
-      `/api2/json/nodes/${encodeURIComponent(entry.node)}/${encodeURIComponent(entry.type)}/${encodeURIComponent(String(entry.vmid))}/vncwebsocket` +
-      `?port=${encodeURIComponent(String(entry.port))}&vncticket=${encodeURIComponent(entry.vncTicket)}`;
+    let upstreamPath;
+    if (entry.kind === 'term' && entry.type === 'node') {
+      upstreamPath =
+        `/api2/json/nodes/${encodeURIComponent(entry.node)}/vncwebsocket` +
+        `?port=${encodeURIComponent(String(entry.port))}&vncticket=${encodeURIComponent(entry.vncTicket)}`;
+    } else {
+      upstreamPath =
+        `/api2/json/nodes/${encodeURIComponent(entry.node)}/${encodeURIComponent(entry.type)}/${encodeURIComponent(String(entry.vmid))}/vncwebsocket` +
+        `?port=${encodeURIComponent(String(entry.port))}&vncticket=${encodeURIComponent(entry.vncTicket)}`;
+    }
     const upstreamKey = crypto.randomBytes(16).toString('base64');
     const expectedUpstreamAccept = computeWsAccept(upstreamKey);
 
@@ -310,7 +543,7 @@ export class VncProxyManager {
     const handshakeTimer = setTimeout(() => {
       if (!handshakeDone) {
         if (!upstreamSocket.destroyed) upstreamSocket.destroy();
-        rejectUpgrade(socket, 504, 'Gateway Timeout', 'Upstream PVE VNC handshake timed out');
+        rejectUpgrade(socket, 504, 'Gateway Timeout', 'Upstream PVE console handshake timed out');
       }
     }, UPSTREAM_HANDSHAKE_TIMEOUT_MS);
     handshakeTimer.unref();
@@ -320,13 +553,13 @@ export class VncProxyManager {
       if (!handshakeDone) {
         handshakeDone = true;
         if (!upstreamSocket.destroyed) upstreamSocket.destroy();
-        rejectUpgrade(socket, 502, 'Bad Gateway', msg || 'Upstream PVE VNC connection failed');
+        rejectUpgrade(socket, 502, 'Bad Gateway', msg || 'Upstream PVE console connection failed');
       } else {
         teardown();
       }
     };
 
-    upstreamSocket.on('error', (err) => failUpstream(`Upstream VNC error: ${err.code || err.message}`));
+    upstreamSocket.on('error', (err) => failUpstream(`Upstream console error: ${err.code || err.message}`));
     socket.on('error', teardown);
 
     const onConnected = () => {
@@ -393,18 +626,78 @@ export class VncProxyManager {
       clientResp.push('', '');
 
       socket.write(clientResp.join('\r\n'));
+
+      // 15-minute idle timeout
+      socket.setTimeout(IDLE_TIMEOUT_MS, teardown);
+      upstreamSocket.setTimeout(IDLE_TIMEOUT_MS, teardown);
+      socket.on('close', teardown);
+      upstreamSocket.on('close', teardown);
+
+      if (entry.kind === 'term') {
+        // Server-side termproxy auth: inject RFC 6455 masked "<user>:<ticket>\n" BEFORE relaying browser frames,
+        // and strip PVE's initial 2-byte "OK" auth acknowledgement frame cleanly so browser never sees credentials or stray OK.
+        const authPayload = Buffer.from(`${entry.termUser}:${entry.vncTicket}\n`, 'utf8');
+        upstreamSocket.write(buildWsClientMaskedFrame(authPayload, 0x02));
+
+        let ackPendingBuf = Buffer.from(trailing);
+        let pipedUpstream = false;
+
+        const finishTermUpstreamRelay = (remainingBuf) => {
+          if (pipedUpstream) return;
+          pipedUpstream = true;
+          upstreamSocket.removeListener('data', onFirstTermChunk);
+          if (remainingBuf && remainingBuf.length > 0 && !socket.destroyed) {
+            socket.write(remainingBuf);
+          }
+          upstreamSocket.pipe(socket);
+        };
+
+        const inspectInitialAck = () => {
+          if (ackPendingBuf.length === 0) return false;
+          const { frames } = parseWsFrames(ackPendingBuf);
+          if (frames.length > 0) {
+            const first = frames[0];
+            if (
+              (first.opcode === 0x01 || first.opcode === 0x02) &&
+              first.payload.length === 2 &&
+              first.payload.toString('ascii') === 'OK'
+            ) {
+              finishTermUpstreamRelay(ackPendingBuf.subarray(first.totalLen));
+              return true;
+            }
+            finishTermUpstreamRelay(ackPendingBuf);
+            return true;
+          }
+          if (ackPendingBuf.length > 16) {
+            finishTermUpstreamRelay(ackPendingBuf);
+            return true;
+          }
+          return false;
+        };
+
+        const onFirstTermChunk = (data) => {
+          if (pipedUpstream) return;
+          ackPendingBuf = Buffer.concat([ackPendingBuf, data]);
+          inspectInitialAck();
+        };
+
+        if (!inspectInitialAck()) {
+          upstreamSocket.on('data', onFirstTermChunk);
+        }
+
+        if (head && head.length > 0) {
+          upstreamSocket.write(head);
+        }
+        socket.pipe(upstreamSocket);
+        return;
+      }
+
       if (trailing.length > 0) {
         socket.write(trailing);
       }
       if (head && head.length > 0) {
         upstreamSocket.write(head);
       }
-
-      // 15-minute idle timeout & bidirectional raw stream relay
-      socket.setTimeout(IDLE_TIMEOUT_MS, teardown);
-      upstreamSocket.setTimeout(IDLE_TIMEOUT_MS, teardown);
-      socket.on('close', teardown);
-      upstreamSocket.on('close', teardown);
 
       socket.pipe(upstreamSocket);
       upstreamSocket.pipe(socket);

@@ -90,6 +90,473 @@ export async function handlePveRoutes(ctx) {
     return sendJson(res, 200, overview);
   }
 
+  // GET /api/pve/cluster/nextid?hostId=
+  if (method === 'GET' && pathname === '/api/pve/cluster/nextid') {
+    const hostId = String(url.searchParams.get('hostId') || '').trim();
+    const result = await pve.getNextId({ hostId });
+    return sendJson(res, 200, result);
+  }
+
+  // ==================== Storage & External Disk Management ====================
+
+  // GET /api/pve/storages/config?hostId=
+  if (method === 'GET' && pathname === '/api/pve/storages/config') {
+    const hostId = String(url.searchParams.get('hostId') || '').trim();
+    const result = await pve.getStoragesConfig({ hostId });
+    return sendJson(res, 200, result);
+  }
+
+  // POST /api/pve/storages
+  if (method === 'POST' && pathname === '/api/pve/storages') {
+    const body = await readJsonBody(req);
+    const hostId = String(body.hostId || url.searchParams.get('hostId') || '').trim();
+    const result = await pve.createStorage({ ...body, hostId });
+    db.addAudit({
+      actor: user.username,
+      module: 'pve',
+      action: 'pve_storage_create',
+      target: `${result.hostId}/${result.storage}`,
+      detail: `Added PVE storage "${result.storage}" (type=${result.type}, content=${String(body.content || '')})`,
+      status: 'ok',
+    });
+    return sendJson(res, 201, result);
+  }
+
+  // PATCH / DELETE /api/pve/storages/:storage
+  const storageIdMatch = pathname.match(/^\/api\/pve\/storages\/([^/]+)$/);
+  if (storageIdMatch) {
+    const storage = safeDecodeURIComponent(storageIdMatch[1]);
+    if (method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const hostId = String(body.hostId || url.searchParams.get('hostId') || '').trim();
+      const result = await pve.updateStorage(storage, { ...body, hostId });
+      db.addAudit({
+        actor: user.username,
+        module: 'pve',
+        action: 'pve_storage_update',
+        target: `${result.hostId}/${result.storage}`,
+        detail: `Updated PVE storage "${result.storage}" (content=${body.content ?? 'unchanged'}, disable=${body.disable ?? 'unchanged'})`,
+        status: 'ok',
+      });
+      return sendJson(res, 200, result);
+    }
+    if (method === 'DELETE') {
+      const hostId = String(url.searchParams.get('hostId') || '').trim();
+      const result = await pve.deleteStorage(storage, { hostId });
+      db.addAudit({
+        actor: user.username,
+        module: 'pve',
+        action: 'pve_storage_delete',
+        target: `${result.hostId}/${result.storage}`,
+        detail: `Deleted PVE storage "${result.storage}"`,
+        status: 'ok',
+      });
+      return sendJson(res, 200, result);
+    }
+  }
+
+  // ==================== Scheduled Backup Jobs ====================
+
+  // GET / POST /api/pve/backup-jobs
+  if (pathname === '/api/pve/backup-jobs') {
+    if (method === 'GET') {
+      const hostId = String(url.searchParams.get('hostId') || '').trim();
+      const result = await pve.getBackupJobs({ hostId });
+      return sendJson(res, 200, result);
+    }
+    if (method === 'POST') {
+      const body = await readJsonBody(req);
+      const hostId = String(body.hostId || url.searchParams.get('hostId') || '').trim();
+      const result = await pve.createBackupJob({ ...body, hostId });
+      db.addAudit({
+        actor: user.username,
+        module: 'pve',
+        action: 'pve_backup_job_create',
+        target: `${result.hostId}/${result.id || body.storage || 'job'}`,
+        detail: `Created PVE backup job (schedule=${body.schedule}, storage=${body.storage})`,
+        status: 'ok',
+      });
+      return sendJson(res, 201, result);
+    }
+  }
+
+  // PATCH / DELETE /api/pve/backup-jobs/:id
+  const backupJobMatch = pathname.match(/^\/api\/pve\/backup-jobs\/([^/]+)$/);
+  if (backupJobMatch) {
+    const id = safeDecodeURIComponent(backupJobMatch[1]);
+    if (method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const hostId = String(body.hostId || url.searchParams.get('hostId') || '').trim();
+      const result = await pve.updateBackupJob(id, { ...body, hostId });
+      db.addAudit({
+        actor: user.username,
+        module: 'pve',
+        action: 'pve_backup_job_update',
+        target: `${result.hostId}/${id}`,
+        detail: `Updated PVE backup job "${id}"`,
+        status: 'ok',
+      });
+      return sendJson(res, 200, result);
+    }
+    if (method === 'DELETE') {
+      const hostId = String(url.searchParams.get('hostId') || '').trim();
+      const result = await pve.deleteBackupJob(id, { hostId });
+      db.addAudit({
+        actor: user.username,
+        module: 'pve',
+        action: 'pve_backup_job_delete',
+        target: `${result.hostId}/${id}`,
+        detail: `Deleted PVE backup job "${id}"`,
+        status: 'ok',
+      });
+      return sendJson(res, 200, result);
+    }
+  }
+
+  // ==================== Node-Level Monitoring, Storage, Backup, Maintenance & Terminal ====================
+
+  // GET /api/pve/nodes/:node/rrd?timeframe=&hostId=
+  const nodeRrdMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/rrd$/);
+  if (method === 'GET' && nodeRrdMatch) {
+    const node = safeDecodeURIComponent(nodeRrdMatch[1]);
+    const timeframe = String(url.searchParams.get('timeframe') || 'hour').trim();
+    const hostId = String(url.searchParams.get('hostId') || '').trim();
+    const result = await pve.getNodeRrd(node, { timeframe, hostId });
+    return sendJson(res, 200, result);
+  }
+
+  // GET /api/pve/nodes/:node/system?hostId=
+  const nodeSystemMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/system$/);
+  if (method === 'GET' && nodeSystemMatch) {
+    const node = safeDecodeURIComponent(nodeSystemMatch[1]);
+    const hostId = String(url.searchParams.get('hostId') || '').trim();
+    const result = await pve.getNodeSystem(node, { hostId });
+    return sendJson(res, 200, result);
+  }
+
+  // POST /api/pve/nodes/:node/scan-storage
+  const scanStorageMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/scan-storage$/);
+  if (method === 'POST' && scanStorageMatch) {
+    const node = safeDecodeURIComponent(scanStorageMatch[1]);
+    const body = await readJsonBody(req);
+    const hostId = String(body.hostId || url.searchParams.get('hostId') || '').trim();
+    const result = await pve.scanStorage(node, { ...body, hostId });
+    return sendJson(res, 200, result);
+  }
+
+  // POST /api/pve/nodes/:node/backup
+  const nodeBackupMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/backup$/);
+  if (method === 'POST' && nodeBackupMatch) {
+    const node = safeDecodeURIComponent(nodeBackupMatch[1]);
+    const body = await readJsonBody(req);
+    const hostId = String(body.hostId || url.searchParams.get('hostId') || '').trim();
+    const result = await pve.runBackup(node, { ...body, hostId });
+    db.addAudit({
+      actor: user.username,
+      module: 'pve',
+      action: 'pve_backup_run',
+      target: `${result.hostId}/${node}/${result.vmid}`,
+      detail: `Started vzdump backup of VMID ${result.vmid} to storage "${result.storage}" (mode=${result.mode}, compress=${result.compress})`,
+      status: 'ok',
+    });
+    return sendJson(res, 200, result);
+  }
+
+  // POST /api/pve/nodes/:node/backup/restore
+  const nodeRestoreMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/backup\/restore$/);
+  if (method === 'POST' && nodeRestoreMatch) {
+    const node = safeDecodeURIComponent(nodeRestoreMatch[1]);
+    const body = await readJsonBody(req);
+    const hostId = String(body.hostId || url.searchParams.get('hostId') || '').trim();
+    const result = await pve.restoreBackup(node, { ...body, hostId });
+    db.addAudit({
+      actor: user.username,
+      module: 'pve',
+      action: 'pve_backup_restore',
+      target: `${result.hostId}/${node}/${result.type}/${result.vmid}`,
+      detail: `Restored backup "${result.archive}" into ${result.type}/${result.vmid} (force=${Boolean(body.force)})`,
+      status: 'ok',
+    });
+    return sendJson(res, 200, result);
+  }
+
+  // POST /api/pve/nodes/:node/apt/refresh
+  const aptRefreshMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/apt\/refresh$/);
+  if (method === 'POST' && aptRefreshMatch) {
+    const node = safeDecodeURIComponent(aptRefreshMatch[1]);
+    const body = await readJsonBody(req);
+    const hostId = String(body.hostId || url.searchParams.get('hostId') || '').trim();
+    const result = await pve.refreshNodeApt(node, { hostId });
+    db.addAudit({
+      actor: user.username,
+      module: 'pve',
+      action: 'pve_apt_refresh',
+      target: `${result.hostId}/${node}`,
+      detail: `Refreshed APT package lists on node ${node} (upid=${result.upid || 'n/a'})`,
+      status: 'ok',
+    });
+    return sendJson(res, 200, result);
+  }
+
+  // POST /api/pve/nodes/:node/services/:service/restart
+  const serviceRestartMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/services\/([^/]+)\/restart$/);
+  if (method === 'POST' && serviceRestartMatch) {
+    const node = safeDecodeURIComponent(serviceRestartMatch[1]);
+    const service = safeDecodeURIComponent(serviceRestartMatch[2]);
+    const body = await readJsonBody(req);
+    const hostId = String(body.hostId || url.searchParams.get('hostId') || '').trim();
+    const result = await pve.restartNodeService(node, service, { hostId });
+    db.addAudit({
+      actor: user.username,
+      module: 'pve',
+      action: 'pve_service_restart',
+      target: `${result.hostId}/${node}/${result.service}`,
+      detail: `Restarted PVE core service "${result.service}" on node ${node}`,
+      status: 'ok',
+    });
+    return sendJson(res, 200, result);
+  }
+
+  // POST /api/pve/nodes/:node/term-session
+  const termSessionMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/term-session$/);
+  if (method === 'POST' && termSessionMatch) {
+    if (!user.sessionToken) {
+      return sendError(
+        res,
+        403,
+        'Terminal console requires an active browser login session cookie'
+      );
+    }
+    const node = safeDecodeURIComponent(termSessionMatch[1]);
+    const body = await readJsonBody(req);
+    const hostId = String(body.hostId || url.searchParams.get('hostId') || '').trim();
+    const targetType = String(body.type || 'node').trim().toLowerCase();
+
+    const proxyInfo = await pve.createTermProxy(node, {
+      type: targetType,
+      vmid: body.vmid,
+      hostId,
+    });
+    const session = vncProxy.issueSession({
+      kind: 'term',
+      adminSessionToken: user.sessionToken,
+      username: user.username,
+      hostId: proxyInfo.hostId,
+      node: proxyInfo.node,
+      type: proxyInfo.type,
+      vmid: proxyInfo.vmid,
+      port: proxyInfo.port,
+      vncTicket: proxyInfo.ticket,
+      termUser: proxyInfo.termUser,
+      isDemo: proxyInfo.isDemo,
+    });
+
+    db.addAudit({
+      actor: user.username,
+      module: 'pve',
+      action: 'pve_term_open',
+      target: `${proxyInfo.hostId}/${proxyInfo.node}/${proxyInfo.type}${proxyInfo.vmid ? `/${proxyInfo.vmid}` : ''}`,
+      detail: `Issued single-use terminal WebSocket session for ${proxyInfo.title} (ttl=${session.expiresInSec}s)`,
+      status: 'ok',
+    });
+
+    // Strictly return only ephemeral wsPath & display metadata (NEVER termTicket, termUser, apiToken, or internal PVE_URL)
+    return sendJson(res, 200, {
+      ok: true,
+      wsPath: session.wsPath,
+      expiresInSec: session.expiresInSec,
+      hostId: proxyInfo.hostId,
+      hostName: proxyInfo.hostName,
+      node: proxyInfo.node,
+      type: proxyInfo.type,
+      vmid: proxyInfo.vmid,
+      title: proxyInfo.title,
+      isDemo: proxyInfo.isDemo,
+    });
+  }
+
+  // GET /api/pve/nodes/:node/tasks/:upid/log?start=0&limit=200&hostId=
+  const taskLogMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/tasks\/([^/]+)\/log$/);
+  if (method === 'GET' && taskLogMatch) {
+    const node = safeDecodeURIComponent(taskLogMatch[1]);
+    const upid = safeDecodeURIComponent(taskLogMatch[2]);
+    const start = url.searchParams.get('start') || '0';
+    const limit = url.searchParams.get('limit') || '200';
+    const hostId = String(url.searchParams.get('hostId') || '').trim();
+    const result = await pve.getTaskLog(node, upid, { start, limit, hostId });
+    return sendJson(res, 200, result);
+  }
+
+  // DELETE /api/pve/nodes/:node/tasks/:upid?hostId=  (MUST come before DELETE /nodes/:node/:type/:vmid)
+  const taskStopMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/tasks\/([^/]+)$/);
+  if (method === 'DELETE' && taskStopMatch) {
+    const node = safeDecodeURIComponent(taskStopMatch[1]);
+    const upid = safeDecodeURIComponent(taskStopMatch[2]);
+    const hostId = String(url.searchParams.get('hostId') || '').trim();
+    const result = await pve.stopTask(node, upid, { hostId });
+    db.addAudit({
+      actor: user.username,
+      module: 'pve',
+      action: 'pve_task_stop',
+      target: `${result.hostId}/${node}/${upid}`,
+      detail: `Stopped PVE task ${upid} on node ${node}`,
+      status: 'ok',
+    });
+    return sendJson(res, 200, result);
+  }
+
+  // GET /api/pve/nodes/:node/storage/:storage/content?content=&hostId=
+  const storageContentMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/storage\/([^/]+)\/content$/);
+  if (method === 'GET' && storageContentMatch) {
+    const node = safeDecodeURIComponent(storageContentMatch[1]);
+    const storage = safeDecodeURIComponent(storageContentMatch[2]);
+    const content = String(url.searchParams.get('content') || '').trim();
+    const hostId = String(url.searchParams.get('hostId') || '').trim();
+    const result = await pve.getStorageContent(node, storage, { content, hostId });
+    return sendJson(res, 200, result);
+  }
+
+  // POST /api/pve/nodes/:node/storage/:storage/download-url
+  const storageDownloadMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/storage\/([^/]+)\/download-url$/);
+  if (method === 'POST' && storageDownloadMatch) {
+    const node = safeDecodeURIComponent(storageDownloadMatch[1]);
+    const storage = safeDecodeURIComponent(storageDownloadMatch[2]);
+    const body = await readJsonBody(req);
+    const hostId = String(body.hostId || url.searchParams.get('hostId') || '').trim();
+    const result = await pve.downloadStorageUrl(node, storage, { ...body, hostId });
+    db.addAudit({
+      actor: user.username,
+      module: 'pve',
+      action: 'pve_storage_download',
+      target: `${result.hostId}/${node}/${storage}/${result.filename}`,
+      detail: `Started URL download of "${result.filename}" to storage "${storage}"`,
+      status: 'ok',
+    });
+    return sendJson(res, 200, result);
+  }
+
+  // DELETE /api/pve/nodes/:node/storage/:storage/content/:volid?hostId=
+  const storageDelContentMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/storage\/([^/]+)\/content\/(.+)$/);
+  if (method === 'DELETE' && storageDelContentMatch) {
+    const node = safeDecodeURIComponent(storageDelContentMatch[1]);
+    const storage = safeDecodeURIComponent(storageDelContentMatch[2]);
+    const volid = safeDecodeURIComponent(storageDelContentMatch[3]);
+    const hostId = String(url.searchParams.get('hostId') || '').trim();
+    const result = await pve.deleteStorageContent(node, storage, volid, { hostId });
+    db.addAudit({
+      actor: user.username,
+      module: 'pve',
+      action: 'pve_storage_content_delete',
+      target: `${result.hostId}/${node}/${storage}`,
+      detail: `Deleted storage volume "${result.volid}" from "${storage}"`,
+      status: 'ok',
+    });
+    return sendJson(res, 200, result);
+  }
+
+  // ==================== Guest-Level Detail, RRD, Config, Resize, Clone, Destroy ====================
+
+  // GET /api/pve/nodes/:node/:type/:vmid/rrd?timeframe=&hostId=
+  const guestRrdMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/([^/]+)\/([^/]+)\/rrd$/);
+  if (method === 'GET' && guestRrdMatch) {
+    const node = safeDecodeURIComponent(guestRrdMatch[1]);
+    const type = safeDecodeURIComponent(guestRrdMatch[2]);
+    const vmid = safeDecodeURIComponent(guestRrdMatch[3]);
+    const timeframe = String(url.searchParams.get('timeframe') || 'hour').trim();
+    const hostId = String(url.searchParams.get('hostId') || '').trim();
+    const result = await pve.getGuestRrd(node, type, vmid, { timeframe, hostId });
+    return sendJson(res, 200, result);
+  }
+
+  // PATCH /api/pve/nodes/:node/:type/:vmid/config
+  const configMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/([^/]+)\/([^/]+)\/config$/);
+  if (method === 'PATCH' && configMatch) {
+    const node = safeDecodeURIComponent(configMatch[1]);
+    const type = safeDecodeURIComponent(configMatch[2]);
+    const vmid = safeDecodeURIComponent(configMatch[3]);
+    const body = await readJsonBody(req);
+    const hostId = String(body.hostId || url.searchParams.get('hostId') || '').trim();
+    const result = await pve.updateGuestConfig(node, type, vmid, { ...body, hostId });
+    db.addAudit({
+      actor: user.username,
+      module: 'pve',
+      action: 'pve_config_update',
+      target: `${result.hostId}/${result.node}/${result.type}/${result.vmid}`,
+      detail: `Updated config on ${result.vmName || vmid}: ${result.updatedFields.join(', ')}`,
+      status: 'ok',
+    });
+    return sendJson(res, 200, result);
+  }
+
+  // POST /api/pve/nodes/:node/:type/:vmid/resize
+  const resizeMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/([^/]+)\/([^/]+)\/resize$/);
+  if (method === 'POST' && resizeMatch) {
+    const node = safeDecodeURIComponent(resizeMatch[1]);
+    const type = safeDecodeURIComponent(resizeMatch[2]);
+    const vmid = safeDecodeURIComponent(resizeMatch[3]);
+    const body = await readJsonBody(req);
+    const hostId = String(body.hostId || url.searchParams.get('hostId') || '').trim();
+    const result = await pve.resizeGuestDisk(node, type, vmid, {
+      disk: body.disk,
+      size: body.size,
+      hostId,
+    });
+    db.addAudit({
+      actor: user.username,
+      module: 'pve',
+      action: 'pve_disk_resize',
+      target: `${result.hostId}/${result.node}/${result.type}/${result.vmid}`,
+      detail: `Expanded disk ${result.disk} by ${result.size} on ${result.vmName || vmid}`,
+      status: 'ok',
+    });
+    return sendJson(res, 200, result);
+  }
+
+  // POST /api/pve/nodes/:node/:type/:vmid/clone
+  const cloneMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/([^/]+)\/([^/]+)\/clone$/);
+  if (method === 'POST' && cloneMatch) {
+    const node = safeDecodeURIComponent(cloneMatch[1]);
+    const type = safeDecodeURIComponent(cloneMatch[2]);
+    const vmid = safeDecodeURIComponent(cloneMatch[3]);
+    const body = await readJsonBody(req);
+    const hostId = String(body.hostId || url.searchParams.get('hostId') || '').trim();
+    const result = await pve.cloneGuest(node, type, vmid, { ...body, hostId });
+    db.addAudit({
+      actor: user.username,
+      module: 'pve',
+      action: 'pve_guest_clone',
+      target: `${result.hostId}/${result.node}/${result.type}/${result.sourceVmid}->${result.newid}`,
+      detail: `Cloned ${result.type}/${result.sourceVmid} to new VMID ${result.newid} (${result.name})`,
+      status: 'ok',
+    });
+    return sendJson(res, 200, result);
+  }
+
+  // DELETE /api/pve/nodes/:node/:type/:vmid
+  const destroyMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/([^/]+)\/([^/]+)$/);
+  if (method === 'DELETE' && destroyMatch) {
+    const node = safeDecodeURIComponent(destroyMatch[1]);
+    const type = safeDecodeURIComponent(destroyMatch[2]);
+    const vmid = safeDecodeURIComponent(destroyMatch[3]);
+    const body = await readJsonBody(req);
+    const hostId = String(body.hostId || url.searchParams.get('hostId') || '').trim();
+    const result = await pve.destroyGuest(node, type, vmid, {
+      confirmVmName: typeof body.confirmVmName === 'string' ? body.confirmVmName : '',
+      forceProtected: body.forceProtected === true,
+      purge: body.purge !== false,
+      hostId,
+    });
+    db.addAudit({
+      actor: user.username,
+      module: 'pve',
+      action: 'pve_guest_destroy',
+      target: `${result.hostId}/${result.node}/${result.type}/${result.vmid}`,
+      detail: `Destroyed ${result.type}/${result.vmid} (${result.vmName})`,
+      status: 'ok',
+    });
+    return sendJson(res, 200, result);
+  }
+
   // GET /api/pve/nodes/:node/:type/:vmid/detail
   const detailMatch = pathname.match(/^\/api\/pve\/nodes\/([^/]+)\/([^/]+)\/([^/]+)\/detail$/);
   if (method === 'GET' && detailMatch) {

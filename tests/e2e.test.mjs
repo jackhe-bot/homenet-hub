@@ -2838,6 +2838,830 @@ test('测试 10：PVE 虚拟机管理、核心保护锁、多主机配置与 VNC
 });
 
 // =============================================================================
+// 11. PVE Full Control Plane: RRD, Guest Config/Resize/Clone/Destroy, Storage,
+//     Backup/Restore/Jobs, Host Maintenance, Task Logs & TermProxy WS Security
+// =============================================================================
+function buildTestMaskedWsFrame(text, opcode = 0x02) {
+  const payload = Buffer.from(text, 'utf8');
+  const mask = crypto.randomBytes(4);
+  const len = payload.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.alloc(6);
+    header[0] = 0x80 | opcode;
+    header[1] = 0x80 | len;
+    mask.copy(header, 2);
+  } else {
+    header = Buffer.alloc(8);
+    header[0] = 0x80 | opcode;
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(len, 2);
+    mask.copy(header, 4);
+  }
+  const masked = Buffer.alloc(len);
+  for (let i = 0; i < len; i++) {
+    masked[i] = payload[i] ^ mask[i & 3];
+  }
+  return Buffer.concat([header, masked]);
+}
+
+function rawWsInteractive(port, wsPath, extraHeaders = {}, sendAfterUpgrade = null) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect({ host: '127.0.0.1', port }, () => {
+      const wsKey = crypto.randomBytes(16).toString('base64');
+      const lines = [
+        `GET ${wsPath} HTTP/1.1`,
+        `Host: 127.0.0.1:${port}`,
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        `Sec-WebSocket-Key: ${wsKey}`,
+        'Sec-WebSocket-Version: 13',
+      ];
+      for (const [k, v] of Object.entries(extraHeaders)) {
+        if (v !== undefined && v !== null) {
+          lines.push(`${k}: ${v}`);
+        }
+      }
+      lines.push('', '');
+      sock.write(lines.join('\r\n'));
+    });
+
+    let buf = Buffer.alloc(0);
+    let settled = false;
+    let upgraded = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      sock.destroy();
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      const sep = buf.indexOf('\r\n\r\n');
+      const headerText = sep >= 0 ? buf.subarray(0, sep).toString('latin1') : buf.toString('latin1');
+      const trailing = sep >= 0 ? buf.subarray(sep + 4) : Buffer.alloc(0);
+      const m = headerText.match(/^HTTP\/1\.[01]\s+(\d{3})/);
+      finish({ statusCode: m ? Number(m[1]) : 0, headerText, trailing });
+    }, 3000);
+
+    sock.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      const sep = buf.indexOf('\r\n\r\n');
+      if (sep === -1) return;
+      const headerText = buf.subarray(0, sep).toString('latin1');
+      const statusMatch = headerText.match(/^HTTP\/1\.[01]\s+(\d{3})/);
+      const statusCode = statusMatch ? Number(statusMatch[1]) : 0;
+      if (statusCode !== 101) {
+        finish({ statusCode, headerText, trailing: buf.subarray(sep + 4) });
+        return;
+      }
+      if (!upgraded) {
+        upgraded = true;
+        if (sendAfterUpgrade) {
+          setTimeout(() => {
+            if (!sock.destroyed) sock.write(sendAfterUpgrade);
+          }, 50);
+        }
+        setTimeout(() => {
+          finish({ statusCode, headerText, trailing: buf.subarray(sep + 4) });
+        }, sendAfterUpgrade ? 260 : 160);
+      }
+    });
+
+    sock.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      }
+    });
+  });
+}
+
+test('测试 11：PVE 全功能控制面（多周期 RRD、配置/扩容/克隆/销毁、存储、备份、主机运维与安全 Web 终端）', async () => {
+  const dataDirDemo = makeTempDir('homenet-pve-full-demo-');
+  const dataDirLive = makeTempDir('homenet-pve-full-live-');
+  const liveToken = 'ops@pve!ctrl=live-secret-ctrl-token-777';
+  const smbSecret = 'SuperSecretSmbPass#999';
+  let liveTermAuthReceived = '';
+
+  const demoApp = createApp({
+    skipDotEnv: true,
+    PORT: 0,
+    HOST: '127.0.0.1',
+    DATA_DIR: dataDirDemo,
+    DEMO_MODE: 'true',
+    ADMIN_USERNAME: 'admin',
+    ADMIN_PASSWORD: 'PveFullPassword#123',
+    ADMIN_TOKEN: 'pve-full-static-token-111',
+    PVE_PROTECTED_VMIDS: '101',
+    ENABLE_SCHEDULER: 'false',
+  });
+
+  // Mock Live PVE server for termproxy + RRD + system checks
+  const mockLivePve = http.createServer((req, res) => {
+    if (String(req.headers.authorization || '') !== `PVEAPIToken=${liveToken}`) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: 'Unauthorized' }));
+      return;
+    }
+    const u = new URL(req.url, 'http://127.0.0.1');
+    const json = (data, code = 200) => {
+      res.writeHead(code, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data }));
+    };
+
+    if (u.pathname === '/api2/json/version') {
+      return json({ version: '9.0.1', release: '9.0', repoid: 'live9001' });
+    }
+    if (u.pathname === '/api2/json/access/permissions') {
+      return json({
+        '/': {
+          'Sys.Audit': 1,
+          'Sys.Modify': 1,
+          'Sys.Console': 1,
+          'VM.Audit': 1,
+          'VM.PowerMgmt': 1,
+          'VM.Snapshot': 1,
+          'VM.Console': 1,
+          'VM.Config.CPU': 1,
+          'VM.Config.Memory': 1,
+          'VM.Config.Disk': 1,
+          'VM.Config.Options': 1,
+          'VM.Backup': 1,
+          'VM.Allocate': 1,
+          'VM.Clone': 1,
+          'Datastore.Allocate': 1,
+          'Datastore.AllocateSpace': 1,
+        },
+      });
+    }
+    if (u.pathname === '/api2/json/nodes') {
+      return json([{ node: 'pve-lab', status: 'online', cpu: 0.15, maxcpu: 8, mem: 4e9, maxmem: 16e9, uptime: 50000 }]);
+    }
+    if (u.pathname === '/api2/json/nodes/pve-lab/termproxy' && req.method === 'POST') {
+      return json({
+        port: 5902,
+        ticket: 'PVETERM:live-term-secret-xyz',
+        user: 'root@pam',
+        upid: 'UPID:pve-lab:00009999:00112233:67000000:termproxy::root@pam:',
+      });
+    }
+    if (u.pathname === '/api2/json/nodes/pve-lab/qemu/105/rrddata') {
+      return json([
+        {
+          time: Math.floor(Date.now() / 1000) - 60,
+          cpu: 0.25,
+          mem: 1073741824,
+          maxmem: 2147483648,
+          netin: 1250000,
+          netout: 625000,
+          diskread: 2097152,
+          diskwrite: 1048576,
+        },
+      ]);
+    }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ message: 'Not found' }));
+  });
+
+  mockLivePve.on('upgrade', (req, socket) => {
+    const authHdr = String(req.headers.authorization || '');
+    const key = String(req.headers['sec-websocket-key'] || '');
+    if (
+      authHdr !== `PVEAPIToken=${liveToken}` ||
+      !key ||
+      !req.url.includes('/api2/json/nodes/pve-lab/vncwebsocket')
+    ) {
+      socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      return;
+    }
+    const accept = crypto
+      .createHash('sha1')
+      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest('base64');
+    socket.write(
+      [
+        'HTTP/1.1 101 Switching Protocols',
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        `Sec-WebSocket-Accept: ${accept}`,
+        '',
+        '',
+      ].join('\r\n')
+    );
+
+    socket.once('data', (chunk) => {
+      // Unmask the first RFC 6455 client frame sent by our proxy: "<termUser>:<ticket>\n"
+      if (chunk.length >= 6 && (chunk[1] & 0x80) !== 0) {
+        const len = chunk[1] & 0x7f;
+        const mask = chunk.subarray(2, 6);
+        const raw = Buffer.alloc(len);
+        for (let i = 0; i < len; i++) {
+          raw[i] = chunk[6 + i] ^ mask[i & 3];
+        }
+        liveTermAuthReceived = raw.toString('utf8');
+      }
+      // Reply with PVE's 2-byte "OK" auth ack frame followed by actual shell prompt frame
+      const okFrame = Buffer.from([0x82, 0x02, 0x4f, 0x4b]);
+      const promptBuf = Buffer.from('root@pve-lab:~# ', 'utf8');
+      const promptFrame = Buffer.concat([Buffer.from([0x82, promptBuf.length]), promptBuf]);
+      socket.write(Buffer.concat([okFrame, promptFrame]));
+    });
+  });
+
+  await new Promise((resolve) => mockLivePve.listen(0, '127.0.0.1', resolve));
+  const mockLivePveUrl = `http://127.0.0.1:${mockLivePve.address().port}`;
+
+  const liveApp = createApp({
+    skipDotEnv: true,
+    PORT: 0,
+    HOST: '127.0.0.1',
+    DATA_DIR: dataDirLive,
+    DEMO_MODE: 'false',
+    ADMIN_USERNAME: 'admin',
+    ADMIN_PASSWORD: 'PveFullLivePassword#123',
+    ENABLE_SCHEDULER: 'false',
+  });
+
+  const { port: demoPort } = await demoApp.start();
+  const { port: livePort } = await liveApp.start();
+  const demoBase = `http://127.0.0.1:${demoPort}`;
+  const liveBase = `http://127.0.0.1:${livePort}`;
+
+  try {
+    const login = await reqJson(demoBase, '/api/auth/login', {
+      method: 'POST',
+      body: { username: 'admin', password: 'PveFullPassword#123' },
+    });
+    assert.equal(login.status, 200);
+    const cookie = `homenet_session=${login.cookies.homenet_session}`;
+
+    // 11.0 Expanded capabilities in Demo overview
+    const ov = await reqJson(demoBase, '/api/pve/overview', { cookie });
+    assert.equal(ov.status, 200);
+    for (const cap of [
+      'canAudit',
+      'canPower',
+      'canSnapshot',
+      'canConsole',
+      'canConfig',
+      'canBackup',
+      'canStorage',
+      'canSysModify',
+      'canSysConsole',
+      'canAllocate',
+    ]) {
+      assert.equal(ov.json.capabilities[cap], true, `Demo capabilities.${cap} must be true`);
+    }
+
+    // 11.1 Node & Guest RRD across timeframes (hour, day, week, month) + invalid timeframe 400
+    for (const tf of ['hour', 'day', 'week', 'month']) {
+      const nodeRrd = await reqJson(demoBase, `/api/pve/nodes/pve-demo/rrd?timeframe=${tf}`, { cookie });
+      assert.equal(nodeRrd.status, 200);
+      assert.equal(nodeRrd.json.timeframe, tf);
+      assert.ok(Array.isArray(nodeRrd.json.points) && nodeRrd.json.points.length >= 24);
+      assert.ok(typeof nodeRrd.json.points[0].label === 'string' && nodeRrd.json.points[0].label.length >= 5);
+
+      const guestRrd = await reqJson(demoBase, `/api/pve/nodes/pve-demo/qemu/103/rrd?timeframe=${tf}`, { cookie });
+      assert.equal(guestRrd.status, 200);
+      assert.equal(guestRrd.json.timeframe, tf);
+      assert.equal(guestRrd.json.vmid, 103);
+      assert.ok(typeof guestRrd.json.points[0].diskReadMbps === 'number');
+      assert.ok(typeof guestRrd.json.points[0].diskWriteMbps === 'number');
+    }
+    assert.equal((await reqJson(demoBase, '/api/pve/nodes/pve-demo/rrd?timeframe=century', { cookie })).status, 400);
+
+    // 11.2 Guest Config PATCH, Disk Resize, NextID + Clone, Destroy safety locks
+    const cfgPatch = await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/103/config', {
+      method: 'PATCH',
+      cookie,
+      body: {
+        cores: 6,
+        sockets: 1,
+        memory: 12288,
+        onboot: false,
+        description: 'Updated NAS description',
+        tags: 'storage;pci;verified',
+        cdrom: 'local:iso/debian-12.7.0-amd64-netinst.iso',
+        net0Bridge: 'vmbr1',
+        net0Disconnect: true,
+        net0Tag: 20,
+      },
+    });
+    assert.equal(cfgPatch.status, 200);
+    assert.equal(cfgPatch.json.ok, true);
+    assert.ok(cfgPatch.json.updatedFields.includes('cores'));
+    assert.ok(cfgPatch.json.updatedFields.includes('ide2'));
+    assert.ok(cfgPatch.json.updatedFields.includes('net0'));
+
+    const detailAfterCfg = await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/103/detail', { cookie });
+    assert.equal(detailAfterCfg.json.cores, 6);
+    assert.equal(detailAfterCfg.json.memoryMb, 12288);
+    assert.equal(detailAfterCfg.json.onboot, false);
+    assert.equal(detailAfterCfg.json.tags, 'storage;pci;verified');
+    assert.ok(detailAfterCfg.json.disks.some((d) => d.key === 'ide2' && d.volume.includes('debian-12.7.0')));
+    assert.equal(detailAfterCfg.json.networks[0].bridge, 'vmbr1');
+    assert.equal(detailAfterCfg.json.networks[0].tag, '20');
+    assert.equal(detailAfterCfg.json.networks[0].linkDown, true);
+
+    // Eject CDROM with 'none' & reject bad ISO
+    assert.equal(
+      (await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/103/config', {
+        method: 'PATCH',
+        cookie,
+        body: { cdrom: 'none' },
+      })).status,
+      200
+    );
+    assert.equal(
+      (await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/103/config', {
+        method: 'PATCH',
+        cookie,
+        body: { cdrom: 'local:iso/../../etc/passwd' },
+      })).status,
+      400
+    );
+
+    // Disk resize: +10G succeeds, -5G & +0G rejected 400
+    const badShrink = await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/103/resize', {
+      method: 'POST',
+      cookie,
+      body: { disk: 'scsi0', size: '-5G' },
+    });
+    assert.equal(badShrink.status, 400, 'Disk shrink must be rejected with 400');
+
+    const badZero = await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/103/resize', {
+      method: 'POST',
+      cookie,
+      body: { disk: 'scsi0', size: '+0G' },
+    });
+    assert.equal(badZero.status, 400);
+
+    const resizeOk = await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/103/resize', {
+      method: 'POST',
+      cookie,
+      body: { disk: 'scsi0', size: '+10G' },
+    });
+    assert.equal(resizeOk.status, 200);
+    assert.equal(resizeOk.json.size, '+10G');
+    const detailAfterResize = await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/103/detail', { cookie });
+    assert.equal(detailAfterResize.json.disks.find((d) => d.key === 'scsi0').size, '74G');
+
+    // NextID & Clone (auto-assign newid)
+    const nextIdRes = await reqJson(demoBase, '/api/pve/cluster/nextid', { cookie });
+    assert.equal(nextIdRes.status, 200);
+    assert.ok(nextIdRes.json.nextid >= 202);
+
+    const cloneRes = await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/103/clone', {
+      method: 'POST',
+      cookie,
+      body: { name: 'nas-clone-e2e', full: true, storage: 'local-lvm' },
+    });
+    assert.equal(cloneRes.status, 200);
+    assert.equal(cloneRes.json.newid, nextIdRes.json.nextid);
+    assert.equal(cloneRes.json.name, 'nas-clone-e2e');
+    const clonedVmid = cloneRes.json.newid;
+
+    // Destroy checks:
+    // 1. Protected VM 101 -> 403 protected_vm_locked
+    const destroyProtected = await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/101', {
+      method: 'DELETE',
+      cookie,
+      body: { confirmVmName: 'core-services' },
+    });
+    assert.equal(destroyProtected.status, 403);
+    assert.equal(destroyProtected.json.error, 'protected_vm_locked');
+
+    // 2. Running unprotected VM 103 with exact confirmVmName -> 409 must stop first
+    const destroyRunning = await reqJson(demoBase, '/api/pve/nodes/pve-demo/qemu/103', {
+      method: 'DELETE',
+      cookie,
+      body: { confirmVmName: 'nas-storage' },
+    });
+    assert.equal(destroyRunning.status, 409);
+
+    // 3. Stopped unprotected clone without matching confirmVmName -> 400
+    const destroyWrongName = await reqJson(demoBase, `/api/pve/nodes/pve-demo/qemu/${clonedVmid}`, {
+      method: 'DELETE',
+      cookie,
+      body: { confirmVmName: 'wrong-clone-name' },
+    });
+    assert.equal(destroyWrongName.status, 400);
+
+    // 4. Stopped unprotected clone with exact confirmVmName -> 200
+    const destroyOk = await reqJson(demoBase, `/api/pve/nodes/pve-demo/qemu/${clonedVmid}`, {
+      method: 'DELETE',
+      cookie,
+      body: { confirmVmName: 'nas-clone-e2e' },
+    });
+    assert.equal(destroyOk.status, 200);
+    assert.equal(destroyOk.json.ok, true);
+    assert.equal(
+      (await reqJson(demoBase, `/api/pve/nodes/pve-demo/qemu/${clonedVmid}/detail`, { cookie })).status,
+      404
+    );
+
+    // 11.3 Storage CRUD, Built-in Protection, Scan, Content Browser & Download-URL
+    const stCfg0 = await reqJson(demoBase, '/api/pve/storages/config', { cookie });
+    assert.equal(stCfg0.status, 200);
+    assert.ok(stCfg0.json.storages.some((s) => s.storage === 'local' && s.builtin === true));
+
+    // Reject invalid storage type
+    assert.equal(
+      (await reqJson(demoBase, '/api/pve/storages', {
+        method: 'POST',
+        cookie,
+        body: { storage: 'bad-st', type: 'cephfs', content: 'backup' },
+      })).status,
+      400
+    );
+
+    // Create CIFS storage with password -> verify zero password leakage anywhere
+    const createCifs = await reqJson(demoBase, '/api/pve/storages', {
+      method: 'POST',
+      cookie,
+      body: {
+        storage: 'nas-smb',
+        type: 'cifs',
+        content: 'backup,iso',
+        server: '10.0.0.55',
+        share: 'backups',
+        username: 'smbuser',
+        password: smbSecret,
+        smbversion: '3.0',
+      },
+    });
+    assert.equal(createCifs.status, 201);
+    assert.ok(!createCifs.text.includes(smbSecret), 'Create storage response must NEVER leak SMB password');
+
+    const createNfs = await reqJson(demoBase, '/api/pve/storages', {
+      method: 'POST',
+      cookie,
+      body: {
+        storage: 'nas-nfs',
+        type: 'nfs',
+        content: 'backup',
+        server: '10.0.0.56',
+        export: '/volume1/pve-backups',
+      },
+    });
+    assert.equal(createNfs.status, 201);
+
+    const stCfg1 = await reqJson(demoBase, '/api/pve/storages/config', { cookie });
+    assert.ok(stCfg1.json.storages.some((s) => s.storage === 'nas-smb' && s.type === 'cifs'));
+    assert.ok(!stCfg1.text.includes(smbSecret), 'Storage config list must NEVER leak SMB password');
+
+    // Update storage & block built-in delete
+    assert.equal(
+      (await reqJson(demoBase, '/api/pve/storages/nas-smb', {
+        method: 'PATCH',
+        cookie,
+        body: { content: 'backup', disable: true },
+      })).status,
+      200
+    );
+    assert.equal(
+      (await reqJson(demoBase, '/api/pve/storages/local', { method: 'DELETE', cookie })).status,
+      400,
+      'Deleting built-in local storage must be blocked with 400'
+    );
+    assert.equal(
+      (await reqJson(demoBase, '/api/pve/storages/local-lvm', { method: 'DELETE', cookie })).status,
+      400,
+      'Deleting built-in local-lvm storage must be blocked with 400'
+    );
+    assert.equal(
+      (await reqJson(demoBase, '/api/pve/storages/nas-nfs', { method: 'DELETE', cookie })).status,
+      200
+    );
+
+    // Scan storage shares
+    const scanCifs = await reqJson(demoBase, '/api/pve/nodes/pve-demo/scan-storage', {
+      method: 'POST',
+      cookie,
+      body: { type: 'cifs', server: '10.0.0.55', username: 'smbuser', password: smbSecret },
+    });
+    assert.equal(scanCifs.status, 200);
+    assert.ok(scanCifs.json.items.some((i) => i.share === 'backups'));
+    assert.ok(!scanCifs.text.includes(smbSecret));
+
+    const scanNfs = await reqJson(demoBase, '/api/pve/nodes/pve-demo/scan-storage', {
+      method: 'POST',
+      cookie,
+      body: { type: 'nfs', server: '10.0.0.56' },
+    });
+    assert.equal(scanNfs.status, 200);
+    assert.ok(scanNfs.json.items.some((i) => i.path === '/volume1/pve-backups'));
+
+    // Storage content list, ISO download-url validation & content delete
+    const isoList = await reqJson(demoBase, '/api/pve/nodes/pve-demo/storage/local/content?content=iso', { cookie });
+    assert.equal(isoList.status, 200);
+    assert.ok(isoList.json.items.length >= 2);
+
+    assert.equal(
+      (await reqJson(demoBase, '/api/pve/nodes/pve-demo/storage/local/download-url', {
+        method: 'POST',
+        cookie,
+        body: { url: 'file:///etc/passwd', filename: 'bad.iso', content: 'iso' },
+      })).status,
+      400
+    );
+    assert.equal(
+      (await reqJson(demoBase, '/api/pve/nodes/pve-demo/storage/local/download-url', {
+        method: 'POST',
+        cookie,
+        body: { url: 'https://releases.example.com/alpine.iso', filename: '../escape.iso', content: 'iso' },
+      })).status,
+      400
+    );
+
+    const dlOk = await reqJson(demoBase, '/api/pve/nodes/pve-demo/storage/local/download-url', {
+      method: 'POST',
+      cookie,
+      body: { url: 'https://releases.example.com/alpine-3.20.iso', filename: 'alpine-3.20.iso', content: 'iso' },
+    });
+    assert.equal(dlOk.status, 200);
+    assert.ok(dlOk.json.upid);
+
+    const encodedVolid = encodeURIComponent('local:iso/alpine-3.20.iso');
+    const delContent = await reqJson(
+      demoBase,
+      `/api/pve/nodes/pve-demo/storage/local/content/${encodedVolid}`,
+      { method: 'DELETE', cookie }
+    );
+    assert.equal(delContent.status, 200);
+
+    // 11.4 Backup (vzdump), Restore (new VMID + protected overwrite lock), Backup Jobs CRUD
+    const backupRun = await reqJson(demoBase, '/api/pve/nodes/pve-demo/backup', {
+      method: 'POST',
+      cookie,
+      body: { vmid: 103, storage: 'local', mode: 'snapshot', compress: 'zstd', notesTemplate: 'e2e-backup' },
+    });
+    assert.equal(backupRun.status, 200);
+    assert.ok(backupRun.json.upid);
+    assert.ok(backupRun.json.archive.startsWith('local:backup/vzdump-qemu-103-'));
+
+    // Protected overwrite restore must be blocked with 403 protected_vm_locked
+    const restoreProtectedBlocked = await reqJson(demoBase, '/api/pve/nodes/pve-demo/backup/restore', {
+      method: 'POST',
+      cookie,
+      body: {
+        archive: backupRun.json.archive,
+        vmid: 101,
+        storage: 'local-lvm',
+        force: true,
+      },
+    });
+    assert.equal(restoreProtectedBlocked.status, 403);
+    assert.equal(restoreProtectedBlocked.json.error, 'protected_vm_locked');
+
+    // Restore to new auto-assigned VMID succeeds
+    const restoreNew = await reqJson(demoBase, '/api/pve/nodes/pve-demo/backup/restore', {
+      method: 'POST',
+      cookie,
+      body: {
+        archive: backupRun.json.archive,
+        storage: 'local-lvm',
+        start: false,
+      },
+    });
+    assert.equal(restoreNew.status, 200);
+    assert.equal(restoreNew.json.type, 'qemu');
+    assert.ok(restoreNew.json.vmid >= 202);
+
+    // Backup Jobs CRUD
+    const jobs0 = await reqJson(demoBase, '/api/pve/backup-jobs', { cookie });
+    assert.equal(jobs0.status, 200);
+    assert.ok(jobs0.json.jobs.length >= 1);
+
+    const jobCreate = await reqJson(demoBase, '/api/pve/backup-jobs', {
+      method: 'POST',
+      cookie,
+      body: {
+        schedule: 'daily',
+        storage: 'local',
+        all: false,
+        vmid: '100,103',
+        mode: 'snapshot',
+        compress: 'zstd',
+        enabled: true,
+        keepLast: 7,
+      },
+    });
+    assert.equal(jobCreate.status, 201);
+    const jobId = jobCreate.json.id;
+    assert.ok(jobId);
+
+    const jobPatch = await reqJson(demoBase, `/api/pve/backup-jobs/${encodeURIComponent(jobId)}`, {
+      method: 'PATCH',
+      cookie,
+      body: { enabled: false, keepLast: 14 },
+    });
+    assert.equal(jobPatch.status, 200);
+    assert.equal(jobPatch.json.job.enabled, false);
+    assert.equal(jobPatch.json.job.pruneBackups['keep-last'], 14);
+
+    const jobDel = await reqJson(demoBase, `/api/pve/backup-jobs/${encodeURIComponent(jobId)}`, {
+      method: 'DELETE',
+      cookie,
+    });
+    assert.equal(jobDel.status, 200);
+
+    // 11.5 Host System (SMART disks, curated services, APT), Service Whitelist, APT Refresh, Task Logs
+    const sysRes = await reqJson(demoBase, '/api/pve/nodes/pve-demo/system', { cookie });
+    assert.equal(sysRes.status, 200);
+    assert.ok(sysRes.json.disks.some((d) => d.health === 'PASSED' && d.wearout === 96));
+    assert.equal(sysRes.json.services.length, 6);
+    assert.equal(sysRes.json.aptUpdatesCount, 12);
+    assert.equal(sysRes.json.aptUpdates.length, 12);
+
+    // Service restart whitelist enforcement
+    const badService = await reqJson(demoBase, '/api/pve/nodes/pve-demo/services/systemd-journald/restart', {
+      method: 'POST',
+      cookie,
+      body: {},
+    });
+    assert.equal(badService.status, 400, 'Non-whitelisted service restart must be rejected with 400');
+
+    const okService = await reqJson(demoBase, '/api/pve/nodes/pve-demo/services/pveproxy/restart', {
+      method: 'POST',
+      cookie,
+      body: {},
+    });
+    assert.equal(okService.status, 200);
+    assert.ok(okService.json.upid);
+
+    const aptRefresh = await reqJson(demoBase, '/api/pve/nodes/pve-demo/apt/refresh', {
+      method: 'POST',
+      cookie,
+      body: {},
+    });
+    assert.equal(aptRefresh.status, 200);
+    assert.ok(aptRefresh.json.upid);
+
+    // Task log streaming & stop
+    const taskLog = await reqJson(
+      demoBase,
+      `/api/pve/nodes/pve-demo/tasks/${encodeURIComponent(okService.json.upid)}/log?start=0&limit=50`,
+      { cookie }
+    );
+    assert.equal(taskLog.status, 200);
+    assert.ok(Array.isArray(taskLog.json.lines) && taskLog.json.lines.length >= 3);
+
+    const taskStop = await reqJson(
+      demoBase,
+      `/api/pve/nodes/pve-demo/tasks/${encodeURIComponent(okService.json.upid)}`,
+      { method: 'DELETE', cookie }
+    );
+    assert.equal(taskStop.status, 200);
+
+    // 11.6 Secure Terminal WebSocket (Demo Mode): Cookie gate, CSWSH 403, Missing Cookie 401,
+    //      Cross-Endpoint 401, Interactive Shell Output, Single-Use Replay 401
+    const termNoCookie = await reqJson(demoBase, '/api/pve/nodes/pve-demo/term-session', {
+      method: 'POST',
+      headers: { 'X-Admin-Token': 'pve-full-static-token-111' },
+      body: { type: 'node' },
+    });
+    assert.equal(termNoCookie.status, 403, 'term-session without browser session cookie must return 403');
+
+    const termRes = await reqJson(demoBase, '/api/pve/nodes/pve-demo/term-session', {
+      method: 'POST',
+      cookie,
+      body: { type: 'node' },
+    });
+    assert.equal(termRes.status, 200);
+    assert.ok(termRes.json.wsPath.startsWith('/api/pve/term-ws/'));
+    assert.equal(termRes.json.type, 'node');
+    assert.ok(!termRes.text.includes('PVETERM:'), 'term-session must NEVER leak termTicket');
+    assert.ok(!termRes.text.includes('demo@pam'), 'term-session must NEVER leak termUser');
+
+    // Cross-endpoint misuse: term token on /vnc-ws/ must fail 401 (without consuming? or rejected 401)
+    const termToken = termRes.json.wsPath.split('/').pop();
+    const wrongEndpoint = await rawWsInteractive(demoPort, `/api/pve/vnc-ws/${termToken}`, {
+      Origin: demoBase,
+      Cookie: cookie,
+    });
+    assert.equal(wrongEndpoint.statusCode, 401, 'Term token must be rejected on /vnc-ws/ endpoint');
+
+    // Cross-origin CSWSH -> 403
+    const termBadOrigin = await rawWsInteractive(demoPort, termRes.json.wsPath, {
+      Origin: 'https://evil-attacker.example',
+      Cookie: cookie,
+    });
+    assert.equal(termBadOrigin.statusCode, 403, 'Cross-origin term WS must return 403');
+
+    // Missing cookie -> 401
+    const termMissingCookie = await rawWsInteractive(demoPort, termRes.json.wsPath, {
+      Origin: demoBase,
+    });
+    assert.equal(termMissingCookie.statusCode, 401, 'Term WS without cookie must return 401');
+
+    // Valid handshake -> 101 + demo shell banner + interactive `uname -a` response
+    const termValid = await rawWsInteractive(
+      demoPort,
+      termRes.json.wsPath,
+      { Origin: demoBase, Cookie: cookie },
+      buildTestMaskedWsFrame('0:9:uname -a\r')
+    );
+    assert.equal(termValid.statusCode, 101, 'Valid term WS upgrade must return 101');
+    const termOut = termValid.trailing.toString('utf8');
+    assert.ok(termOut.includes('Welcome to PVE Demo Terminal (pve-demo)'), 'Demo term must send welcome banner');
+    assert.ok(termOut.includes('Linux pve-demo 6.8.12-4-pve'), 'Demo term must respond to uname -a');
+
+    // Single-use replay -> 401
+    const termReplay = await rawWsInteractive(demoPort, termRes.json.wsPath, {
+      Origin: demoBase,
+      Cookie: cookie,
+    });
+    assert.equal(termReplay.statusCode, 401, 'Replaying single-use term token must return 401');
+
+    // Verify audit logs recorded mutations and NEVER leaked SMB password
+    const fullAudits = await reqJson(demoBase, '/api/audit-logs?limit=50&module=pve', { cookie });
+    assert.equal(fullAudits.status, 200);
+    assert.ok(!fullAudits.text.includes(smbSecret), 'Audit logs must NEVER leak SMB password');
+    const actions = new Set(fullAudits.json.logs.map((l) => l.action));
+    for (const expectedAction of [
+      'pve_config_update',
+      'pve_disk_resize',
+      'pve_guest_clone',
+      'pve_guest_destroy',
+      'pve_storage_create',
+      'pve_storage_delete',
+      'pve_backup_run',
+      'pve_backup_restore',
+      'pve_backup_job_create',
+      'pve_service_restart',
+      'pve_apt_refresh',
+      'pve_term_open',
+    ]) {
+      assert.ok(actions.has(expectedAction), `Missing audit log for ${expectedAction}`);
+    }
+
+    // 11.7 Live Mode: Guest RRD & Server-Side TermProxy Auth Injection + OK Frame Stripping
+    const liveLogin = await reqJson(liveBase, '/api/auth/login', {
+      method: 'POST',
+      body: { username: 'admin', password: 'PveFullLivePassword#123' },
+    });
+    assert.equal(liveLogin.status, 200);
+    const liveCookie = `homenet_session=${liveLogin.cookies.homenet_session}`;
+
+    const addLive = await reqJson(liveBase, '/api/pve/hosts', {
+      method: 'POST',
+      cookie: liveCookie,
+      body: { name: 'Live PVE 9', url: mockLivePveUrl, apiToken: liveToken, enabled: true },
+    });
+    assert.equal(addLive.status, 201);
+    const liveHostId = addLive.json.host.id;
+
+    const liveGuestRrd = await reqJson(
+      liveBase,
+      `/api/pve/nodes/pve-lab/qemu/105/rrd?timeframe=day&hostId=${encodeURIComponent(liveHostId)}`,
+      { cookie: liveCookie }
+    );
+    assert.equal(liveGuestRrd.status, 200);
+    assert.equal(liveGuestRrd.json.points.length, 1);
+    assert.equal(liveGuestRrd.json.points[0].cpuPct, 25);
+    assert.equal(liveGuestRrd.json.points[0].memPct, 50);
+    assert.equal(liveGuestRrd.json.points[0].netInMbps, 10);
+    assert.equal(liveGuestRrd.json.points[0].diskReadMbps, 2);
+    assert.equal(liveGuestRrd.json.points[0].diskWriteMbps, 1);
+
+    const liveTerm = await reqJson(liveBase, '/api/pve/nodes/pve-lab/term-session', {
+      method: 'POST',
+      cookie: liveCookie,
+      body: { type: 'node', hostId: liveHostId },
+    });
+    assert.equal(liveTerm.status, 200);
+    assert.equal(liveTerm.json.isDemo, false);
+    assert.ok(!liveTerm.text.includes('PVETERM:live-term-secret-xyz'), 'Live term-session must NEVER leak ticket');
+    assert.ok(!liveTerm.text.includes('root@pam'), 'Live term-session must NEVER leak termUser');
+    assert.ok(!liveTerm.text.includes(liveToken), 'Live term-session must NEVER leak apiToken');
+
+    const liveTermWs = await rawWsInteractive(livePort, liveTerm.json.wsPath, {
+      Origin: liveBase,
+      Cookie: liveCookie,
+    });
+    assert.equal(liveTermWs.statusCode, 101, 'Live term WS proxy must complete 101 handshake');
+    assert.equal(
+      liveTermAuthReceived,
+      'root@pam:PVETERM:live-term-secret-xyz\n',
+      'Proxy must inject masked <user>:<ticket>\\n frame server-side'
+    );
+    const liveTermOut = liveTermWs.trailing.toString('utf8');
+    assert.ok(liveTermOut.includes('root@pve-lab:~# '), 'Proxy must relay shell prompt after stripping OK ack');
+    assert.ok(!liveTermOut.includes('OK'), 'Proxy should strip initial 2-byte PVE OK auth ack frame');
+    assert.equal(process.env.NODE_TLS_REJECT_UNAUTHORIZED, undefined);
+  } finally {
+    mockLivePve.close();
+    await demoApp.stop();
+    await liveApp.stop();
+    fs.rmSync(dataDirDemo, { recursive: true, force: true });
+    fs.rmSync(dataDirLive, { recursive: true, force: true });
+  }
+});
+
+// =============================================================================
 // Test Runner
 // =============================================================================
 let passed = 0;

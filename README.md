@@ -1,7 +1,7 @@
 # HomeNet Hub
 
 > 零外部依赖的 Node.js 24 + 原生 SQLite 自托管 HomeLab 网络基础设施控制平面。  
-> 基于 **Apple HIG Liquid Glass × Google Material 3 Expressive** 明暗双主题 Bento 卡片设计语言，统一管理 **VPS 节点与 Clash Verge 订阅流量引擎**、**Tailscale / Headscale 私有组网**、**OpenLucky 反向代理与 ModSecurity WAF 联动**、**SSL 证书自动续订守护**、**Proxmox VE (PVE) 虚拟机/容器与零依赖安全 VNC 控制台** 以及 **统一异常与安全日志中心**。
+> 基于 **Apple HIG Liquid Glass × Google Material 3 Expressive** 明暗双主题 Bento 卡片设计语言，统一管理 **VPS 节点与 Clash Verge 订阅流量引擎**、**Tailscale / Headscale 私有组网**、**OpenLucky 反向代理与 ModSecurity WAF 联动**、**SSL 证书自动续订守护**、**Proxmox VE (PVE) 精选四标签全控运维平面（含零依赖安全 VNC 与原生 Web 终端）** 以及 **统一异常与安全日志中心**。
 
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B%20(Zero%20Deps)-339933)](#快速开始5-分钟部署)
 [![SQLite](https://img.shields.io/badge/Database-node%3Asqlite%20WAL-003B57)](#核心特性)
@@ -40,12 +40,14 @@
 - **写前强制自动备份快照**：在执行新增/修改/删除反代规则、切换 WAF、修改证书续签开关或触发 SSL 续签前，强制导出 OpenLucky 全量配置快照落盘至 `DATA_DIR/backups/openlucky/`，**备份失败立即中止写操作**，自动滚动保留最近 30 份快照。
 - **SSL 证书 6 小时自动续订守护与环形倒计时**：后台调度器每 **6 小时**自动巡检证书到期天数，对开启 `autoRenew` 且剩余天数 `<= certRenewBeforeDays`（默认 15 天，可在 `3~60` 天内配置）的证书自动先备份再触发续签，并内置单证书 **12 小时冷却期**防止触发 ACME 速率限制；前端配备 SVG 环形倒计时仪、单证书自动续签开关、全局守护策略配置与双向关联规则反查。
 
-### 5. Proxmox VE (PVE) 虚拟机/容器管理、多主机配置与零依赖安全 VNC 控制台
-- **多 PVE 节点/集群可视化纳管**：支持在 Web 控制台内直接添加、编辑、启停、删除多台 Proxmox VE 主机并持久化至 SQLite `pve_hosts` 表，支持一键连通性与 Token 权限测试；兼容单主机环境变量（`PVE_URL`）引导回退与平滑编辑物化；支持聚合查看全部集群或按主机切换视图，并将节点内存高水位（`>= 90%`）、存储池离线与近期失败任务自动汇总至总览告警中心。
-- **QEMU 虚拟机 & LXC 容器全生命周期运维**：支持卡片网格 / 紧凑列表双视图、宿主机 CPU/内存/存储池与 RRD 趋势图、实例硬件详情解析（磁盘、网卡 MAC/网桥、PCI 直通 `hostpci`）、QEMU Guest Agent IP 识别与 `PVE_VM_IP_HINTS` 静态回退展示；支持电源控制（开机、优雅关机、重启、强制断电、硬件重置、挂起、恢复）以及快照管理（创建含可选内存状态 `vmstate`、回滚、删除）。
-- **核心节点保护锁（Protected VMID Lock）**：支持按主机独立配置受保护 `VMID` 列表（`PVE_PROTECTED_VMIDS` 或 Web UI 维护，如软路由、核心控制面节点）。对受保护实例执行关机、强制断电、重启、硬件重置、挂起或快照回滚等破坏性操作时，后端强制校验二次解锁标记（`forceProtected=true`）与**精确实例名匹配（`confirmVmName`）**，未通过即返回 `403 protected_vm_locked`，彻底防止误操作断网。
-- **零依赖安全 WebSocket VNC 控制台**：前端内置纯 ES Module RFB 3.8 HTML5 Canvas 客户端（`public/js/vnc-client.js`，支持 Raw / CopyRect / Zlib 原生 `DecompressionStream` / DesktopSize、纯 JS FIPS 46-3 DES 认证及键鼠/`Ctrl+Alt+Del` 透传），严格满足 `script-src 'self'` CSP；后端由原生 `node:tls`/`node:net` 代理（`server/vnc-proxy.mjs`）完成同源升级、防 CSWSH 劫持、30 秒一次性令牌会话绑定与 15 分钟空闲超时断开，**API Token、VNC Ticket 与内网 PVE 地址全程驻留服务端，绝不下发至浏览器**。
-- **细粒度 ACL 探测与作用域 TLS 隔离**：自动查询 `/api2/json/access/permissions` 识别 Token 是否具备 `VM.PowerMgmt`、`VM.Snapshot`、`VM.Console` 等能力并动态控制前端按钮；自签名证书兼容开关（`PVE_TLS_INSECURE` / 主机级 `tlsInsecure`）仅作用于对应 PVE 连接的独立 `https.Agent` / `tls.connect`，绝不污染全局 `NODE_TLS_REJECT_UNAUTHORIZED`。
+### 5. Proxmox VE (PVE) 精选四标签全控平面、零依赖 VNC 与原生 Web 终端
+- **四标签精选个人 HomeLab 控制平面**（刻意聚焦高频个人运维，不堆砌冷门企业级集群/Ceph 干扰项）：
+  - **虚拟机与容器**：支持多 PVE 主机自由切换/聚合（SQLite `pve_hosts` 表持久化，兼容 `PVE_URL` 引导回退）、卡片/列表双视图、内联可编辑 `🛡 核心保护` 锁、快捷电源操作、原生 VNC 与 LXC Shell；内置 4 子标签页单实例详情抽屉——**概览与监控**（含 PCI 直通 `hostpci` 解析、Guest Agent / 静态 IP 回退与 `1h/24h/7d/30d` 多时间范围 RRD 曲线）、**资源配置**（CPU、内存、开机自启 `onboot`、CDROM ISO 挂载、`net0` 网桥/VLAN/链路调整与磁盘在线扩容 `+NG`）、**快照管理**（含可选 `vmstate` 创建、回滚、删除）与**备份与克隆**（单机 `vzdump`、自动分配 VMID 克隆、双重校验销毁）。
+  - **存储与外置盘**：内置多类型外置存储挂载向导（`SMB/CIFS`、`NFS`、`PBS`、`本地目录`）并支持远端共享自动扫描；支持存储池启停、内容类型调整与安全移除（后端硬禁止删除 `local` / `local-lvm` 内置存储）；配备存储内容浏览器（`ISO` / `CT 模板` / `备份包` / `虚拟磁盘`）并支持直接通过 URL 拉取 ISO / 模板至存储池。
+  - **备份与计划**：支持按需触发单机 `vzdump` 备份、集群定时备份计划 CRUD（映射 `/cluster/backup`，支持内联启停与保留策略 `prune-backups`）以及全局备份包归档还原；还原默认安全落至集群自动分配的新 VMID，仅在显式勾选覆盖且通过核心保护锁 + 精确实例名二次校验后才允许覆盖原实例。
+  - **宿主机运维**：提供宿主机 `1h/24h/7d/30d` RRD 性能曲线、只读物理磁盘 S.M.A.R.T 健康卡片、精选 7 个核心服务（`pveproxy`、`pvedaemon`、`pvestatd`、`pve-cluster`、`sshd`、`cron`、`corosync`）状态巡检与受控重启、只读 APT 更新预览与列表刷新、可点击实时任务日志流抽屉（支持中止运行中任务），以及**零依赖原生 Web 终端（宿主机 & LXC Shell）**。
+- **零依赖安全 VNC 与原生 Web 终端**：前端内置纯 ES Module RFB 3.8 Canvas 客户端（`public/js/vnc-client.js`）与轻量 ANSI 终端客户端（`public/js/term-client.js`，完整支持 `termproxy` 帧协议与窗口自适应），严格满足 `script-src 'self'` CSP；后端原生 `node:tls`/`node:net` 代理（`server/vnc-proxy.mjs`）统一执行严格 CSWSH 同源校验、活跃会话 Cookie 绑定、30 秒一次性令牌与 15 分钟空闲断流，并在终端握手阶段由**服务端直接注入票据认证帧并剥离上游 `OK` 确认帧**，**API Token、VNC/Terminal Ticket 与内网 PVE 地址全程不触达浏览器**。
+- **后端硬安全锁与作用域 TLS 隔离**：后端自动经 `/api2/json/access/permissions` 探测 10 项细粒度 ACL 能力动态启停按钮，同时强制执行四道防误触硬边界——**核心保护锁（`protectedVmids` + 精确实例名）**、**销毁精确名称校验**、**内置存储 `local`/`local-lvm` 删除拦截**与**7 核心服务重启白名单**；`tlsInsecure` 仅作用于单台 PVE 主机独立连接，绝不污染全局 `NODE_TLS_REJECT_UNAUTHORIZED`。总览告警中心自动汇总节点高内存水位（`>= 90%`）、存储池离线与近期失败任务。
 
 ### 6. 统一异常与安全日志中心（`security_events`）
 - **跨模块异常与攻击统一汇聚**：自动聚合 **WAF 攻击拦截（ModSecurity CRS 403/400/429）**、**OpenLucky 反代 4xx/5xx 报错**、**登录暴破（429）与认证失败**、**VPS 定时探针离线**、**订阅设备/配额风控拦截** 及 **SSL 证书续签失败**；查询路径中的 `token`、`password`、`secret`、`api_key` 等敏感参数自动脱敏为 `[redacted]`。
@@ -76,7 +78,7 @@ flowchart TB
     Guard["安全入口闸门 (路径穿越/点文件/CSRF 同源/严格 CSP)"]
     Auth["鉴权中心 (scrypt / Session / OIDC PKCE & id_token 校验 / Token / ForwardAuth)"]
     SubEngine["Clash YAML 构建、设备门控与熔断引擎 (clash-builder.mjs)"]
-    VncProxy["零依赖 VNC WebSocket 代理 (vnc-proxy.mjs / CSWSH & 30s 单次令牌)"]
+    VncProxy["零依赖 VNC / 终端 WebSocket 代理 (vnc-proxy.mjs / CSWSH & 30s 单次令牌)"]
     Scheduler["后台调度器 (60s 维护与日志清理 / 5m 异常汇聚 / TCP 探针 / 6h SSL 续订守护)"]
     SQLite[("原生 SQLite WAL (含 security_events / subscription_devices / pve_hosts)")]
     BackupStore[("本地快照目录 (backups/openlucky, 保留 30 份)")]
@@ -87,7 +89,7 @@ flowchart TB
     Headscale["Headscale 控制平面 (v0.23 - v0.29+)"]
     OpenLucky["OpenLucky 反代网关 (v0.1.0)"]
     WAF["边缘 WAF (ModSecurity + OWASP CRS / 受控 Sync Hook / 只读 routes.json)"]
-    PVE["Proxmox VE 多主机集群 (API Token / 作用域 TLS / vncwebsocket)"]
+    PVE["Proxmox VE 多主机集群 (API Token / 作用域 TLS / vncwebsocket & termproxy)"]
     VPSNodes["VPS 代理节点 (TCP 探针 / 3x-ui / Xray Stats / Webhook)"]
   end
 
@@ -114,7 +116,7 @@ flowchart TB
   Guard <-->|Session Cookie + X-OpenLucky| OpenLucky
   Guard <-->|受控 HTTP Hook + 只读路由表 (无 docker.sock)| WAF
   Guard <-->|PVEAPIToken + 核心节点保护锁| PVE
-  VncProxy <-->|PVEAPIToken + vncTicket (原生 TLS/Net)| PVE
+  VncProxy <-->|PVEAPIToken + 服务端票据注入 (原生 TLS/Net)| PVE
   Guard <-->|节点适配器| VPSNodes
 ```
 
@@ -182,7 +184,7 @@ npm test
 
 设置 `DEMO_MODE=true` 后，HomeNet Hub 无需连接真实的 Headscale、OpenLucky、WAF、Proxmox VE 或外部 VPS 即可开箱体验全部核心流程：
 - 自动使用 RFC 5737 保留测试网段（`192.0.2.0/24`、`198.51.100.0/24`、`203.0.113.0/24`）与 `example.com` 占位域名初始化演示 VPS 节点、订阅、在线设备、24 小时 / 7 天流量曲线以及涵盖 10 天前永久归档攻击事件的演示安全日志。
-- Headscale、OpenLucky、WAF 与 Proxmox VE 适配器自动切换为可交互的内存模拟后端，支持创建 Pre-Auth Key、审批路由、增删反代规则、每规则一键开关 WAF、触发写前快照、模拟 SSL 自动续签，以及体验 PVE 虚拟机/容器电源与快照管理、受保护 VMID 二次解锁和原生 VNC 控制台握手。
+- Headscale、OpenLucky、WAF 与 Proxmox VE 适配器自动切换为可交互的内存模拟后端，支持创建 Pre-Auth Key、审批路由、增删反代规则、每规则一键开关 WAF、触发写前快照、模拟 SSL 自动续签，以及完整体验 PVE 四标签控制平面（电源/资源配置/在线扩容/快照/克隆/销毁、外置存储挂载与 ISO 拉取、定时备份与安全还原、核心服务重启、实时任务日志、核心保护锁与原生 VNC / 交互式 Demo Web 终端）。
 - **生产部署请务必将 `DEMO_MODE=false`**（默认值），避免使用演示数据。
 
 ---
@@ -313,23 +315,36 @@ WAF_SYNC_TOKEN=change-me-waf-sync-token
 - **动态全量开关模式（配置 `WAF_SYNC_URL`）**：支持对任意 OpenLucky 反代规则一键开启/关闭 WAF，后端按零中断顺序调用受控同步 Hook（`Authorization: Bearer <WAF_SYNC_TOKEN>`）并校验域名与真实上游，杜绝 Nginx 配置注入与 WAF 自环；同时后台每 5 分钟通过同源 `GET /logs?hours=24` 拉取 WAF 拦截日志并永久归档至 `security_events`。
 - **只读降级模式（仅配置 `WAF_ROUTES_FILE`）**：未配置 `WAF_SYNC_URL` 时，仍可在控制台识别已接入 WAF 的规则并展示真实后端，且仅允许对 `WAF_ROUTES_FILE` 中已预先登记的域名执行安全切换（`readonly-existing`）。
 
-### Proxmox VE (PVE) 多主机与安全 VNC 控制台接入
+### Proxmox VE (PVE) 多主机全控平面、VNC 与 Web 终端接入
 
-HomeNet Hub 支持 **Web UI 多主机动态配置（持久化至 SQLite `pve_hosts` 表）** 与 **环境变量单主机引导** 两种接入方式，无需开放 PVE 管理端口到公网：
+HomeNet Hub 支持 **Web UI 多主机动态配置（持久化至 SQLite `pve_hosts` 表）** 与 **环境变量单主机引导** 两种接入方式，无需开放 PVE 管理端口到公网。
 
-1. **在 Proxmox VE 宿主机创建最小权限 API Token（推荐开启 Privilege Separation）**：
+1. **在 Proxmox VE 宿主机创建 API Token（按安全偏好任选其一）**：
+
+   - **方案 A：最小权限细粒度自定义角色（推荐，开启 `--privsep 1`）**  
+     可按需仅授予基础只读/电源权限，或授予完整四标签运维所需权限集（系统自动经 `/api2/json/access/permissions` 探测能力并动态控制前端功能入口）：
 
 ```bash
-# 1) 创建专用只读/运维最小权限角色（按需裁剪，若仅监控可只授予 Sys.Audit,VM.Audit,Datastore.Audit）
-pveum role add HomeNetHub -privs "Sys.Audit,VM.Audit,VM.PowerMgmt,VM.Snapshot,VM.Console,Datastore.Audit"
-# 2) 为指定用户创建独立 API Token（记录返回的一次性 Secret）
+# 完整四标签运维角色（若仅需监控/电源/VNC，可自行裁剪为 Sys.Audit,VM.Audit,VM.PowerMgmt,VM.Snapshot,VM.Console,Datastore.Audit）
+pveum role add HomeNetHub -privs "Sys.Audit,Sys.Console,Sys.Modify,VM.Audit,VM.PowerMgmt,VM.Snapshot,VM.Console,VM.Config.Options,VM.Config.CPU,VM.Config.Memory,VM.Config.Disk,VM.Config.CDROM,VM.Config.Network,VM.Backup,VM.Allocate,VM.Clone,Datastore.Audit,Datastore.Allocate,Datastore.AllocateSpace"
 pveum user token add user@pam homenet --privsep 1
-# 3) 将角色授予该 Token
 pveum aclmod / -token 'user@pam!homenet' -role HomeNetHub
 ```
 
+   - **方案 B：个人 HomeLab 全管理 Token（`root@pam!homenet` / `Administrator`，开箱即用）**  
+     适合单人独占 HomeLab 省去细粒度 ACL 维护，一步解锁全部控制能力（包括宿主机 `termproxy` Shell 与外置存储挂载）：
+
+```bash
+# 创建与 root@pam 同权的全管理 Token（--privsep 0；或启用 --privsep 1 后显式授予 Administrator 角色）
+pveum user token add root@pam homenet --privsep 0
+# 若开启 --privsep 1：
+# pveum aclmod / -token 'root@pam!homenet' -role Administrator
+```
+
+   > **纵深防护说明**：即便采用方案 B 的全管理 Token，HomeNet Hub 控制台也刻意**仅暴露精选个人 HomeLab 高频操作**（不暴露冷门企业级集群破坏面），并在后端强制执行四道硬安全锁：**`🛡 核心保护` 锁（保护节点关机/断电/重启/重置/挂起/回滚/销毁/覆盖还原必须二次输入精确实例名）**、**不可逆销毁精确名称校验**、**禁止删除内置存储 `local`/`local-lvm`**，以及**宿主机服务重启 7 项白名单约束**。
+
 2. **方式 A：在 Web 控制台管理多台 PVE 主机（推荐）**：
-   - 登录控制台进入 **虚拟机 PVE** 视图，点击「管理 PVE 主机」即可新增多台独立 PVE 节点/集群，逐台配置 `URL`、`API Token`、`自签名 TLS 开关`、`外链地址`、`受保护 VMID 列表` 与 `静态 IP 提示映射`，保存前支持一键连通性与权限探测。
+   - 登录控制台进入 **虚拟机 PVE** 视图，点击「管理 PVE 主机」即可新增多台独立 PVE 节点/集群，逐台配置 `URL`、`API Token`、`自签名 TLS 开关`、`外链地址`、`受保护 VMID 列表` 与 `静态 IP 提示映射`，保存前支持一键连通性与 10 项 ACL 权限探测；日常亦可在实例卡片或详情抽屉直接一键切换 `🛡 核心保护` 锁。
    - 列表与接口仅展示脱敏 Token 掩码（如 `user@pam!homenet=****`），编辑主机时留空 Token 字段将自动保留原有密钥。
 
 3. **方式 B：通过 `.env` 与只读密钥文件引导默认主机**：
@@ -349,13 +364,13 @@ PVE_API_TOKEN_FILE=/run/secrets/pve_api_token
 PVE_TLS_INSECURE=false
 # 可选：PVE 原生控制台快捷外链
 PVE_PUBLIC_URL=https://pve.example.com
-# 核心节点保护锁：对列表中的 VMID 执行关机/断电/重启/重置/挂起/回滚需二次输入精确实例名解锁
+# 核心节点保护锁：对列表中的 VMID 执行关机/断电/重启/重置/挂起/回滚/销毁/覆盖还原需二次输入精确实例名解锁
 PVE_PROTECTED_VMIDS=100,101
 # 可选：QEMU Guest Agent 不可用时的静态 IP 显示提示
 PVE_VM_IP_HINTS=100=10.0.0.2,101=10.0.0.11
 ```
 
-> 提示：当数据库 `pve_hosts` 表尚为空时，系统自动以虚拟节点 `env_default` 载入上述环境变量；一旦通过 Web UI 编辑 `env_default` 或新增其他主机，配置将自动平滑物化至 `pve_hosts` 表。若需经反向代理使用原生 VNC 控制台，请确保反代针对 `/api/pve/vnc-ws/` 正常转发 HTTP `Upgrade` / `Connection` 头部。
+> 提示：当数据库 `pve_hosts` 表尚为空时，系统自动以虚拟节点 `env_default` 载入上述环境变量；一旦通过 Web UI 编辑 `env_default` 或新增其他主机，配置将自动平滑物化至 `pve_hosts` 表。若需经反向代理使用原生 VNC 或 Web 终端，请确保反代针对 `/api/pve/vnc-ws/` 与 `/api/pve/term-ws/` 正常转发 HTTP `Upgrade` / `Connection` 头部。
 
 ---
 
@@ -367,8 +382,8 @@ HomeNet Hub 默认按生产自托管暴露面完成红队安全加固，关键�
 | --- | --- | --- |
 | **同源 CSRF 防护** | 所有变更类请求（非 `GET/HEAD/OPTIONS`）强制核验 `Origin` / `Referer` 与允许同源集合匹配，拦截 `Origin: null` 与跨站伪造；仅豁免机对机 `POST /api/webhook/usage` 及非 Cookie 显式 Token 调用 | `verifyCsrfOrigin()` (`server/http-utils.mjs`) |
 | **严格 CSP 与零内联脚本** | HTML 页面强制 `script-src 'self'`、`connect-src 'self' ws: wss:`、`object-src 'none'`、`frame-src 'none'`、`frame-ancestors 'none'`、`base-uri 'self'`、`form-action 'self'`；首屏防闪烁主题逻辑抽离至 `/js/theme-init.js`；API 响应统一 `default-src 'none'` 并附带 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy`、`Permissions-Policy` | `HTML_CSP` / `API_CSP` / `SECURITY_HEADERS` (`server/http-utils.mjs`)、`public/js/theme-init.js` |
-| **VNC 代理防 CSWSH 劫持与凭据隔离** | WebSocket 升级（`/api/pve/vnc-ws/:token`）强制校验严格同源 `Origin`（拒绝缺失、`Origin: null` 与跨站源）、有效 `homenet_session` Cookie 与 30 秒一次性短时令牌（仅限浏览器会话 Cookie 签发，恒定时间绑定当前会话并在升级瞬间销毁防重放）；15 分钟空闲超时自动断流；`PVE_API_TOKEN`、`vncTicket` 与内网 `PVE_URL` 绝不下发浏览器 | `VncProxyManager` (`server/vnc-proxy.mjs`)、`routes/pve.mjs` |
-| **PVE 核心节点保护锁与作用域 TLS 隔离** | 对 `protectedVmids` 内实例执行 `shutdown`/`stop`/`reboot`/`reset`/`suspend` 或快照 `rollback` 时，强制校验 `forceProtected=true` 且 `confirmVmName` 精确匹配实例名（失败返 `403 protected_vm_locked`）；`tlsInsecure` 严格限定于单台 PVE 主机的专用 `https.Agent`/`tls.connect`，绝不修改全局 `NODE_TLS_REJECT_UNAUTHORIZED` | `_assertProtectedLock()`、`PveAdapter` (`server/adapters/pve.mjs`)、`VncProxyManager` |
+| **VNC / 终端代理防 CSWSH 劫持与凭据隔离** | WebSocket 升级（`/api/pve/vnc-ws/:token` 与 `/api/pve/term-ws/:token`）强制校验严格同源 `Origin`（拒绝缺失、`Origin: null` 与跨站源）、有效 `homenet_session` Cookie 与 30 秒一次性短时令牌（仅限浏览器会话 Cookie 签发，恒定时间绑定会话与端点类型并在升级瞬间销毁防重放）；终端认证帧 `<user>:<ticket>\n` 由服务端注入并剥离初始 `OK` 帧，15 分钟空闲断流；`PVE_API_TOKEN`、`vncTicket`/`termTicket` 与内网 `PVE_URL` 绝不下发浏览器 | `VncProxyManager` (`server/vnc-proxy.mjs`)、`routes/pve.mjs` |
+| **PVE 四道后端硬安全锁与作用域 TLS 隔离** | 对 `protectedVmids` 执行破坏性电源操作、快照回滚、销毁或覆盖还原强制校验 `forceProtected=true` + 精确 `confirmVmName`（失败返 `403 protected_vm_locked`）；任何销毁均要求精确实例名；硬禁止删除内置存储 `local`/`local-lvm`；宿主机服务重启强限 7 项核心服务白名单；`tlsInsecure` 严格限定于单台 PVE 专用连接，绝不修改全局 `NODE_TLS_REJECT_UNAUTHORIZED` | `_assertProtectedLock()`、`PveAdapter` (`server/adapters/pve.mjs`)、`VncProxyManager` |
 | **OIDC Open Redirect 与 `id_token` 校验** | `sanitizeNextPath()` 在登录发起与回调跳转双向阻断 `//evil.com`、`/\evil.com`、`/%5cevil.com`、外链与控制字符；`handleOidcCallback()` 严格校验 `state`、`id_token` 格式与 `nonce`、`iss`、`aud`、`exp`、`nbf`（±60s 偏移）及 Discovery 端点 URL 合法性 | `sanitizeNextPath()`、`AuthManager` (`server/auth.mjs`) |
 | **路径穿越、双斜杠与点文件拦截** | 入口层拦截 `\0`、`%00`、`\`、`%5c`、`..`、`%2e%2e`，解析前折叠多斜杠防 `//api/*` 绕过，`/api/` 闸门大小写不敏感；静态资源拒绝一切 `.` 开头点文件/隐藏目录并经 `fs.realpathSync()` 阻断符号链接逃逸 | `hasForbiddenRawPath()` (`server/index.mjs`)、`serveStaticFile()` (`server/http-utils.mjs`) |
 | **`TRUSTED_PROXY_IPS` 防伪造** | 仅当 TCP 直连对端 IP 精确命中 `TRUSTED_PROXY_IPS` 白名单时，才采信 `X-Forwarded-For`、`X-Real-IP`、`X-Forwarded-Host` 及 `TRUSTED_PROXY_HEADER`，防止伪造源 IP 绕过登录限速或伪造 ForwardAuth 身份 | `isTrustedProxyIp()`、`getClientIp()` (`server/http-utils.mjs`)、`authenticateRequest()` (`server/auth.mjs`) |
@@ -488,7 +503,7 @@ curl -X POST "https://hub.example.com/api/webhook/usage" \
 | `PVE_API_TOKEN_FILE` | 空（示例 `/run/secrets/pve_api_token`） | 否 | 存放 Proxmox VE API Token 的只读文件路径，优先级高于 `PVE_API_TOKEN` |
 | `PVE_TLS_INSECURE` | `false` | 否 | 仅对 PVE 自签名证书场景设为 `true`（作用域严格限定于 PVE 专用 TLS 连接，绝不影响全局证书校验） |
 | `PVE_PUBLIC_URL` | 空（示例 `https://pve.example.com`） | 否 | 可选 Proxmox VE 原生 Web 控制台外链地址 |
-| `PVE_PROTECTED_VMIDS` | 空（示例 `100,101`） | 否 | 逗号分隔的受保护 VMID 列表，防误触关机/断电/重启/重置/挂起/快照回滚（操作需二次输入精确实例名解锁） |
+| `PVE_PROTECTED_VMIDS` | 空（示例 `100,101`） | 否 | 逗号分隔的受保护 VMID 列表，防误触关机/断电/重启/重置/挂起/快照回滚/销毁/覆盖还原（操作需二次输入精确实例名解锁） |
 | `PVE_VM_IP_HINTS` | 空（示例 `100=10.0.0.2,101=10.0.0.11`） | 否 | 可选静态 IP 显示提示映射（`VMID=IP`，逗号分隔），当 QEMU Guest Agent 不可用时作为展示兜底 |
 
 > 附注：后端还支持内部调试开关 `ENABLE_SCHEDULER`（默认 `true`，单元测试可设为 `false` 禁用后台定时器）及 `OIDC_ENABLED` 显式开关。
