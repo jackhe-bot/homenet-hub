@@ -603,17 +603,26 @@ export function bindSegmentedIndicators(rootEl = document) {
  * Popover Menu Binder (Viewport-Safe, Click-Outside & ESC Close)
  * ============================================================================ */
 let activePopoverMenu = null;
+let activePopoverTrigger = null;
 let globalPopoverBound = false;
 
-function closeAllPopovers(exceptMenu = null) {
+function closeAllPopovers(exceptMenu = null, { restoreFocus = false } = {}) {
+  const prevTrigger = !exceptMenu ? activePopoverTrigger : null;
   document.querySelectorAll('.popover-menu.open').forEach((menu) => {
     if (menu !== exceptMenu) {
       menu.classList.remove('open', 'align-left', 'open-up');
+      menu.style.removeProperty('max-height');
       const wrap = menu.closest('.popover-wrap');
       wrap?.querySelector('[data-popover-trigger]')?.setAttribute('aria-expanded', 'false');
     }
   });
-  if (!exceptMenu) activePopoverMenu = null;
+  if (!exceptMenu) {
+    activePopoverMenu = null;
+    activePopoverTrigger = null;
+    if (restoreFocus && prevTrigger && document.contains(prevTrigger)) {
+      prevTrigger.focus({ preventScroll: true });
+    }
+  }
 }
 
 function ensureGlobalPopoverListeners() {
@@ -628,9 +637,14 @@ function ensureGlobalPopoverListeners() {
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && activePopoverMenu) {
-      closeAllPopovers();
+      e.preventDefault();
+      closeAllPopovers(null, { restoreFocus: true });
     }
   });
+  window.addEventListener('resize', () => closeAllPopovers());
+  window.addEventListener('scroll', (e) => {
+    if (activePopoverMenu && !activePopoverMenu.contains(e.target)) closeAllPopovers();
+  }, true);
 }
 
 export function bindPopoverMenus(rootEl = document) {
@@ -655,29 +669,39 @@ export function bindPopoverMenus(rootEl = document) {
 
       if (willOpen) {
         menu.classList.remove('align-left', 'open-up');
+        menu.style.removeProperty('max-height');
         menu.classList.add('open');
         trigger.setAttribute('aria-expanded', 'true');
         activePopoverMenu = menu;
+        activePopoverTrigger = trigger;
 
-        // Clamp against viewport edges
-        const rect = menu.getBoundingClientRect();
-        if (rect.left < 10) {
+        // Measure unscaled layout size against viewport edges
+        const trigRect = trigger.getBoundingClientRect();
+        const menuW = menu.offsetWidth || menu.getBoundingClientRect().width;
+        const menuH = menu.offsetHeight || menu.getBoundingClientRect().height;
+        const spaceBelow = window.innerHeight - trigRect.bottom - 12;
+        const spaceAbove = trigRect.top - 12;
+
+        if (trigRect.right - menuW < 10 && trigRect.left + menuW <= window.innerWidth - 10) {
           menu.classList.add('align-left');
         }
-        if (rect.bottom > window.innerHeight - 12 && trigger.getBoundingClientRect().top > rect.height + 16) {
+        const openUp = spaceBelow < menuH + 6 && spaceAbove > spaceBelow;
+        if (openUp) {
           menu.classList.add('open-up');
         }
+        menu.style.maxHeight = `${Math.max(0, (openUp ? spaceAbove : spaceBelow) - 6)}px`;
       } else {
         menu.classList.remove('open', 'align-left', 'open-up');
         trigger.setAttribute('aria-expanded', 'false');
         activePopoverMenu = null;
+        activePopoverTrigger = null;
       }
     });
 
     menu.addEventListener('click', (e) => {
-      if (e.target?.closest?.('.popover-item')) {
-        closeAllPopovers();
-      }
+      const item = e.target?.closest?.('.popover-item');
+      if (!item || item.disabled || item.getAttribute('aria-disabled') === 'true') return;
+      closeAllPopovers();
     });
   });
 }

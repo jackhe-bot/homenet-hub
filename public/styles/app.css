@@ -1071,6 +1071,10 @@ textarea:focus-visible {
   transition: transform 240ms var(--spring-spatial), box-shadow 240ms var(--ease-effects), border-color 180ms ease;
 }
 
+.bento-card:has(.popover-menu.open) {
+  z-index: 60;
+}
+
 .bento-card.interactive {
   cursor: pointer;
 }
@@ -1293,8 +1297,10 @@ textarea:focus-visible {
   top: calc(100% + 6px);
   right: 0;
   min-width: 176px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
   padding: 6px;
-  border-radius: 16px;
+  border-radius: 14px;
   border: 1px solid var(--border);
   background: var(--bg-glass-strong);
   backdrop-filter: var(--glass-blur);
@@ -1328,35 +1334,117 @@ textarea:focus-visible {
   animation: popoverIn 180ms var(--spring-snappy);
 }
 
+.popover-menu.open.open-up {
+  animation: popoverInUp 180ms var(--spring-snappy);
+}
+
 @keyframes popoverIn {
   from { opacity: 0; transform: scale(0.95) translateY(-4px); }
   to { opacity: 1; transform: scale(1) translateY(0); }
 }
 
+@keyframes popoverInUp {
+  from { opacity: 0; transform: scale(0.95) translateY(4px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+.popover-group-label {
+  padding: 5px 10px 3px;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+  user-select: none;
+}
+
 .popover-item {
   width: 100%;
-  padding: 8px 11px;
-  border-radius: 10px;
+  min-height: 34px;
+  padding: 7px 10px;
+  border-radius: 9px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   font-size: 12.5px;
   font-weight: 500;
+  line-height: 1.3;
   color: var(--text-primary);
   text-align: left;
   white-space: nowrap;
   transition: background 120ms ease, color 120ms ease;
 }
 
-.popover-item:hover {
+.popover-item svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  display: block;
+}
+
+.popover-item-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+}
+
+.popover-item-icon svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.popover-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.popover-item-ext {
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.popover-item:hover:not(:disabled) {
   background: var(--bg-hover);
+}
+
+.popover-item:hover:not(:disabled) .popover-item-icon {
+  color: var(--text-primary);
+}
+
+.popover-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background: var(--bg-hover);
+}
+
+.popover-item:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .popover-item.danger {
   color: var(--danger-text);
 }
 
-.popover-item.danger:hover {
+.popover-item.danger .popover-item-icon {
+  color: currentColor;
+}
+
+.popover-item.danger:hover:not(:disabled) {
+  background: var(--danger-dim);
+}
+
+.popover-item.danger:focus-visible {
+  outline-color: var(--danger);
   background: var(--danger-dim);
 }
 
@@ -6069,12 +6157,12 @@ textarea:focus-visible {
   flex-wrap: wrap;
 }
 
-/* VM / LXC Bento Card */
+/* VM / LXC Bento Card (CVM-Inspired Hierarchy with HomeNet Tokens) */
 .pve-vm-card {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 18px 20px;
+  gap: 12px;
+  padding: 16px 18px;
 }
 
 .pve-vm-card.is-protected {
@@ -6082,7 +6170,12 @@ textarea:focus-visible {
 }
 
 .pve-vm-card.is-stopped {
-  opacity: 0.88;
+  opacity: 0.9;
+}
+
+.pve-vm-card:has(.popover-menu.open) {
+  z-index: 65;
+  opacity: 1;
 }
 
 .pve-vm-head {
@@ -6100,6 +6193,11 @@ textarea:focus-visible {
   flex: 1;
 }
 
+.pve-vm-identity {
+  min-width: 0;
+  flex: 1;
+}
+
 .pve-vm-name-row {
   display: flex;
   align-items: center;
@@ -6109,11 +6207,11 @@ textarea:focus-visible {
 
 .pve-vmid-tag {
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
   padding: 1px 6px;
-  border-radius: 7px;
+  border-radius: 6px;
   background: var(--bg-tonal);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   flex-shrink: 0;
 }
@@ -6123,46 +6221,94 @@ textarea:focus-visible {
   font-weight: 700;
   letter-spacing: -0.015em;
   color: var(--text-primary);
+  line-height: 1.3;
 }
 
 .pve-vm-sub-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
   margin-top: 4px;
+}
+
+.pve-vm-type-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+}
+
+.pve-vm-type-tag.is-qemu {
+  background: var(--accent-dim);
+  color: var(--accent-text);
+}
+
+.pve-vm-type-tag.is-lxc {
+  background: var(--teal-dim);
+  color: var(--teal-text);
+}
+
+.pve-vm-node-tag {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.pve-vm-dot-sep {
+  color: var(--border-strong);
+  font-size: 10px;
+  user-select: none;
 }
 
 .pve-protected-badge {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 1.5px 7px;
+  gap: 3px;
+  padding: 1px 6px;
   border-radius: var(--radius-pill);
   background: var(--danger-dim);
   border: 1px solid var(--danger-border);
   color: var(--danger-text);
-  font-size: 10.5px;
-  font-weight: 700;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.35;
   white-space: nowrap;
 }
 
 .pve-protected-badge svg {
-  width: 11px;
-  height: 11px;
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+}
+
+.pve-vm-status-badge {
+  flex-shrink: 0;
+  padding: 2.5px 8px;
+  font-size: 11px;
 }
 
 .pve-vm-telemetry {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 14px;
+  padding: 12px 13px;
+}
+
+.pve-vm-meters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .pve-metric-row {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .pve-metric-head {
@@ -6172,6 +6318,68 @@ textarea:focus-visible {
   gap: 8px;
   font-size: 11.5px;
   color: var(--text-secondary);
+}
+
+.pve-metric-head .mono {
+  color: var(--text-primary);
+  font-weight: 550;
+  font-size: 11.5px;
+}
+
+/* Structured Key-Value Instance Spec Summary (CVM Card Pattern) */
+.pve-spec-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.pve-spec-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pve-spec-cell.is-full {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.pve-spec-label {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.pve-spec-val {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pve-spec-val.is-muted {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.pve-vm-tags-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .pve-meta-chips {
@@ -6196,7 +6404,8 @@ textarea:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  max-width: 100%;
+  font-size: 11.5px;
   font-weight: 600;
   padding: 2px 8px;
   border-radius: var(--radius-pill);
@@ -6209,6 +6418,7 @@ textarea:focus-visible {
 .pve-ip-chip svg {
   width: 11px;
   height: 11px;
+  flex-shrink: 0;
 }
 
 .pve-ip-chip:hover {
@@ -6220,18 +6430,48 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
   margin-top: auto;
-  padding-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .pve-card-actions-left,
 .pve-card-actions-right {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+
+.pve-card-footer .btn-sm {
+  padding: 0 9px;
+}
+
+.pve-card-footer .btn-icon.btn-sm {
+  width: 30px;
+  padding: 0;
+}
+
+/* Scoped PVE Guest More Menu */
+.popover-menu.pve-guest-menu {
+  width: 226px;
+  min-width: 220px;
+  max-width: min(240px, calc(100vw - 20px));
+}
+
+/* Compact Table Band Popover Overflow Guard */
+.pve-table-band {
+  overflow: visible;
+}
+
+.pve-table-band:has(.popover-menu.open) {
+  z-index: 45;
+}
+
+.pve-table-band .table-wrap:has(.popover-menu.open) {
+  overflow: visible;
 }
 
 /* Core Protection Lock Modal Banner */

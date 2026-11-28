@@ -77,6 +77,8 @@ const ICONS = {
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>',
   play:
     '<svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+  pause:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>',
   reboot:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>',
   more:
@@ -1614,53 +1616,132 @@ export async function renderView(containerEl, ctx = {}) {
     const isPaused = ['paused', 'suspended'].includes(String(vm.status || '').toLowerCase());
     const isQemu = String(vm.type || 'qemu').toLowerCase() === 'qemu';
     const key = `${vm.node}:${vm.type}:${vm.vmid}`;
-    const disabledPower = !caps.canPower ? 'disabled title="需要 VM.PowerMgmt 权限"' : '';
+    const isBusy = state.busyGuests.has(key);
+    const disabledPower = !caps.canPower
+      ? 'disabled title="需要 VM.PowerMgmt 权限"'
+      : isBusy
+        ? 'disabled title="正在执行操作，请稍候"'
+        : '';
+    const disabledBusy = isBusy ? 'disabled title="正在执行操作，请稍候"' : '';
     const disabledSnap = !caps.canSnapshot ? 'disabled title="需要 VM.Snapshot 权限"' : '';
+
+    const menuBtn = ({ icon, label, attrs = '', danger = false }) => `
+      <button type="button" class="popover-item ${danger ? 'danger' : ''}" role="menuitem" ${attrs}>
+        <span class="popover-item-icon" aria-hidden="true">${icon || ''}</span>
+        <span class="popover-item-label">${esc(label)}</span>
+      </button>
+    `;
+
+    // Normal instance lifecycle actions (separated from forced/destructive power actions)
+    const normalPowerItems = [];
+    if (isRunning) {
+      normalPowerItems.push(
+        menuBtn({
+          icon: ICONS.reboot,
+          label: '重启 (Reboot)',
+          attrs: `data-pve-power="reboot" data-guest-key="${esc(key)}" ${disabledPower}`,
+        })
+      );
+      if (isQemu) {
+        normalPowerItems.push(
+          menuBtn({
+            icon: ICONS.pause,
+            label: '挂起 (Suspend)',
+            attrs: `data-pve-power="suspend" data-guest-key="${esc(key)}" ${disabledPower}`,
+          })
+        );
+      }
+    } else if (isPaused) {
+      if (isQemu) {
+        normalPowerItems.push(
+          menuBtn({
+            icon: ICONS.play,
+            label: '恢复运行 (Resume)',
+            attrs: `data-pve-power="resume" data-guest-key="${esc(key)}" ${disabledPower}`,
+          })
+        );
+      }
+    } else {
+      normalPowerItems.push(
+        menuBtn({
+          icon: ICONS.play,
+          label: '开机 (Start)',
+          attrs: `data-pve-power="start" data-guest-key="${esc(key)}" ${disabledPower}`,
+        })
+      );
+    }
+
+    // Forced / high-risk power actions
+    const dangerPowerItems = [];
+    if (isRunning || isPaused) {
+      dangerPowerItems.push(
+        menuBtn({
+          icon: ICONS.power,
+          label: '强制断电 (Stop)',
+          attrs: `data-pve-power="stop" data-guest-key="${esc(key)}" ${disabledPower}`,
+          danger: true,
+        })
+      );
+      if (isQemu && isRunning) {
+        dangerPowerItems.push(
+          menuBtn({
+            icon: ICONS.bolt,
+            label: '硬件重置 (Reset)',
+            attrs: `data-pve-power="reset" data-guest-key="${esc(key)}" ${disabledPower}`,
+            danger: true,
+          })
+        );
+      }
+    }
+
+    const sections = [];
+    if (normalPowerItems.length) {
+      sections.push(`<div class="popover-group-label">实例状态</div>${normalPowerItems.join('')}`);
+    }
+    if (dangerPowerItems.length) {
+      sections.push(`<div class="popover-group-label">强制电源</div>${dangerPowerItems.join('')}`);
+    }
+    sections.push(`
+      <div class="popover-group-label">实例运维</div>
+      ${menuBtn({
+        icon: vm.protected ? ICONS.unlock : ICONS.shield,
+        label: vm.protected ? '取消核心保护' : '设为核心保护',
+        attrs: `data-pve-toggle-protect="${esc(key)}" ${disabledBusy}`,
+        danger: Boolean(vm.protected),
+      })}
+      ${menuBtn({
+        icon: ICONS.settings,
+        label: '调整配置与扩容',
+        attrs: `data-pve-open-config="${esc(key)}"`,
+      })}
+      ${menuBtn({
+        icon: ICONS.camera,
+        label: '快照管理',
+        attrs: `data-pve-open-snap="${esc(key)}" ${disabledSnap}`,
+      })}
+      ${menuBtn({
+        icon: ICONS.archive,
+        label: '备份与克隆',
+        attrs: `data-pve-open-backup="${esc(key)}"`,
+      })}
+    `);
+    if (publicHref) {
+      sections.push(`
+        <a class="popover-item" role="menuitem" href="${esc(publicHref)}" target="_blank" rel="noopener noreferrer">
+          <span class="popover-item-icon" aria-hidden="true">${ICONS.extLink}</span>
+          <span class="popover-item-label">在 PVE 原生打开</span>
+          <span class="popover-item-ext" aria-hidden="true">↗</span>
+        </a>
+      `);
+    }
 
     return `
       <div class="popover-wrap">
-        <button type="button" class="btn btn-ghost btn-icon btn-sm" data-popover-trigger aria-label="更多操作">
+        <button type="button" class="btn btn-ghost btn-icon btn-sm" data-popover-trigger aria-label="更多操作" title="更多操作">
           ${ICONS.more}
         </button>
-        <div class="popover-menu" role="menu">
-          ${
-            isRunning || isPaused
-              ? `<button type="button" class="popover-item danger" data-pve-power="stop" data-guest-key="${esc(key)}" ${disabledPower}>${ICONS.power}<span>强制断电 (Stop)</span></button>`
-              : `<button type="button" class="popover-item" data-pve-power="start" data-guest-key="${esc(key)}" ${disabledPower}>${ICONS.play}<span>开机 (Start)</span></button>`
-          }
-          ${
-            isQemu && isRunning
-              ? `<button type="button" class="popover-item danger" data-pve-power="reset" data-guest-key="${esc(key)}" ${disabledPower}>${ICONS.reboot}<span>硬件重置 (Reset)</span></button>`
-              : ''
-          }
-          ${
-            isQemu && isRunning
-              ? `<button type="button" class="popover-item" data-pve-power="suspend" data-guest-key="${esc(key)}" ${disabledPower}><span>挂起 (Suspend)</span></button>`
-              : ''
-          }
-          ${
-            isQemu && isPaused
-              ? `<button type="button" class="popover-item" data-pve-power="resume" data-guest-key="${esc(key)}" ${disabledPower}><span>恢复运行 (Resume)</span></button>`
-              : ''
-          }
-          <div class="popover-sep"></div>
-          <button type="button" class="popover-item ${vm.protected ? 'danger' : ''}" data-pve-toggle-protect="${esc(key)}">
-            ${vm.protected ? ICONS.unlock : ICONS.shield}<span>${vm.protected ? '取消核心保护' : '设为核心保护'}</span>
-          </button>
-          <button type="button" class="popover-item" data-pve-open-config="${esc(key)}">
-            ${ICONS.settings}<span>调整配置与扩容</span>
-          </button>
-          <button type="button" class="popover-item" data-pve-open-snap="${esc(key)}" ${disabledSnap}>
-            ${ICONS.camera}<span>快照管理</span>
-          </button>
-          <button type="button" class="popover-item" data-pve-open-backup="${esc(key)}">
-            ${ICONS.archive}<span>备份与克隆</span>
-          </button>
-          ${
-            publicHref
-              ? `<div class="popover-sep"></div><a class="popover-item" href="${esc(publicHref)}" target="_blank" rel="noopener noreferrer">${ICONS.extLink}<span>在 PVE 原生打开 ↗</span></a>`
-              : ''
-          }
+        <div class="popover-menu pve-guest-menu" role="menu">
+          ${sections.join('<div class="popover-sep"></div>')}
         </div>
       </div>
     `;
@@ -1678,6 +1759,7 @@ export async function renderView(containerEl, ctx = {}) {
             const isQemu = String(vm.type || 'qemu').toLowerCase() === 'qemu';
             const isLxc = !isQemu;
             const isRunning = String(vm.status || '').toLowerCase() === 'running';
+            const isPaused = ['paused', 'suspended'].includes(String(vm.status || '').toLowerCase());
             const st = guestStatusMeta(vm.status);
             const cpuPct = Math.max(0, Math.min(100, Number(vm.cpuPct) || 0));
             const memPct = Math.max(0, Math.min(100, Number(vm.memPct) || (vm.maxmem ? (vm.mem / vm.maxmem) * 100 : 0)));
@@ -1685,6 +1767,7 @@ export async function renderView(containerEl, ctx = {}) {
             const memBarCls = memPct >= 90 ? 'danger' : memPct >= 75 ? 'warn' : 'ok';
             const isBusy = state.busyGuests.has(key);
             const uptimeVal = vm.uptimeSec ?? vm.uptime ?? 0;
+            const uptimeDisplay = isRunning ? fmtUptime(uptimeVal) : isPaused ? '已挂起' : '已关机';
             const tags = Array.isArray(vm.tags)
               ? vm.tags.filter(Boolean)
               : typeof vm.tags === 'string'
@@ -1698,14 +1781,15 @@ export async function renderView(containerEl, ctx = {}) {
                     <span class="icon-tile sm ${isQemu ? 'tone-blue' : 'tone-teal'}" aria-hidden="true">
                       ${isQemu ? ICONS.vm : ICONS.lxc}
                     </span>
-                    <div style="min-width:0;">
+                    <div class="pve-vm-identity">
                       <div class="pve-vm-name-row">
-                        <span class="pve-vmid-tag mono">#${esc(vm.vmid)}</span>
                         <span class="pve-vm-name truncate" title="${esc(vm.name)}">${esc(vm.name || `VM ${vm.vmid}`)}</span>
+                        <span class="pve-vmid-tag mono">#${esc(vm.vmid)}</span>
                       </div>
                       <div class="pve-vm-sub-row">
-                        <span class="badge ${isQemu ? 'badge-accent' : 'badge-teal'}" style="padding:1px 7px;font-size:10.5px;">${isQemu ? 'QEMU' : 'LXC'}</span>
-                        <span class="muted mono" style="font-size:11px;">${esc(vm.node)}</span>
+                        <span class="pve-vm-type-tag ${isQemu ? 'is-qemu' : 'is-lxc'}">${isQemu ? 'QEMU' : 'LXC'}</span>
+                        <span class="pve-vm-dot-sep" aria-hidden="true">·</span>
+                        <span class="pve-vm-node-tag mono">${esc(vm.node)}</span>
                         ${
                           vm.protected
                             ? `<span class="pve-protected-badge" title="核心保护锁：执行关机/重启/回滚/销毁需手工输入名称确认">${ICONS.shield}<span>核心保护</span></span>`
@@ -1719,43 +1803,64 @@ export async function renderView(containerEl, ctx = {}) {
                       </div>
                     </div>
                   </div>
-                  <span class="badge badge-${st.badge}" style="flex-shrink:0;">
+                  <span class="badge badge-${st.badge} pve-vm-status-badge">
                     <span class="pulse-dot ${st.dot}"></span>
                     <span>${esc(st.label)}</span>
                   </span>
                 </div>
 
                 <div class="tonal-panel pve-vm-telemetry">
-                  <div class="pve-metric-row">
-                    <div class="pve-metric-head">
-                      <span>CPU</span>
-                      <span class="mono">${fmtPct(cpuPct)} · ${esc(vm.cpus || 1)} vCPU</span>
+                  <div class="pve-vm-meters">
+                    <div class="pve-metric-row">
+                      <div class="pve-metric-head">
+                        <span>CPU</span>
+                        <span class="mono">${fmtPct(cpuPct)} · ${esc(vm.cpus || 1)} vCPU</span>
+                      </div>
+                      <div class="progress-bar">
+                        <div class="progress-fill ${cpuBarCls}" style="width:${Math.round(cpuPct)}%;"></div>
+                      </div>
                     </div>
-                    <div class="progress-bar">
-                      <div class="progress-fill ${cpuBarCls}" style="width:${Math.round(cpuPct)}%;"></div>
+
+                    <div class="pve-metric-row">
+                      <div class="pve-metric-head">
+                        <span>内存</span>
+                        <span class="mono">${esc(fmtBytes(vm.mem))} / ${esc(fmtBytes(vm.maxmem))} (${Math.round(memPct)}%)</span>
+                      </div>
+                      <div class="progress-bar">
+                        <div class="progress-fill ${memBarCls}" style="width:${Math.round(memPct)}%;"></div>
+                      </div>
                     </div>
                   </div>
 
-                  <div class="pve-metric-row">
-                    <div class="pve-metric-head">
-                      <span>内存</span>
-                      <span class="mono">${esc(fmtBytes(vm.mem))} / ${esc(fmtBytes(vm.maxmem))} (${Math.round(memPct)}%)</span>
+                  <div class="pve-spec-grid">
+                    <div class="pve-spec-cell">
+                      <span class="pve-spec-label">分配磁盘</span>
+                      <span class="pve-spec-val mono" title="分配磁盘上限">${esc(fmtBytes(vm.maxdisk))}</span>
                     </div>
-                    <div class="progress-bar">
-                      <div class="progress-fill ${memBarCls}" style="width:${Math.round(memPct)}%;"></div>
+                    <div class="pve-spec-cell">
+                      <span class="pve-spec-label">运行时长</span>
+                      <span class="pve-spec-val mono ${!isRunning ? 'is-muted' : ''}" title="运行时长">${esc(uptimeDisplay)}</span>
+                    </div>
+                    <div class="pve-spec-cell is-full">
+                      <span class="pve-spec-label">IP 地址</span>
+                      ${
+                        vm.ipHint
+                          ? `<button type="button" class="pve-ip-chip mono" data-pve-copy-ip="${esc(vm.ipHint)}" title="点击复制 IP 地址"><span class="truncate">${esc(vm.ipHint)}</span> ${ICONS.copy}</button>`
+                          : '<span class="pve-spec-val is-muted mono">未配置</span>'
+                      }
                     </div>
                   </div>
 
-                  <div class="pve-meta-chips">
-                    <span class="pve-meta-chip mono" title="分配磁盘上限">磁盘 ${esc(fmtBytes(vm.maxdisk))}</span>
-                    <span class="pve-meta-chip mono" title="运行时长">${esc(isRunning ? fmtUptime(uptimeVal) : '已关机')}</span>
-                    ${
-                      vm.ipHint
-                        ? `<button type="button" class="pve-ip-chip mono" data-pve-copy-ip="${esc(vm.ipHint)}" title="点击复制 IP 地址">${esc(vm.ipHint)} ${ICONS.copy}</button>`
-                        : ''
-                    }
-                    ${tags.slice(0, 3).map((t) => `<span class="badge badge-neutral" style="padding:1px 7px;font-size:10.5px;">${esc(t)}</span>`).join('')}
-                  </div>
+                  ${
+                    tags.length
+                      ? `
+                        <div class="pve-vm-tags-row">
+                          ${tags.slice(0, 3).map((t) => `<span class="badge badge-neutral" style="padding:1px 7px;font-size:10.5px;">${esc(t)}</span>`).join('')}
+                          ${tags.length > 3 ? `<span class="muted mono" style="font-size:10.5px;">+${tags.length - 3}</span>` : ''}
+                        </div>
+                      `
+                      : ''
+                  }
                 </div>
 
                 <div class="pve-card-footer">
@@ -1783,15 +1888,6 @@ export async function renderView(containerEl, ctx = {}) {
                         `
                         : ''
                     }
-                    <button
-                      type="button"
-                      class="btn ${vm.protected ? 'btn-danger' : 'btn-ghost'} btn-icon btn-sm"
-                      data-pve-toggle-protect="${esc(key)}"
-                      title="${vm.protected ? '已开启核心保护锁，点击取消' : '设为核心保护节点，防误关机'}"
-                      aria-label="${vm.protected ? '取消核心保护' : '设为核心保护'}"
-                    >
-                      ${vm.protected ? ICONS.shield : ICONS.unlock}
-                    </button>
                   </div>
 
                   <div class="pve-card-actions-right">
@@ -1801,15 +1897,18 @@ export async function renderView(containerEl, ctx = {}) {
                           <button type="button" class="btn btn-tonal btn-sm" data-pve-power="shutdown" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''} title="${caps.canPower ? '发送 ACPI 优雅关机信号' : '需要 VM.PowerMgmt 权限'}">
                             ${isBusy ? ICONS.spinner : '优雅关机'}
                           </button>
-                          <button type="button" class="btn btn-tonal btn-icon btn-sm" data-pve-power="reboot" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''} title="${caps.canPower ? '重启' : '需要 VM.PowerMgmt 权限'}" aria-label="重启">
-                            ${ICONS.reboot}
-                          </button>
                         `
-                        : `
-                          <button type="button" class="btn btn-accent-outline btn-sm" data-pve-power="start" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''} title="${caps.canPower ? '启动虚拟机' : '需要 VM.PowerMgmt 权限'}">
-                            ${isBusy ? ICONS.spinner : ICONS.play}<span>开机</span>
-                          </button>
-                        `
+                        : isPaused && isQemu
+                          ? `
+                            <button type="button" class="btn btn-accent-outline btn-sm" data-pve-power="resume" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''} title="${caps.canPower ? '恢复运行' : '需要 VM.PowerMgmt 权限'}">
+                              ${isBusy ? ICONS.spinner : ICONS.play}<span>恢复</span>
+                            </button>
+                          `
+                          : `
+                            <button type="button" class="btn btn-accent-outline btn-sm" data-pve-power="start" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''} title="${caps.canPower ? '启动虚拟机' : '需要 VM.PowerMgmt 权限'}">
+                              ${isBusy ? ICONS.spinner : ICONS.play}<span>开机</span>
+                            </button>
+                          `
                     }
                     <button type="button" class="btn btn-ghost btn-sm" data-pve-open-detail="${esc(key)}">详情</button>
                     ${renderGuestPopoverHtml(vm, caps, publicHref)}
@@ -1828,7 +1927,7 @@ export async function renderView(containerEl, ctx = {}) {
     const publicHref = safeUrl(state.data?.publicUrl || '');
 
     stageEl.innerHTML = `
-      <section class="band-flush">
+      <section class="band-flush pve-table-band">
         <div class="table-wrap">
           <table class="data-table">
             <thead>

@@ -387,7 +387,8 @@ export function serveStaticFile(res, publicDir, requestRelPath) {
     ...SECURITY_HEADERS,
     'Content-Type': contentType,
     'Content-Length': data.length,
-    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+    // Entry points and modules have stable names, so revalidate after deployment.
+    'Cache-Control': ['.html', '.js', '.css'].includes(ext) ? 'no-cache' : 'public, max-age=3600',
   };
   if (ext === '.html') {
     headers['Content-Security-Policy'] = HTML_CSP;
