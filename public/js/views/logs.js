@@ -1,10 +1,11 @@
-import {auditTableHtml,bindAuditDetails} from '../audit-format.js';
-import {pageInfo,pagerHtml,bindPager} from '../pagination.js';
 /**
  * HomeNet Hub — Unified Security & Anomaly Logs Center
- * Apple Porcelain / Graphite Bento Layout · 7-Day Rolling / Permanent Attack Archive · Zero-IME-Break Search
+ * Apple iOS Liquid Glass Bento Layout · Top 5 Hosts & Status Code Insights ·
+ * Independent Exact-Host Chip · Tab-Aware Filters · 2-Step Clear Preview Drawer · Zero-IME-Break Search
  */
 
+import { auditTableHtml, bindAuditDetails } from '../audit-format.js';
+import { pageInfo, pagerHtml, bindPager } from '../pagination.js';
 import { apiGet, apiPost } from '../api.js';
 import {
   esc,
@@ -17,7 +18,6 @@ import {
   confirmAction,
   skeletonHtml,
   toast,
-  bindSegmentedIndicators,
 } from '../components.js';
 import { staggerReveal } from '../effects.js';
 
@@ -29,6 +29,8 @@ const CATEGORY_META = {
   auth_fail: { label: '登录失败', tone: 'warn' },
   cert: { label: '证书告警', tone: 'indigo' },
   system: { label: '系统告警', tone: 'neutral' },
+  infra_limit: { label: '节点与订阅风控', tone: 'indigo' },
+  auth_system: { label: '登录失败与系统告警', tone: 'teal' },
 };
 
 const SOURCE_LABELS = {
@@ -39,6 +41,13 @@ const SOURCE_LABELS = {
   sub: 'Sub',
   mesh: 'Mesh',
   scheduler: 'Scheduler',
+};
+
+const SEVERITY_LABELS = {
+  all: '全部级别',
+  danger: '严重',
+  warn: '告警',
+  info: '提示',
 };
 
 function statusToneForCode(code) {
@@ -76,22 +85,43 @@ function formatDuration(ms) {
   return `${n >= 10 ? Math.round(n) : n.toFixed(1)}ms`;
 }
 
-export async function renderView(containerEl, ctx) {
-  let exactHost=sessionStorage.getItem('homenet.logHost')||'';sessionStorage.removeItem('homenet.logHost');
+function windowLabel(hours) {
+  if (hours === 1) return '近 1 小时';
+  if (hours === 24) return '近 24 小时';
+  if (hours === 168) return '近 7 天';
+  return '全部时间';
+}
+
+export async function renderView(containerEl, ctx = {}) {
+  // Read routeParams from unified router (with fallback to legacy sessionStorage key)
+  const routeParams = ctx?.consumeRouteParams?.() || null;
+  let storedHost = '';
+  try {
+    storedHost = sessionStorage.getItem('homenet.logHost') || '';
+    sessionStorage.removeItem('homenet.logHost');
+  } catch {
+    // ignore storage restrictions
+  }
+
+  let exactHost = String(routeParams?.host || storedHost || '').trim();
+  const initialTab = routeParams?.tab === 'audits' && !exactHost ? 'audits' : 'events';
+
   let destroyed = false;
-  let segCleanup = null;
   let searchDebounce = null;
   let isComposing = false;
   let fetchSeq = 0;
-  let page=1, pageSize=20, lastFilter='';
+  let page = 1;
+  let pageSize = 20;
+  let lastFilter = '';
 
   const filterState = {
     hours: 24,
     category: 'all', // 'all' | 'attack' | 'proxy_error' | 'infra_limit' | 'auth_system'
     retention: 'all', // 'all' | 'permanent' | 'standard'
     severity: 'all', // 'all' | 'danger' | 'warn' | 'info'
+    statusCode: '', // exact HTTP status code filter (events tab only)
     search: '',
-    tab: 'events', // 'events' | 'audits'
+    tab: initialTab, // 'events' | 'audits'
   };
 
   let latestData = {
@@ -116,7 +146,7 @@ export async function renderView(containerEl, ctx) {
   // Mount persistent shell once so search input & IME composition NEVER break
   containerEl.innerHTML = `
     <div class="logs-page">
-      <!-- 1. Hero Header & Retention Policy Shimmer Bar -->
+      <!-- 1. Hero Header & Retention Policy Bar -->
       <section class="bento-card logs-hero reveal-item">
         <div class="logs-hero-top">
           <div class="logs-hero-title-wrap">
@@ -144,7 +174,7 @@ export async function renderView(containerEl, ctx) {
         </div>
       </section>
 
-      <!-- 2. Four Clickable Category Bento KPI Cards -->
+      <!-- 2. Four Clickable Category Bento KPI Cards (Events Tab Only) -->
       <section class="bento-grid-4 logs-kpi-grid" id="logsKpiGrid">
         <button type="button" class="bento-card bento-kpi logs-kpi-card tone-card-danger reveal-item" data-kpi-cat="attack">
           <div class="bento-kpi-top">
@@ -211,35 +241,80 @@ export async function renderView(containerEl, ctx) {
         </button>
       </section>
 
-      <!-- 4. Persistent Unified Search & Filter Bar + Stream Host -->
-      <section class="band-flush reveal-item">
+      <!-- 3. Restored Top 5 Anomaly Hosts & HTTP Status Code Distribution Insight Cards (Events Tab Only) -->
+      <section class="split-grid logs-insight-grid reveal-item" id="logsInsightGrid">
+        <div class="bento-card split-pane" style="display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+              <div class="section-title" style="font-size:14.5px;margin:0;">Top 5 异常主机</div>
+              <span class="badge badge-neutral mono" id="insightWindowBadge">近 24 小时</span>
+            </div>
+            <span class="muted" style="font-size:11.5px;">点击主机精确筛选</span>
+          </div>
+          <div class="logs-host-bars" id="logsTopHostsHost">
+            <div class="muted" style="font-size:12.5px;padding:8px 0;">加载中…</div>
+          </div>
+        </div>
+
+        <div class="bento-card split-pane" style="display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+              <div class="section-title" style="font-size:14.5px;margin:0;">HTTP 状态码分布</div>
+              <span class="badge badge-neutral mono" id="insightCodesBadge">0 类</span>
+            </div>
+            <span class="muted" style="font-size:11.5px;">点击状态码快速过滤</span>
+          </div>
+          <div class="logs-status-pills" id="logsStatusPillsHost">
+            <div class="muted" style="font-size:12.5px;padding:8px 0;">加载中…</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Persistent Unified Search & Filter Bar + Active Filter Chips + Stream Host + Bottom Pagination -->
+      <section class="bento-card band-flush reveal-item" style="overflow:visible;">
         <div class="logs-filter-bar">
           <div class="logs-filter-row">
-            <div class="seg-control" id="logsTimeSeg" role="tablist" aria-label="时间范围">
-              <button type="button" data-hours="1">近 1 小时</button>
-              <button type="button" class="active" data-hours="24">近 24 小时</button>
-              <button type="button" data-hours="168">近 7 天</button>
-              <button type="button" data-hours="0">全部</button>
+            <!-- Primary Tab Switcher: Events vs Audits -->
+            <div class="ios-segmented" id="logsModeSeg" role="tablist" aria-label="日志视图切换">
+              <button type="button" role="tab" class="ios-seg-btn ${initialTab === 'events' ? 'active' : ''}" aria-selected="${initialTab === 'events'}" data-tab="events">异常事件流</button>
+              <button type="button" role="tab" class="ios-seg-btn ${initialTab === 'audits' ? 'active' : ''}" aria-selected="${initialTab === 'audits'}" data-tab="audits">操作审计流水</button>
             </div>
 
-            <div class="filter-pills" id="logsRetPills">
-              <button type="button" class="pill active" data-ret="all">全部留存</button>
-              <button type="button" class="pill" data-ret="permanent">🛡️ 仅永久攻击存档</button>
-              <button type="button" class="pill" data-ret="standard" id="pillRetStd">⏱ 7天滚动</button>
+            <!-- Time Window -->
+            <div class="ios-segmented" id="logsTimeSeg" role="tablist" aria-label="时间范围">
+              <button type="button" class="ios-seg-btn" data-hours="1">近 1 小时</button>
+              <button type="button" class="ios-seg-btn active" data-hours="24">近 24 小时</button>
+              <button type="button" class="ios-seg-btn" data-hours="168">近 7 天</button>
+              <button type="button" class="ios-seg-btn" data-hours="0">全部</button>
             </div>
 
-            <div class="logs-filter-right">
-              <div class="logs-level-control">
-                <select hidden id="logsSevSelect" aria-hidden="true"><option value="all">全部级别</option><option value="danger">严重</option><option value="warn">告警</option><option value="info">提示</option></select>
-                <button type="button" class="logs-level-trigger" id="logsLevelTrigger" aria-label="告警级别" aria-haspopup="listbox" aria-expanded="false"><span>全部级别</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></button>
-                <div class="logs-level-options" id="logsLevelOptions" role="listbox" aria-label="告警级别选项" hidden>
-                  ${[['all','全部级别'],['danger','严重'],['warn','告警'],['info','提示']].map(([v,label])=>`<button type="button" role="option" aria-selected="${v==='all'}" data-level="${v}"><span class="level-dot level-${v}"></span><span>${label}</span><span class="level-check">✓</span></button>`).join('')}
-                </div>
+            <!-- Events-Only Controls: Retention & Severity -->
+            <div class="logs-filter-right" id="logsEventsOnlyControls">
+              <div class="filter-pills" id="logsRetPills">
+                <button type="button" class="pill active" data-ret="all">全部留存</button>
+                <button type="button" class="pill" data-ret="permanent">🛡️ 仅永久攻击</button>
+                <button type="button" class="pill" data-ret="standard" id="pillRetStd">⏱ 7天滚动</button>
               </div>
 
-              <div class="filter-pills" id="logsModePills">
-                <button type="button" class="pill active" data-tab="events">异常事件流</button>
-                <button type="button" class="pill" data-tab="audits">操作审计流水</button>
+              <div class="logs-level-control" id="logsLevelControl">
+                <select hidden id="logsSevSelect" aria-hidden="true">
+                  <option value="all">全部级别</option>
+                  <option value="danger">严重</option>
+                  <option value="warn">告警</option>
+                  <option value="info">提示</option>
+                </select>
+                <button type="button" class="logs-level-trigger" id="logsLevelTrigger" aria-label="告警级别" aria-haspopup="listbox" aria-expanded="false">
+                  <span>全部级别</span>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+                <div class="logs-level-options" id="logsLevelOptions" role="listbox" aria-label="告警级别选项" hidden>
+                  ${[['all', '全部级别'], ['danger', '严重'], ['warn', '告警'], ['info', '提示']]
+                    .map(
+                      ([v, label]) =>
+                        `<button type="button" role="option" aria-selected="${v === 'all'}" data-level="${v}"><span class="level-dot level-${v}"></span><span>${label}</span><span class="level-check">✓</span></button>`
+                    )
+                    .join('')}
+                </div>
               </div>
             </div>
           </div>
@@ -250,53 +325,215 @@ export async function renderView(containerEl, ctx) {
               <input
                 id="logsSearchInput"
                 type="text"
-                placeholder="搜索域名、IP 或事件" title="支持域名、路径、来源 IP、状态码或详情摘要"
+                placeholder="搜索域名、路径、来源 IP、状态码或详情摘要…"
+                title="支持域名、路径、来源 IP、状态码或详情摘要"
                 autocomplete="off"
                 spellcheck="false"
               />
               <button type="button" class="logs-search-clear" id="btnLogsSearchClear" title="清空搜索" style="display:none;">×</button>
             </div>
-            <div class="logs-result-meta mono muted" id="logsResultMeta">加载中...</div>
+            <div class="logs-result-meta mono muted" id="logsResultMeta">加载中…</div>
           </div>
         </div>
 
-        <div id="logsPagerHost"></div>
+        <!-- Independent Dismissible Active Filter Chips Bar (Exact Host, Category, Retention, Severity) -->
+        <div id="logsActiveChipsRow" style="display:none;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--ios-divider);background:var(--ios-surface-low);"></div>
+
         <div id="logsStreamHost" style="padding:16px;">${skeletonHtml(5)}</div>
+        <div id="logsPagerHost"></div>
       </section>
     </div>
   `;
 
-  segCleanup = bindSegmentedIndicators(containerEl);
-
   const searchInput = containerEl.querySelector('#logsSearchInput');
   const searchClearBtn = containerEl.querySelector('#btnLogsSearchClear');
+  const levelAbort = new AbortController();
+  const levelTrigger = containerEl.querySelector('#logsLevelTrigger');
+  const levelOptions = containerEl.querySelector('#logsLevelOptions');
+
+  const closeLevel = () => {
+    if (!levelOptions || !levelTrigger) return;
+    levelOptions.hidden = true;
+    levelTrigger.setAttribute('aria-expanded', 'false');
+  };
+
+  const syncLevel = () => {
+    if (!levelTrigger || !levelOptions) return;
+    const span = levelTrigger.querySelector('span');
+    if (span) span.textContent = SEVERITY_LABELS[filterState.severity] || SEVERITY_LABELS.all;
+    levelOptions.querySelectorAll('[data-level]').forEach((b) => {
+      b.setAttribute('aria-selected', String(b.dataset.level === filterState.severity));
+    });
+  };
+
+  function renderActiveFilterChips() {
+    const chipsRow = containerEl.querySelector('#logsActiveChipsRow');
+    if (!chipsRow) return;
+
+    if (filterState.tab === 'audits') {
+      chipsRow.style.display = 'none';
+      chipsRow.innerHTML = '';
+      return;
+    }
+
+    const chips = [];
+    if (exactHost) {
+      chips.push(`
+        <span class="chip active" style="display:inline-flex;align-items:center;gap:6px;padding:4px 8px 4px 12px;border-radius:999px;background:var(--accent-dim);color:var(--accent-text);border:1px solid var(--accent-border);font-size:12px;font-weight:600;">
+          <span>精确主机：</span>
+          <span class="mono">${esc(exactHost)}</span>
+          <span style="opacity:0.72;font-size:11px;font-weight:500;">(含全部入口)</span>
+          <button type="button" id="btnClearExactHost" aria-label="移除精确主机筛选" title="移除精确主机筛选"
+            style="display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;border:0;background:rgba(0,122,255,0.16);color:inherit;font-size:13px;line-height:1;cursor:pointer;margin-left:2px;">×</button>
+        </span>
+      `);
+    }
+
+    if (filterState.category !== 'all') {
+      const catMeta = CATEGORY_META[filterState.category] || { label: filterState.category };
+      chips.push(`
+        <span class="chip active" style="display:inline-flex;align-items:center;gap:6px;padding:4px 8px 4px 11px;border-radius:999px;font-size:12px;">
+          <span>分类：${esc(catMeta.label)}</span>
+          <button type="button" data-clear-chip="category" aria-label="清除分类筛选"
+            style="display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;border:0;background:rgba(15,23,42,0.10);color:inherit;font-size:12px;line-height:1;cursor:pointer;">×</button>
+        </span>
+      `);
+    }
+
+    if (filterState.retention !== 'all') {
+      const retLabel = filterState.retention === 'permanent' ? '仅永久攻击存档' : `${latestData.retentionDays || 7}天滚动`;
+      chips.push(`
+        <span class="chip active" style="display:inline-flex;align-items:center;gap:6px;padding:4px 8px 4px 11px;border-radius:999px;font-size:12px;">
+          <span>留存：${esc(retLabel)}</span>
+          <button type="button" data-clear-chip="retention" aria-label="清除留存筛选"
+            style="display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;border:0;background:rgba(15,23,42,0.10);color:inherit;font-size:12px;line-height:1;cursor:pointer;">×</button>
+        </span>
+      `);
+    }
+
+    if (filterState.statusCode) {
+      chips.push(`
+        <span class="chip active" style="display:inline-flex;align-items:center;gap:6px;padding:4px 8px 4px 11px;border-radius:999px;font-size:12px;">
+          <span class="mono">状态码：HTTP ${esc(filterState.statusCode)}</span>
+          <button type="button" data-clear-chip="statusCode" aria-label="清除状态码筛选"
+            style="display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;border:0;background:rgba(15,23,42,0.10);color:inherit;font-size:12px;line-height:1;cursor:pointer;">×</button>
+        </span>
+      `);
+    }
+
+    if (filterState.severity !== 'all') {
+      chips.push(`
+        <span class="chip active" style="display:inline-flex;align-items:center;gap:6px;padding:4px 8px 4px 11px;border-radius:999px;font-size:12px;">
+          <span>级别：${esc(SEVERITY_LABELS[filterState.severity] || filterState.severity)}</span>
+          <button type="button" data-clear-chip="severity" aria-label="清除级别筛选"
+            style="display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;border:0;background:rgba(15,23,42,0.10);color:inherit;font-size:12px;line-height:1;cursor:pointer;">×</button>
+        </span>
+      `);
+    }
+
+    if (!chips.length) {
+      chipsRow.style.display = 'none';
+      chipsRow.innerHTML = '';
+      return;
+    }
+
+    chipsRow.style.display = 'flex';
+    chipsRow.innerHTML = `
+      <span class="muted" style="font-size:11.5px;font-weight:600;">已启用筛选：</span>
+      ${chips.join('')}
+      <button type="button" class="btn btn-ghost btn-sm" id="btnLogsClearFilters" style="margin-left:auto;height:26px;padding:0 10px;font-size:11.5px;color:var(--accent-text);">
+        重置全部筛选
+      </button>
+    `;
+
+    chipsRow.querySelector('#btnClearExactHost')?.addEventListener('click', () => {
+      exactHost = '';
+      page = 1;
+      syncFilterVisuals();
+      fetchLogs(false);
+    });
+
+    chipsRow.querySelectorAll('[data-clear-chip]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const kind = btn.getAttribute('data-clear-chip');
+        if (kind === 'category') filterState.category = 'all';
+        else if (kind === 'retention') filterState.retention = 'all';
+        else if (kind === 'statusCode') filterState.statusCode = '';
+        else if (kind === 'severity') {
+          filterState.severity = 'all';
+          const sevEl = containerEl.querySelector('#logsSevSelect');
+          if (sevEl) sevEl.value = 'all';
+          syncLevel();
+        }
+        page = 1;
+        syncFilterVisuals();
+        fetchLogs(false);
+      });
+    });
+
+    chipsRow.querySelector('#btnLogsClearFilters')?.addEventListener('click', () => {
+      exactHost = '';
+      filterState.category = 'all';
+      filterState.retention = 'all';
+      filterState.severity = 'all';
+      filterState.statusCode = '';
+      filterState.search = '';
+      page = 1;
+      if (searchInput) searchInput.value = '';
+      const sevEl = containerEl.querySelector('#logsSevSelect');
+      if (sevEl) sevEl.value = 'all';
+      syncLevel();
+      syncFilterVisuals();
+      fetchLogs(false);
+    });
+  }
 
   function syncFilterVisuals() {
+    const isAudits = filterState.tab === 'audits';
+
+    // Tab-aware visibility: hide anomaly-only controls when viewing Operation Audits
+    const kpiGrid = containerEl.querySelector('#logsKpiGrid');
+    const insightGrid = containerEl.querySelector('#logsInsightGrid');
+    const eventsOnlyControls = containerEl.querySelector('#logsEventsOnlyControls');
+    const clearBtn = containerEl.querySelector('#btnLogsClear');
+
+    if (kpiGrid) kpiGrid.style.display = isAudits ? 'none' : '';
+    if (insightGrid) insightGrid.style.display = isAudits ? 'none' : '';
+    if (eventsOnlyControls) eventsOnlyControls.style.display = isAudits ? 'none' : 'flex';
+    if (clearBtn) clearBtn.style.display = isAudits ? 'none' : '';
+
+    if (isAudits) closeLevel();
+
+    if (searchInput) {
+      searchInput.placeholder = isAudits
+        ? '搜索审计操作、模块、操作人或目标详情…'
+        : '搜索域名、路径、来源 IP、状态码或详情摘要…';
+    }
+
     containerEl.querySelectorAll('[data-kpi-cat]').forEach((card) => {
       const c = card.getAttribute('data-kpi-cat');
-      card.classList.toggle('active', filterState.category === c && filterState.tab === 'events');
+      card.classList.toggle('active', !isAudits && filterState.category === c);
     });
 
     containerEl.querySelectorAll('#logsRetPills .pill').forEach((p) => {
       p.classList.toggle('active', p.getAttribute('data-ret') === filterState.retention);
     });
 
-    containerEl.querySelectorAll('#logsModePills .pill').forEach((p) => {
-      p.classList.toggle('active', p.getAttribute('data-tab') === filterState.tab);
+    containerEl.querySelectorAll('#logsModeSeg [data-tab]').forEach((btn) => {
+      const active = btn.getAttribute('data-tab') === filterState.tab;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
     });
 
-    const hasActiveFilter =
-      filterState.category !== 'all' ||
-      filterState.retention !== 'all' ||
-      filterState.severity !== 'all' ||
-      Boolean(filterState.search);
-    const clearFiltersBtn = containerEl.querySelector('#btnLogsClearFilters');
-    if (clearFiltersBtn) {
-      clearFiltersBtn.style.display = hasActiveFilter ? '' : 'none';
-    }
+    containerEl.querySelectorAll('#logsTimeSeg [data-hours]').forEach((btn) => {
+      btn.classList.toggle('active', Number(btn.getAttribute('data-hours')) === filterState.hours);
+    });
+
     if (searchClearBtn) {
       searchClearBtn.style.display = filterState.search ? '' : 'none';
     }
+
+    renderActiveFilterChips();
   }
 
   function openEventDetailDrawer(item) {
@@ -333,11 +570,18 @@ export async function renderView(containerEl, ctx) {
             </div>
             <div class="logs-kv-item">
               <span class="logs-kv-k">目标主机 / 对象</span>
-              <span class="logs-kv-v mono">${esc(item.host || '—')}</span>
+              <span class="logs-kv-v mono" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span>${esc(item.host || '—')}</span>
+                ${
+                  item.host && item.host !== '—'
+                    ? `<button type="button" class="btn btn-ghost btn-sm" id="drawerFilterThisHost" style="height:22px;padding:0 8px;font-size:11px;color:var(--accent-text);">按此主机筛选</button>`
+                    : ''
+                }
+              </span>
             </div>
             <div class="logs-kv-item">
               <span class="logs-kv-k">请求方法与路径</span>
-              <span class="logs-kv-v mono" style="word-break:break-all;">${esc(item.method ? `${item.method} ${item.path || '/'}` : (item.path || '—'))}</span>
+              <span class="logs-kv-v mono" style="word-break:break-all;">${esc(item.method ? `${item.method} ${item.path || '/'}` : item.path || '—')}</span>
             </div>
             <div class="logs-kv-item">
               <span class="logs-kv-k">监听通道</span>
@@ -366,13 +610,17 @@ export async function renderView(containerEl, ctx) {
           </div>
 
           <div class="logs-drawer-actions">
-            ${!isPerm ? `
+            ${
+              !isPerm
+                ? `
               <button type="button" class="btn ${item.pinned ? 'btn-tonal' : 'btn-primary'}" id="drawerPinToggleBtn">
                 ${item.pinned ? '取消标星永久保留' : '⭐ 标星永久保留'}
               </button>
-            ` : `
+            `
+                : `
               <span class="muted" style="font-size:12px;">🛡️ 该事件属于永久安全取证档案，无需手动标星</span>
-            `}
+            `
+            }
             <button type="button" class="btn btn-tonal" id="drawerCopyJsonBtn">复制结构化 JSON</button>
           </div>
         </div>
@@ -380,6 +628,14 @@ export async function renderView(containerEl, ctx) {
       onMount(bodyEl, { close }) {
         bodyEl.querySelector('#drawerCopyJsonBtn')?.addEventListener('click', () => {
           copyText(JSON.stringify(item, null, 2), '已复制事件脱敏 JSON');
+        });
+        bodyEl.querySelector('#drawerFilterThisHost')?.addEventListener('click', () => {
+          exactHost = String(item.host || '').trim();
+          filterState.tab = 'events';
+          page = 1;
+          close();
+          syncFilterVisuals();
+          fetchLogs(false);
         });
         bodyEl.querySelector('#drawerPinToggleBtn')?.addEventListener('click', async (e) => {
           const btn = e.currentTarget;
@@ -428,34 +684,26 @@ export async function renderView(containerEl, ctx) {
     }
 
     const winBadge = containerEl.querySelector('#insightWindowBadge');
-    if (winBadge) {
-      winBadge.textContent =
-        filterState.hours === 1
-          ? '近 1 小时'
-          : filterState.hours === 24
-            ? '近 24 小时'
-            : filterState.hours === 168
-              ? '近 7 天'
-              : '全部时间';
-    }
+    if (winBadge) winBadge.textContent = windowLabel(filterState.hours);
 
-    // Top 5 Hosts Bars
+    // Top 5 Anomaly Hosts (clicking toggles exactHost filter)
     const hostsEl = containerEl.querySelector('#logsTopHostsHost');
     if (hostsEl) {
-      const topHosts = Array.isArray(s.topHosts) ? s.topHosts : [];
+      const topHosts = (Array.isArray(s.topHosts) ? s.topHosts : []).slice(0, 5);
       if (!topHosts.length) {
-        hostsEl.innerHTML = `<div class="muted" style="font-size:12.5px;padding:8px 0;">当前时间窗口内暂无异常命中目标</div>`;
+        hostsEl.innerHTML = `<div class="muted" style="font-size:12.5px;padding:12px 0;">当前时间窗口内暂无异常命中目标</div>`;
       } else {
         const maxCnt = Math.max(1, ...topHosts.map((h) => Number(h.count || 0)));
         hostsEl.innerHTML = topHosts
           .map((h) => {
+            const hostStr = String(h.host || '');
             const pct = Math.max(8, Math.round((Number(h.count || 0) / maxCnt) * 100));
             const isAttack = Number(h.attackCount || 0) > 0;
-            const isSelected = filterState.search.toLowerCase() === String(h.host || '').toLowerCase();
+            const isSelected = Boolean(exactHost) && exactHost.toLowerCase() === hostStr.toLowerCase();
             return `
-              <button type="button" class="logs-host-bar-row ${isSelected ? 'selected' : ''}" data-filter-host="${esc(h.host)}">
+              <button type="button" class="logs-host-bar-row ${isSelected ? 'selected' : ''}" data-filter-host="${esc(hostStr)}" title="${isSelected ? '点击取消精确主机筛选' : `点击按主机 ${hostStr} 精确筛选`}">
                 <div class="logs-host-bar-meta">
-                  <span class="mono truncate logs-host-name">${esc(h.host)}</span>
+                  <span class="mono truncate logs-host-name">${esc(hostStr)}</span>
                   <span class="mono logs-host-count">
                     ${isAttack ? `<span class="text-danger">🛡️ ${Number(h.attackCount || 0)}</span> · ` : ''}${Number(h.count || 0)} 次
                   </span>
@@ -470,11 +718,10 @@ export async function renderView(containerEl, ctx) {
 
         hostsEl.querySelectorAll('[data-filter-host]').forEach((btn) => {
           btn.addEventListener('click', () => {
-            const host = btn.getAttribute('data-filter-host') || '';
-            const nextVal = filterState.search === host ? '' : host;
-            filterState.search = nextVal;
+            const host = String(btn.getAttribute('data-filter-host') || '').trim();
+            exactHost = exactHost.toLowerCase() === host.toLowerCase() ? '' : host;
             filterState.tab = 'events';
-            if (searchInput) searchInput.value = nextVal;
+            page = 1;
             syncFilterVisuals();
             fetchLogs(false);
           });
@@ -482,23 +729,32 @@ export async function renderView(containerEl, ctx) {
       }
     }
 
-    // Status Code Pills
+    // HTTP Status Code Distribution
     const statusEl = containerEl.querySelector('#logsStatusPillsHost');
+    const codesBadge = containerEl.querySelector('#insightCodesBadge');
+    const codes = Array.isArray(s.statusCodes) ? s.statusCodes : [];
+    if (codesBadge) {
+      codesBadge.textContent = `${codes.length} 类`;
+    }
     if (statusEl) {
-      const codes = Array.isArray(s.statusCodes) ? s.statusCodes : [];
       if (!codes.length) {
-        statusEl.innerHTML = `<div class="muted" style="font-size:12.5px;padding:8px 0;">当前时间窗口内暂无 HTTP 状态码分布</div>`;
+        statusEl.innerHTML = `<div class="muted" style="font-size:12.5px;padding:12px 0;">当前时间窗口内暂无 HTTP 状态码分布</div>`;
       } else {
+        const totalCodeHits = Math.max(1, codes.reduce((n, c) => n + Number(c.count || 0), 0));
+        const maxCodeHits = Math.max(1, ...codes.map((c) => Number(c.count || 0)));
         statusEl.innerHTML = codes
           .map((sc) => {
             const codeStr = String(sc.statusCode);
+            const cnt = Number(sc.count || 0);
+            const sharePct = Math.round((cnt / totalCodeHits) * 100);
+            const barPct = Math.max(4, Math.round((cnt / maxCodeHits) * 100));
             const tone = statusToneForCode(sc.statusCode);
-            const active = filterState.search === codeStr;
+            const active = filterState.statusCode === codeStr;
             return `
-              <button type="button" class="logs-status-pill tone-${tone} ${active ? 'active' : ''}" data-filter-code="${esc(codeStr)}">
-                <span class="mono" style="font-weight:700;">${esc(codeStr)}</span>
-                <span class="logs-status-pill-cnt mono">${esc(sc.count)} 次 · ${Math.round(Number(sc.count)/Math.max(1,codes.reduce((n,c)=>n+Number(c.count),0))*100)}%</span>
-                <span class="logs-code-track"><span style="width:${Math.max(2,Number(sc.count)/Math.max(1,...codes.map(c=>Number(c.count)))*100)}%"></span></span>
+              <button type="button" class="logs-status-pill tone-${tone} ${active ? 'active' : ''}" data-filter-code="${esc(codeStr)}" title="${active ? '点击清除状态码过滤' : `点击过滤 HTTP ${codeStr} 异常`}">
+                <span class="mono" style="font-weight:700;">HTTP ${esc(codeStr)}</span>
+                <span class="logs-status-pill-cnt mono">${esc(cnt)} 次 · ${sharePct}%</span>
+                <span class="logs-code-track"><span style="width:${barPct}%"></span></span>
               </button>
             `;
           })
@@ -507,10 +763,9 @@ export async function renderView(containerEl, ctx) {
         statusEl.querySelectorAll('[data-filter-code]').forEach((btn) => {
           btn.addEventListener('click', () => {
             const code = btn.getAttribute('data-filter-code') || '';
-            const nextVal = filterState.search === code ? '' : code;
-            filterState.search = nextVal;
+            filterState.statusCode = filterState.statusCode === code ? '' : code;
             filterState.tab = 'events';
-            if (searchInput) searchInput.value = nextVal;
+            page = 1;
             syncFilterVisuals();
             fetchLogs(false);
           });
@@ -526,33 +781,31 @@ export async function renderView(containerEl, ctx) {
 
     if (filterState.tab === 'audits') {
       const audits = Array.isArray(data.audits) ? data.audits : [];
-      const visible = audits;
+      if (metaEl) metaEl.textContent = `操作审计 ${data.pagination?.total ?? audits.length} 条`;
 
-      if (metaEl) metaEl.textContent = `操作审计 ${data.pagination?.total ?? visible.length} 条`;
-
-      if (!visible.length) {
+      if (!audits.length) {
         host.innerHTML = emptyStateHtml({
           title: '暂无匹配的操作审计流水',
-          desc: '执行管理配置变更或放宽搜索条件后将显示审计记录。',
+          desc: '执行管理配置变更或放宽时间/关键词搜索条件后将显示审计记录。',
         });
         return;
       }
 
-      host.innerHTML=auditTableHtml(visible);
-      bindAuditDetails(host,visible);
+      host.innerHTML = auditTableHtml(audits);
+      bindAuditDetails(host, audits);
       return;
     }
 
     const items = Array.isArray(data.items) ? data.items : [];
     const days = Number(data.retentionDays || 7);
     if (metaEl) {
-      const totalMatched = Number(data.summary?.filteredTotal ?? items.length);
-      metaEl.textContent = `命中 ${totalMatched} 条（展示 ${items.length} 条）`;
+      const totalMatched = Number(data.pagination?.total ?? data.summary?.filteredTotal ?? items.length);
+      metaEl.textContent = `命中 ${totalMatched} 条（当前页 ${items.length} 条）`;
     }
 
     if (!items.length) {
       host.innerHTML = emptyStateHtml({
-        title: '当前筛选条件下暂无异常或攻击记录',
+        title: exactHost ? `主机 ${exactHost} 暂无匹配的异常或攻击记录` : '当前筛选条件下暂无异常或攻击记录',
         desc: '系统运行平稳，或尝试切换时间范围至「近 7 天」/「全部」查看历史永久攻击归档。',
       });
       return;
@@ -569,10 +822,11 @@ export async function renderView(containerEl, ctx) {
           <span>事件摘要</span>
           <span style="text-align:right;">操作</span>
         </div>
-        ${items.map((item) => {
-          const catMeta = CATEGORY_META[item.category] || { label: item.category, tone: 'neutral' };
-          const isPerm = item.retentionTier === 'permanent';
-          return `
+        ${items
+          .map((item) => {
+            const catMeta = CATEGORY_META[item.category] || { label: item.category, tone: 'neutral' };
+            const isPerm = item.retentionTier === 'permanent';
+            return `
             <div class="logs-row ${isPerm ? 'is-permanent' : ''} ${item.pinned ? 'is-pinned' : ''}" data-log-id="${esc(item.id)}" role="listitem" tabindex="0">
               <div class="logs-col-time" title="${esc(fmtDate(item.createdAt))}">
                 <div class="mono logs-time-rel">${esc(fmtRelative(item.createdAt))}</div>
@@ -591,7 +845,7 @@ export async function renderView(containerEl, ctx) {
 
               <div class="logs-col-target">
                 <div class="mono logs-target-host truncate" title="${esc(item.host || '—')}">${esc(item.host || '—')}</div>
-                <div class="mono muted logs-target-path truncate" title="${esc(item.method ? `${item.method} ${item.path || '/'}` : (item.path || ''))}">
+                <div class="mono muted logs-target-path truncate" title="${esc(item.method ? `${item.method} ${item.path || '/'}` : item.path || '')}">
                   ${item.method ? `<span class="logs-method-tag">${esc(item.method)}</span>` : ''}${esc(item.path || '—')}
                 </div>
               </div>
@@ -607,7 +861,9 @@ export async function renderView(containerEl, ctx) {
               </div>
 
               <div class="logs-col-actions">
-                ${!isPerm ? `
+                ${
+                  !isPerm
+                    ? `
                   <button
                     type="button"
                     class="logs-pin-btn ${item.pinned ? 'active' : ''}"
@@ -618,13 +874,16 @@ export async function renderView(containerEl, ctx) {
                   >
                     ${item.pinned ? '★' : '☆'}
                   </button>
-                ` : `
+                `
+                    : `
                   <span class="logs-perm-lock" title="攻击事件永久存档">🛡️</span>
-                `}
+                `
+                }
               </div>
             </div>
           `;
-        }).join('')}
+          })
+          .join('')}
       </div>
     `;
 
@@ -666,31 +925,56 @@ export async function renderView(containerEl, ctx) {
 
   async function fetchLogs(forceRefresh = false) {
     const seq = ++fetchSeq;
+    const isAudits = filterState.tab === 'audits';
     const params = new URLSearchParams();
-    if(exactHost) params.set('host',exactHost);
     params.set('hours', String(filterState.hours));
-    params.set('category', filterState.category);
-    params.set('retention', filterState.retention);
-    params.set('severity', filterState.severity);
+    if (!isAudits) {
+      if (exactHost) params.set('host', exactHost);
+      if (filterState.statusCode) params.set('statusCode', filterState.statusCode);
+      params.set('category', filterState.category);
+      params.set('retention', filterState.retention);
+      params.set('severity', filterState.severity);
+    } else {
+      params.set('includeAudits', '1');
+    }
     if (filterState.search.trim()) params.set('search', filterState.search.trim());
-    if (filterState.tab === 'audits') params.set('includeAudits', '1');
     if (forceRefresh) params.set('refresh', '1');
-    const filterKey=JSON.stringify(filterState);
-    if(filterKey!==lastFilter){page=1;lastFilter=filterKey;}
-    params.set('page',String(page));params.set('limit',String(pageSize));
+
+    const filterKey = JSON.stringify({
+      ...filterState,
+      exactHost: isAudits ? '' : exactHost,
+      statusCode: isAudits ? '' : filterState.statusCode,
+    });
+    if (filterKey !== lastFilter) {
+      page = 1;
+      lastFilter = filterKey;
+    }
+    params.set('page', String(page));
+    params.set('limit', String(pageSize));
 
     try {
       const data = await apiGet(`/api/logs/unified?${params.toString()}`);
       if (destroyed || seq !== fetchSeq) return;
       latestData = data || latestData;
       renderSummaryAndInsights(latestData);
+      renderActiveFilterChips();
       renderStream(latestData);
-      const p=pageInfo(data.pagination?.total||0,data.pagination?.page||1,pageSize);
-      page=p.page;
-      const ph=containerEl.querySelector('#logsPagerHost');
-      ph.innerHTML=(exactHost?`<div class="muted" style="padding:12px 16px">域名：${esc(exactHost)} · 包含所有入口 <button class="btn btn-ghost btn-sm" id="clearExactHost">清除域名</button></div>`:'')+pagerHtml(p,'日志分页');
-      ph.querySelector('#clearExactHost')?.addEventListener('click',()=>{exactHost='';page=1;fetchLogs();});
-      bindPager(ph,p,(next,size)=>{page=next;pageSize=size;fetchLogs();});
+
+      const p = pageInfo(data.pagination?.total || 0, data.pagination?.page || page, pageSize);
+      page = p.page;
+      const ph = containerEl.querySelector('#logsPagerHost');
+      if (ph) {
+        if (p.total > 0) {
+          ph.innerHTML = pagerHtml(p, isAudits ? '操作审计分页' : '异常日志分页');
+          bindPager(ph, p, (next, size) => {
+            page = next;
+            pageSize = size;
+            fetchLogs(false);
+          });
+        } else {
+          ph.innerHTML = '';
+        }
+      }
     } catch (err) {
       if (destroyed || seq !== fetchSeq) return;
       const host = containerEl.querySelector('#logsStreamHost');
@@ -700,22 +984,195 @@ export async function renderView(containerEl, ctx) {
     }
   }
 
+  // 2-Step Clear Preview Drawer (Step 1: Choose Scope -> Step 2: Preview Counts & Confirm Execute)
+  function openClearPreviewDrawer() {
+    if (filterState.tab === 'audits') {
+      toast('请切换到异常事件流后再执行手动清理', 'info');
+      return;
+    }
+
+    const retentionLabel =
+      filterState.retention === 'permanent'
+        ? '仅永久攻击存档'
+        : filterState.retention === 'standard'
+          ? `${latestData.retentionDays || 7}天滚动`
+          : '';
+    const activeFilterSummary = [
+      `时间范围：${windowLabel(filterState.hours)}`,
+      exactHost ? `精确主机：${exactHost}` : '',
+      filterState.category !== 'all' ? `分类：${CATEGORY_META[filterState.category]?.label || filterState.category}` : '',
+      retentionLabel ? `留存：${retentionLabel}` : '',
+      filterState.statusCode ? `状态码：HTTP ${filterState.statusCode}` : '',
+      filterState.severity !== 'all' ? `级别：${SEVERITY_LABELS[filterState.severity] || filterState.severity}` : '',
+      filterState.search.trim() ? `关键词：${filterState.search.trim()}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    openDrawer({
+      title: '手动清理普通异常',
+      subtitle: '两步确认：先预览命中的可清理条数，再执行清理',
+      width: 500,
+      contentHtml: `<div id="logsClearDrawerBody"></div>`,
+      onMount(bodyEl, { close }) {
+        const root = bodyEl.querySelector('#logsClearDrawerBody');
+
+        function renderStep1(infoBanner = '') {
+          root.innerHTML = `
+            <div style="display:flex;flex-direction:column;gap:14px;">
+              ${
+                infoBanner
+                  ? `<div style="padding:10px 12px;border-radius:12px;background:var(--accent-dim);border:1px solid var(--accent-border);color:var(--accent-text);font-size:12.5px;">${esc(infoBanner)}</div>`
+                  : ''
+              }
+              <div style="padding:14px;border-radius:16px;background:var(--ios-surface-low);border:1px solid var(--ios-divider);display:flex;flex-direction:column;gap:10px;">
+                <div style="font-weight:650;font-size:13.5px;color:var(--text-primary);">方案一：清理当前筛选条件下的普通异常</div>
+                <div class="muted" style="font-size:12px;line-height:1.5;">
+                  范围涵盖全部分页（${esc(activeFilterSummary)}）。
+                </div>
+                <div>
+                  <button type="button" class="btn btn-primary btn-sm" data-clear-scope="filtered">下一步：预览当前筛选数量</button>
+                </div>
+              </div>
+
+              <div style="padding:14px;border-radius:16px;background:var(--ios-surface-low);border:1px solid var(--ios-divider);display:flex;flex-direction:column;gap:10px;">
+                <div style="font-weight:650;font-size:13.5px;color:var(--text-primary);">方案二：清理全部反代访问异常日志</div>
+                <div class="muted" style="font-size:12px;line-height:1.5;">
+                  包含全部时间与域名的 HTTP 4xx/5xx 等普通反代记录，无需等待自动滚动过期。
+                </div>
+                <div>
+                  <button type="button" class="btn btn-tonal btn-sm" data-clear-scope="proxy">下一步：预览全部反代异常</button>
+                </div>
+              </div>
+
+              <div style="padding:11px 13px;border-radius:13px;background:var(--ok-dim);border:1px solid var(--ok-border);font-size:12px;color:var(--ok-text);line-height:1.5;">
+                🛡️ 安全留存铁律：WAF / 暴破等永久攻击存档、手动标星（⭐）记录以及操作审计日志均会被自动跳过并完整保留。
+              </div>
+            </div>
+          `;
+
+          root.querySelectorAll('[data-clear-scope]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const isProxy = btn.dataset.clearScope === 'proxy';
+              const label = isProxy ? '清理全部反代访问异常' : '清理当前筛选的普通异常';
+              const filters = isProxy
+                ? { hours: 0, category: 'proxy_error', source: 'all', severity: 'all', retention: 'all', host: '', search: '' }
+                : { ...filterState, host: exactHost };
+
+              root.querySelectorAll('button').forEach((b) => {
+                b.disabled = true;
+              });
+              btn.textContent = '正在统计预览…';
+
+              try {
+                const preview = await apiPost('/api/logs/clear-preview', { filters });
+                if (destroyed) return;
+                if (!preview?.count) {
+                  toast('当前筛选下没有可清理的普通异常', 'info');
+                  renderStep1(`「${label}」范围内没有可清理的普通异常记录（受保护/跳过 ${preview?.skipped || 0} 条）。`);
+                  return;
+                }
+                renderStep2(preview, label);
+              } catch (err) {
+                toast(err?.message || '获取清理预览失败', 'danger');
+                renderStep1(err?.message || '获取清理预览失败，请重试');
+              }
+            });
+          });
+        }
+
+        function renderStep2(preview, label) {
+          root.innerHTML = `
+            <div style="display:flex;flex-direction:column;gap:14px;">
+              <div style="font-size:13px;font-weight:650;color:var(--text-primary);">第二步：确认清理预览 · ${esc(label)}</div>
+
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+                <div style="padding:14px;border-radius:16px;background:var(--danger-dim);border:1px solid var(--danger-border);">
+                  <div class="muted" style="font-size:11.5px;">即将移出列表</div>
+                  <div class="mono" style="font-size:24px;font-weight:750;color:var(--danger-text);margin-top:4px;">${esc(preview.count)}</div>
+                  <div class="muted" style="font-size:11px;margin-top:2px;">条普通异常记录</div>
+                </div>
+                <div style="padding:14px;border-radius:16px;background:var(--ok-dim);border:1px solid var(--ok-border);">
+                  <div class="muted" style="font-size:11.5px;">受保护自动跳过</div>
+                  <div class="mono" style="font-size:24px;font-weight:750;color:var(--ok-text);margin-top:4px;">${esc(preview.skipped || 0)}</div>
+                  <div class="muted" style="font-size:11px;margin-top:2px;">条永久攻击 / 标星记录</div>
+                </div>
+              </div>
+
+              <div class="muted" style="font-size:12px;line-height:1.6;">
+                已锁定本次预览的精确事件快照，后续新到达的故障告警不会受影响；操作审计与原去重标记保留，刷新页面后已清理记录不会重新出现。
+                ${preview.truncated ? '<br><strong style="color:var(--warn-text);">提示：本次单批最多处理前 10,000 条，剩余记录可再次清理。</strong>' : ''}
+              </div>
+
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:10px;border-top:1px solid var(--ios-divider);">
+                <button type="button" class="btn btn-tonal" id="btnClearStepBack">← 返回重选</button>
+                <div style="display:flex;gap:8px;">
+                  <button type="button" class="btn btn-ghost" id="btnClearStepCancel">取消</button>
+                  <button type="button" class="btn btn-danger" id="btnClearStepConfirm">确认清理 ${esc(preview.count)} 条</button>
+                </div>
+              </div>
+            </div>
+          `;
+
+          root.querySelector('#btnClearStepBack')?.addEventListener('click', () => renderStep1());
+          root.querySelector('#btnClearStepCancel')?.addEventListener('click', close);
+          root.querySelector('#btnClearStepConfirm')?.addEventListener('click', async (e) => {
+            const confirmBtn = e.currentTarget;
+            confirmBtn.disabled = true;
+            confirmBtn.textContent = '清理中…';
+            try {
+              const result = await apiPost('/api/logs/clear', { ids: preview.ids });
+              toast(
+                `已清理 ${result.cleared || 0} 条普通异常${result.skipped ? `，跳过 ${result.skipped} 条` : ''}`,
+                'ok'
+              );
+              close();
+              page = 1;
+              await fetchLogs(false);
+              ctx.refreshOverview?.().catch(() => {});
+            } catch (err) {
+              toast(err?.message || '执行清理失败', 'danger');
+              confirmBtn.disabled = false;
+              confirmBtn.textContent = `确认清理 ${preview.count} 条`;
+            }
+          });
+        }
+
+        renderStep1();
+      },
+    });
+  }
+
   // Bind KPI cards click -> filter category
   containerEl.querySelectorAll('[data-kpi-cat]').forEach((card) => {
     card.addEventListener('click', () => {
       const c = card.getAttribute('data-kpi-cat');
       filterState.tab = 'events';
       filterState.category = filterState.category === c ? 'all' : c;
+      page = 1;
+      syncFilterVisuals();
+      fetchLogs(false);
+    });
+  });
+
+  // Bind Mode Switcher (Events vs Audits)
+  containerEl.querySelectorAll('#logsModeSeg [data-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextTab = btn.getAttribute('data-tab') || 'events';
+      if (filterState.tab === nextTab) return;
+      filterState.tab = nextTab;
+      page = 1;
       syncFilterVisuals();
       fetchLogs(false);
     });
   });
 
   // Bind Time Window segmented control
-  containerEl.querySelectorAll('#logsTimeSeg button').forEach((btn) => {
+  containerEl.querySelectorAll('#logsTimeSeg [data-hours]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      containerEl.querySelectorAll('#logsTimeSeg button').forEach((b) => b.classList.toggle('active', b === btn));
       filterState.hours = Number(btn.getAttribute('data-hours') ?? 24);
+      page = 1;
+      syncFilterVisuals();
       fetchLogs(false);
     });
   });
@@ -725,48 +1182,67 @@ export async function renderView(containerEl, ctx) {
     pill.addEventListener('click', () => {
       filterState.retention = pill.getAttribute('data-ret') || 'all';
       filterState.tab = 'events';
+      page = 1;
       syncFilterVisuals();
       fetchLogs(false);
     });
   });
 
-  const levelAbort=new AbortController();
-  const levelTrigger=containerEl.querySelector('#logsLevelTrigger'),levelOptions=containerEl.querySelector('#logsLevelOptions');
-  const closeLevel=()=>{levelOptions.hidden=true;levelTrigger.setAttribute('aria-expanded','false');};
-  const syncLevel=()=>{const labels={all:'全部级别',danger:'严重',warn:'告警',info:'提示'};levelTrigger.querySelector('span').textContent=labels[filterState.severity]||labels.all;levelOptions.querySelectorAll('[data-level]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.level===filterState.severity)));};
-  levelTrigger.addEventListener('click',()=>{levelOptions.hidden=!levelOptions.hidden;levelTrigger.setAttribute('aria-expanded',String(!levelOptions.hidden));if(!levelOptions.hidden)levelOptions.querySelector('[aria-selected="true"]').focus();});
-  levelOptions.querySelectorAll('[data-level]').forEach(b=>b.addEventListener('click',()=>{const select=containerEl.querySelector('#logsSevSelect');select.value=b.dataset.level;select.dispatchEvent(new Event('change',{bubbles:true}));syncLevel();closeLevel();levelTrigger.focus();}));
-  document.addEventListener('click',e=>{if(!e.target.closest('.logs-level-control'))closeLevel();},{signal:levelAbort.signal});
-  levelOptions.addEventListener('keydown',e=>{const choices=[...levelOptions.querySelectorAll('[data-level]')],i=choices.indexOf(document.activeElement);if(e.key==='Escape'){e.preventDefault();closeLevel();levelTrigger.focus();}if(['ArrowDown','ArrowUp','Home','End'].includes(e.key)){e.preventDefault();choices[e.key==='Home'?0:e.key==='End'?choices.length-1:(i+(e.key==='ArrowDown'?1:-1)+choices.length)%choices.length].focus();}});
-  containerEl.querySelector('#btnLogsClearFilters')?.addEventListener('click',syncLevel);
+  // Bind Severity custom listbox
+  levelTrigger?.addEventListener('click', () => {
+    if (!levelOptions) return;
+    levelOptions.hidden = !levelOptions.hidden;
+    levelTrigger.setAttribute('aria-expanded', String(!levelOptions.hidden));
+    if (!levelOptions.hidden) {
+      levelOptions.querySelector('[aria-selected="true"]')?.focus();
+    }
+  });
 
-  // Bind Severity select
+  levelOptions?.querySelectorAll('[data-level]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const select = containerEl.querySelector('#logsSevSelect');
+      if (select) {
+        select.value = b.dataset.level;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      syncLevel();
+      closeLevel();
+      levelTrigger?.focus();
+    });
+  });
+
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (!e.target.closest('.logs-level-control')) closeLevel();
+    },
+    { signal: levelAbort.signal }
+  );
+
+  levelOptions?.addEventListener('keydown', (e) => {
+    const choices = [...levelOptions.querySelectorAll('[data-level]')];
+    const i = choices.indexOf(document.activeElement);
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeLevel();
+      levelTrigger?.focus();
+    }
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+      e.preventDefault();
+      const idx =
+        e.key === 'Home'
+          ? 0
+          : e.key === 'End'
+            ? choices.length - 1
+            : (i + (e.key === 'ArrowDown' ? 1 : -1) + choices.length) % choices.length;
+      choices[idx]?.focus();
+    }
+  });
+
   containerEl.querySelector('#logsSevSelect')?.addEventListener('change', (e) => {
     filterState.severity = e.target.value || 'all';
     filterState.tab = 'events';
-    syncFilterVisuals();
-    fetchLogs(false);
-  });
-
-  // Bind Mode switch (Events vs Audits)
-  containerEl.querySelectorAll('#logsModePills .pill').forEach((pill) => {
-    pill.addEventListener('click', () => {
-      filterState.tab = pill.getAttribute('data-tab') || 'events';
-      syncFilterVisuals();
-      fetchLogs(false);
-    });
-  });
-
-  // Bind Clear Filters
-  containerEl.querySelector('#btnLogsClearFilters')?.addEventListener('click', () => {
-    exactHost='';
-    filterState.category = 'all';
-    filterState.retention = 'all';
-    filterState.severity = 'all';
-    filterState.search = '';
-    if (searchInput) searchInput.value = '';
-    const sevEl = containerEl.querySelector('#logsSevSelect');
-    if (sevEl) sevEl.value = 'all';
+    page = 1;
     syncFilterVisuals();
     fetchLogs(false);
   });
@@ -776,6 +1252,7 @@ export async function renderView(containerEl, ctx) {
     clearTimeout(searchDebounce);
     searchDebounce = setTimeout(() => {
       filterState.search = searchInput ? searchInput.value : '';
+      page = 1;
       syncFilterVisuals();
       fetchLogs(false);
     }, 220);
@@ -795,52 +1272,15 @@ export async function renderView(containerEl, ctx) {
   searchClearBtn?.addEventListener('click', () => {
     if (searchInput) searchInput.value = '';
     filterState.search = '';
+    page = 1;
     syncFilterVisuals();
     fetchLogs(false);
     searchInput?.focus();
   });
 
-  containerEl.querySelector('#btnLogsClear')?.addEventListener('click', () => {
-    if (filterState.tab === 'audits') return toast('请切换到异常事件流后再清理', 'info');
-    openDrawer({
-      title: '手动清理日志',
-      subtitle: '选择清理范围，下一步预览数量并确认',
-      contentHtml: `<div style="display:grid;gap:16px">
-        <button type="button" class="btn btn-accent-outline" data-clear-scope="filtered">清理当前筛选的异常</button>
-        <p class="muted">按当前时间、域名及搜索条件清理，包含全部分页。</p>
-        <button type="button" class="btn btn-accent-outline" data-clear-scope="proxy">清理全部反代访问日志</button>
-        <p class="muted">包含 HTTP 101、401、404、502 等反代记录，不限时间和域名，无需等到 7 天过期。</p>
-        <p class="muted">攻击、永久存档及标星记录保留。新发生的事件仍会正常显示。</p>
-      </div>`,
-      onMount(body, {close}) {
-        body.querySelectorAll('[data-clear-scope]').forEach(button => button.addEventListener('click', () => {
-          const proxy = button.dataset.clearScope === 'proxy';
-          const filters = proxy ? {hours:0,category:'proxy_error',source:'all',severity:'all',retention:'all',host:'',search:''} : {...filterState,host:exactHost};
-          close();
-          clearSelectedLogs(filters, proxy ? '清理全部反代访问日志' : '清理当前筛选的异常');
-        }));
-      },
-    });
-  });
+  // Bind Top Action Buttons: 2-Step Clear Drawer, Prune, Export JSON, Refresh
+  containerEl.querySelector('#btnLogsClear')?.addEventListener('click', openClearPreviewDrawer);
 
-  async function clearSelectedLogs(filters, label) {
-    const button = containerEl.querySelector('#btnLogsClear');
-    button.disabled = true;
-    try {
-      const preview = await apiPost('/api/logs/clear-preview', {filters});
-      if (!preview.count) return toast('当前筛选下没有可清理的普通异常', 'info');
-      const ok = await confirmAction({title:label, message:`将从异常列表移出 ${preview.count} 条普通异常（${label}），跳过 ${preview.skipped} 条攻击、永久或标星记录。原始记录与操作审计保留，刷新不会重新出现；新发生的故障仍正常显示。${preview.truncated ? '本次最多处理前10000条，剩余记录可再次清理。' : ''}`, confirmLabel:`清理 ${preview.count} 条`});
-      if (!ok || destroyed) return;
-      const result = await apiPost('/api/logs/clear', {ids:preview.ids});
-      toast(`已清理 ${result.cleared} 条普通异常${result.skipped ? `，跳过 ${result.skipped} 条` : ''}`, 'ok');
-      page = 1;
-      await fetchLogs(false);
-      ctx.refreshOverview?.().catch(() => {});
-    } catch (error) { toast(error?.message || '清理失败', 'danger'); }
-    finally { if (button.isConnected) button.disabled = false; }
-  }
-
-  // Bind Top Action Buttons: Prune, Export JSON, Refresh
   containerEl.querySelector('#btnLogsPrune')?.addEventListener('click', async () => {
     const days = Number(latestData.retentionDays || 7);
     const ok = await confirmAction({
@@ -863,24 +1303,35 @@ export async function renderView(containerEl, ctx) {
   });
 
   containerEl.querySelector('#btnLogsExport')?.addEventListener('click', () => {
-    const payload = {
-      exportedAt: new Date().toISOString(),
-      service: 'homenet-hub',
-      retentionDays: latestData.retentionDays,
-      filter: { ...filterState },
-      summary: latestData.summary,
-      items: latestData.items,
-    };
+    const isAudits = filterState.tab === 'audits';
+    const payload = isAudits
+      ? {
+          exportedAt: new Date().toISOString(),
+          service: 'homenet-hub',
+          type: 'audit-logs',
+          filter: { hours: filterState.hours, search: filterState.search },
+          audits: latestData.audits || [],
+        }
+      : {
+          exportedAt: new Date().toISOString(),
+          service: 'homenet-hub',
+          type: 'security-events',
+          retentionDays: latestData.retentionDays,
+          filter: { ...filterState, host: exactHost },
+          summary: latestData.summary,
+          items: latestData.items || [],
+        };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `homenet-security-logs-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `homenet-${isAudits ? 'audit' : 'security'}-logs-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast(`已导出当前页 ${latestData.items?.length || 0} 条脱敏安全日志 JSON`, 'ok');
+    const exportedCount = isAudits ? latestData.audits?.length || 0 : latestData.items?.length || 0;
+    toast(`已导出当前页 ${exportedCount} 条${isAudits ? '操作审计' : '脱敏安全'}日志 JSON`, 'ok');
   });
 
   containerEl.querySelector('#btnLogsRefresh')?.addEventListener('click', async () => {
@@ -889,6 +1340,7 @@ export async function renderView(containerEl, ctx) {
     toast('已同步最新异常与攻击日志', 'info');
   });
 
+  syncLevel();
   syncFilterVisuals();
   await fetchLogs(false);
   staggerReveal(containerEl);
@@ -897,6 +1349,5 @@ export async function renderView(containerEl, ctx) {
     levelAbort.abort();
     destroyed = true;
     clearTimeout(searchDebounce);
-    if (typeof segCleanup === 'function') segCleanup();
   };
 }

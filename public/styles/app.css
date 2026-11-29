@@ -7689,3 +7689,64 @@ textarea:focus-visible {
 .pve-detail-name-row button { flex:none; }
 .pve-detail-name-feedback { margin:0;color:var(--text-secondary);font-size:11px;line-height:1.5; }
 .pve-detail-name-feedback.is-error { color:var(--danger-text); }
+
+/* One access column; existing security controls must never wrap into multiple lines. */
+.ol-cell-access { display:flex; align-items:center; gap:6px; }
+.ol-waf-pill.ol-access-indicator { cursor:default; flex:0 0 28px; width:28px; height:28px; border-radius:8px; border:1px solid var(--border-subtle); background:var(--bg-tonal); }
+.ol-waf-pill.ol-access-indicator.is-on { color:var(--ok-text); border-color:var(--ok-border); background:var(--ok-dim); }
+.ol-waf-pill.ol-access-indicator.is-off { color:var(--text-muted); }
+.ol-waf-pill.ol-access-indicator svg { width:16px; height:16px; fill:none; stroke-width:1.8; }
+.ol-row .ol-cell-sec { flex-wrap:nowrap; white-space:nowrap; min-width:176px; }
+.ol-row .ol-cell-sec > * { flex-shrink:0; }
+@media(min-width:921px) {
+ .ol-rule-grid-wan,.ol-rule-grid-lan { grid-template-columns:24px minmax(140px,1fr) minmax(170px,1.15fr) minmax(140px,.95fr) 176px 72px minmax(76px,.55fr) minmax(112px,.7fr) 72px 40px 76px; }
+ .ol-paired-grid { grid-template-columns:24px minmax(188px,1.38fr) minmax(205px,1.28fr) minmax(195px,1.2fr) 72px minmax(120px,.74fr) 86px; }
+ .ol-table-card[data-table-side] .ol-table-body > .ol-table-cols,
+ .ol-table-card[data-table-side] .ol-table-body > .ol-subsec,
+ .ol-table-card[data-table-side] .ol-table-body .ol-row { min-width:1306px; }
+}
+@media(min-width:921px) and (max-width:1180px) {
+ .ol-paired-grid { grid-template-columns:24px minmax(168px,1.3fr) minmax(175px,1.2fr) minmax(168px,1.14fr) 72px minmax(104px,.68fr) 80px; }
+}
+@media(max-width:920px) { .ol-row .ol-cell-access { order:8; } }
+/* Consistent icon switches for public WAF and independent access controls. */
+.ol-waf-pill.ol-waf-switch { flex:0 0 28px; width:28px; height:28px; padding:0; border-radius:8px; border:1px solid var(--border-subtle); background:var(--bg-tonal); }
+.ol-waf-pill.ol-waf-switch.is-on { color:var(--ok-text); border-color:var(--ok-border); background:var(--ok-dim); }
+.ol-waf-pill.ol-waf-switch svg { width:16px; height:16px; fill:none; }
+.ol-waf-pill.ol-access-indicator { cursor:pointer; }
+.ol-waf-pill.ol-access-indicator:disabled { cursor:wait; opacity:.55; }
+.ol-waf-pill.ol-access-indicator:hover:not(:disabled),.ol-waf-pill.ol-waf-switch:hover:not(:disabled) { border-color:currentColor; box-shadow:var(--shadow-xs); }
+.ol-waf-pill.ol-access-indicator:focus-visible,.ol-waf-pill.ol-waf-switch:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+/* Drawer-only fixes: explicit flow lanes and an inset icon control. */
+#ol-route-form .ol-flow-lane { display:grid; grid-template-columns:48px minmax(0,1fr); gap:5px 8px; font-size:11.5px; min-width:0; }
+#ol-route-form .ol-flow-lane + .ol-flow-lane { margin-top:5px; }
+#ol-route-form .ol-flow-lane.is-off { opacity:.45; }
+#ol-route-form .ol-flow-label { font-weight:600; color:var(--text-primary); white-space:nowrap; }
+#ol-route-form .ol-flow-domain { color:var(--text-primary); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#ol-route-form .ol-flow-chain { grid-column:2; display:grid; grid-template-columns:minmax(0,1fr) 12px minmax(0,1fr); gap:6px; align-items:center; min-width:0; }
+#ol-route-form .ol-flow-via { min-width:0; border:1px solid var(--border); border-radius:999px; padding:3px 8px; background:var(--bg-card); font-size:10.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#ol-route-form .ol-flow-target { color:var(--accent); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#ol-route-form .ol-flow-arrow { color:var(--text-muted); }
+#ol-route-form .ol-drawer-waf-bar { display:grid; grid-template-columns:minmax(0,1fr) 28px; gap:12px; align-items:center; }
+#ol-route-form .ol-drawer-waf-bar > button { justify-self:end; }
+#ol-panel-default > div:first-child > div:first-child,#ol-panel-home > div:first-child > div:first-child { flex-wrap:wrap; min-width:0; }
+#ol-panel-default > div:first-child > label,#ol-panel-home > div:first-child > label { flex-shrink:0; }
+@media(max-width:480px) {
+ #ol-route-form .ol-flow-chain { grid-template-columns:12px minmax(0,1fr); }
+ #ol-route-form .ol-flow-via { grid-column:1/-1; justify-self:start; max-width:100%; }
+ #ol-route-form .ol-flow-arrow { grid-column:1; }
+ #ol-route-form .ol-flow-target { grid-column:2; }
+}
+/* The hover preview floats above the table, without affecting row geometry. */
+.ol-anomaly-preview { position:fixed; z-index:1400; width:min(380px,calc(100vw - 24px)); max-height:min(540px,calc(100vh - 24px)); overflow:auto; padding:14px; border:1px solid var(--border); border-radius:14px; background:var(--bg-card); box-shadow:var(--shadow-lg); font-size:12px; color:var(--text-primary); }
+.ol-anomaly-preview-head { display:flex; align-items:center; justify-content:space-between; gap:12px; padding-bottom:10px; border-bottom:1px solid var(--border); }
+.ol-anomaly-preview-head strong { overflow-wrap:anywhere; }
+.ol-anomaly-preview-head > span { white-space:nowrap; color:var(--text-muted); font-size:11px; }
+.ol-anomaly-preview-items article { padding:10px 0; border-bottom:1px solid var(--border-subtle); }
+.ol-anomaly-preview-meta,.ol-anomaly-preview-source { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--text-muted); font-size:10.5px; margin-bottom:6px; }
+.ol-anomaly-preview-items strong { display:block; font-weight:600; line-height:1.5; }
+.ol-anomaly-preview-items p { margin:4px 0 6px; color:var(--text-secondary); font-size:11px; line-height:1.5; overflow-wrap:anywhere; max-height:50px; overflow:auto; }
+.ol-anomaly-preview-source { margin:6px 0 0; }
+.ol-anomaly-preview-path { margin-top:5px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:10.5px; }
+.ol-anomaly-preview-empty { padding:22px 0; text-align:center; color:var(--text-muted); }
+.ol-anomaly-preview-more { display:block; width:100%; padding:10px 0 0; text-align:left; color:var(--accent); font-size:11.5px; font-weight:600; }

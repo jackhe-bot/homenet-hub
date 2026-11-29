@@ -27,6 +27,8 @@ import { handleMeshRoutes } from './routes/mesh.mjs';
 import { handleOpenLuckyRoutes } from './routes/openlucky.mjs';
 import { handleLogsRoutes } from './routes/logs.mjs';
 import { handlePveRoutes } from './routes/pve.mjs';
+import { handlePortalRoutes } from './routes/portal.mjs';
+import { handleIconHubEmbed, handleIconHubPublic, handleIconHubRoutes } from './routes/iconhub.mjs';
 
 const PUBLIC_API_PREFIXES = [
   '/healthz',
@@ -143,7 +145,17 @@ export function createApp(configOverrides = {}) {
         if (handled !== false) return;
       }
 
-      // 2. Public / health / sub / share / webhook routes
+      // 2. Public / health / sub / share / webhook / iconhub public routes
+      if (pathname.startsWith('/i/') || pathname.startsWith('/icons/')) {
+        const handled = await handleIconHubPublic(ctx);
+        if (handled !== false) return;
+      }
+
+      if (pathname === '/iconhub-embed' || pathname.startsWith('/iconhub-embed/')) {
+        const handled = await handleIconHubEmbed(ctx);
+        if (handled !== false) return;
+      }
+
       if (pathname === '/healthz' || pathname === '/api/health') {
         const handled = await handleOverviewRoutes(ctx);
         if (handled !== false) return;
@@ -199,6 +211,16 @@ export function createApp(configOverrides = {}) {
 
         if (pathname.startsWith('/api/pve/')) {
           const handled = await handlePveRoutes(ctx);
+          if (handled !== false) return;
+        }
+
+        if (pathname === '/api/portal') {
+          const handled = await handlePortalRoutes(ctx);
+          if (handled !== false) return;
+        }
+
+        if (pathname.startsWith('/api/iconhub/')) {
+          const handled = await handleIconHubRoutes(ctx);
           if (handled !== false) return;
         }
 
@@ -298,6 +320,7 @@ export function createApp(configOverrides = {}) {
     stop() {
       scheduler.stop();
       vncProxy.stop();
+      server.closeIdleConnections?.();
       return new Promise((resolve) => {
         server.close(() => {
           db.close();

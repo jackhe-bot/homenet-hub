@@ -1,6 +1,6 @@
 import {esc,fmtDate,fmtRelative,badgeHtml,openDrawer} from './components.js';
-const modules={logs:'日志',pve:'虚拟机',openlucky:'反代',auth:'认证',mesh:'组网',sub:'订阅',vps:'节点',settings:'设置',system:'系统',scheduler:'定时任务'};
-const actions={pve_vnc_open:'打开 VNC 控制台',pve_term_open:'打开终端',pve_iso_rename:'重命名 ISO',pve_apt_refresh:'检查系统更新',toggle_waf:'调整 WAF 防护',delete_web_rule:'删除反代规则',create_web_rule:'新增反代规则',update_web_rule:'更新反代规则',oidc_login:'单点登录',login:'登录',logout:'退出登录',export_backup:'创建配置快照',update_settings:'更新系统设置',pin_security_event:'标星日志',unpin_security_event:'取消日志标星',clear_security_events:'清理异常列表',prune_expired_logs:'清理过期日志',order_service_groups:'调整分组排序',assign_service_group:'调整服务分组',rename_service_group:'重命名服务分组'};
+const modules={logs:'日志',pve:'虚拟机',openlucky:'反代',auth:'认证',mesh:'组网',sub:'订阅',vps:'节点',settings:'设置',system:'系统',scheduler:'定时任务',iconhub:'图标库',portal:'首页门户'};
+const actions={pve_vnc_open:'打开 VNC 控制台',pve_term_open:'打开终端',pve_iso_rename:'重命名 ISO',pve_apt_refresh:'检查系统更新',toggle_waf:'调整 WAF 防护',delete_web_rule:'删除反代规则',create_web_rule:'新增反代规则',update_web_rule:'更新反代规则',oidc_login:'单点登录',login:'登录',logout:'退出登录',export_backup:'创建配置快照',update_settings:'更新系统设置',pin_security_event:'标星日志',unpin_security_event:'取消日志标星',clear_security_events:'清理异常列表',prune_expired_logs:'清理过期日志',order_service_groups:'调整分组排序',assign_service_group:'调整服务分组',rename_service_group:'重命名服务分组',iconhub_create:'上传图标',iconhub_update:'编辑图标',iconhub_delete:'删除图标',iconhub_reset:'恢复默认图标'};
 export function auditPresentation(row){
  let target=String(row.target||'—');const parts=target.split('/');
  if(row.module==='pve'&&parts.length>=4&&['qemu','lxc'].includes(parts[2]))target=`${parts[2]==='qemu'?'虚拟机':'容器'} #${parts[3]} · ${parts[1]}`;

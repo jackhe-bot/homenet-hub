@@ -45,6 +45,7 @@ export async function handleLogsRoutes(ctx) {
       retentionTier,
       search,
       host: url.searchParams.get('host') || '',
+      statusCode: url.searchParams.get('statusCode') || '',
       limit,
       page: url.searchParams.get('page') || 1,
     });
@@ -66,7 +67,7 @@ export async function handleLogsRoutes(ctx) {
   if (method === 'POST' && pathname === '/api/logs/clear-preview') {
     const body = await readJsonBody(req);
     const f = body.filters || {};
-    const filters = {hours:f.hours ?? 24, category:f.category || 'all', source:f.source || 'all', severity:f.severity || 'all', retentionTier:f.retention || 'all', host:f.host || '', search:f.search || ''};
+    const filters = {hours:f.hours ?? 24, category:f.category || 'all', source:f.source || 'all', severity:f.severity || 'all', retentionTier:f.retention || 'all', host:f.host || '', statusCode:f.statusCode || '', search:f.search || ''};
     return sendJson(res, 200, db.previewSecurityEventClear(filters));
   }
   if (method === 'POST' && pathname === '/api/logs/clear') {

@@ -254,6 +254,15 @@ function getEffectiveSubStatus(sub) {
   return 'active';
 }
 
+function renderAdapterSourceBadge(adapterType) {
+  const raw = String(adapterType || 'manual').trim().toLowerCase();
+  if (raw === '3x-ui') return badgeHtml('来源: 3x-ui', 'accent');
+  if (raw === 'xray-stats') return badgeHtml('来源: xray-stats', 'indigo');
+  if (raw === 'webhook') return badgeHtml('来源: webhook', 'teal');
+  if (raw === 'manual' || !raw) return badgeHtml('来源: manual', 'neutral');
+  return badgeHtml(`来源: ${raw}`, 'neutral');
+}
+
 function formatProtocolLine(node) {
   const proto = String(node.protocol || 'vless').toUpperCase();
   const parts = [proto];
@@ -1083,7 +1092,7 @@ export async function renderView(containerEl, ctx = {}) {
           ${renderLatencyButton(n, isProbing)}
         </div>
 
-        <div class="tonal-panel" style="display:flex;align-items:center;gap:14px;">
+        <div class="tonal-panel" style="display:flex;align-items:center;gap:14px;border-radius:16px;background:var(--ios-surface-low, var(--bg-tonal));border:1px solid var(--ios-divider, var(--border-subtle));">
           ${ringGaugeSvg(pct, { size: 64, stroke: 6, tone, label: `${Math.round(pct)}%` })}
           <div style="flex:1;min-width:0;">
             <div class="mono" style="font-size:14.5px;font-weight:700;color:var(--text-primary);">
@@ -1093,11 +1102,10 @@ export async function renderView(containerEl, ctx = {}) {
             <div class="mono muted" style="font-size:11.5px;margin-top:4px;">
               ↑ ${esc(fmtBytes(n.uploadBytes || 0))} · ↓ ${esc(fmtBytes(n.downloadBytes || 0))}
             </div>
-            <div class="muted" style="font-size:11.5px;margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <div class="muted" style="font-size:11.5px;margin-top:6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              ${renderAdapterSourceBadge(n.adapterType)}
               <span>每月 ${Number(n.resetDay || 1)} 日重置</span>
-              <span>·</span>
-              <span>${esc(n.adapterType || 'manual')}</span>
-              ${n.autoCircuitBreak ? '<span class="text-accent">· ⚡熔断</span>' : ''}
+              ${n.autoCircuitBreak ? '<span class="badge badge-ok" style="font-size:10.5px;">⚡ 自动熔断</span>' : ''}
             </div>
           </div>
         </div>
@@ -1195,7 +1203,7 @@ export async function renderView(containerEl, ctx = {}) {
         const ipCopyVal = n.publicIp || n.tailscaleIp || '';
 
         return `
-          <tr class="reveal-item ${pct >= 100 ? 'row-danger' : ''}">
+          <tr class="reveal-item ${pct >= 100 ? 'row-danger' : ''}" data-row-id="${esc(n.id)}">
             <td>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <span class="pulse-dot ${!n.enabled ? 'muted' : n.status === 'online' ? 'ok ping' : 'danger'}"></span>
@@ -1211,17 +1219,20 @@ export async function renderView(containerEl, ctx = {}) {
               </div>
             </td>
             <td><span class="badge badge-accent mono">${esc(formatProtocolLine(n))}</span></td>
-            <td style="min-width:190px;">
+            <td style="min-width:200px;">
               <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:5px;">
                 <span class="mono"><strong>${esc(fmtBytes(used))}</strong> / ${esc(n.monthlyQuotaGb || 0)} GB</span>
                 <span class="mono">${pct}%</span>
               </div>
               ${renderProgressBar(pct, tone)}
-              ${
-                n.quotaVerified === false
-                  ? `<button type="button" class="badge badge-warn" data-edit-node-quota="${esc(n.id)}" style="margin-top:5px;cursor:pointer;">⚠ 待核实 · 去校准</button>`
-                  : ''
-              }
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:5px;">
+                ${renderAdapterSourceBadge(n.adapterType)}
+                ${
+                  n.quotaVerified === false
+                    ? `<button type="button" class="badge badge-warn" data-edit-node-quota="${esc(n.id)}" style="cursor:pointer;">⚠ 待核实 · 去校准</button>`
+                    : ''
+                }
+              </div>
             </td>
             <td>${renderLatencyButton(n, isProbing)}</td>
             <td>
@@ -1307,6 +1318,7 @@ export async function renderView(containerEl, ctx = {}) {
       <article
         class="bento-card reveal-item"
         data-sub-card="${esc(sub.id)}"
+        data-card-key="${esc(sub.id)}"
         style="display:flex;flex-direction:column;gap:14px;${eff === 'exhausted' ? 'border-color:var(--danger-border);' : ''}${eff === 'paused' ? 'opacity:0.82;' : ''}"
       >
         <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
@@ -1326,7 +1338,7 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
         </div>
 
-        <div class="tonal-panel" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="tonal-panel" style="display:flex;flex-direction:column;gap:10px;border-radius:16px;background:var(--ios-surface-low, var(--bg-tonal));border:1px solid var(--ios-divider, var(--border-subtle));">
           <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;">
             <div>
               <div class="muted" style="font-size:11px;margin-bottom:3px;">剩余可用配额</div>
@@ -1447,7 +1459,9 @@ export async function renderView(containerEl, ctx = {}) {
       }
     }
 
-    paginateElements(stageEl,'.bento-grid-3 > article, .bento-grid-2 > article, tbody > tr','main',pageMemory,'列表分页');
+    const pageKey = state.activeTab === 'nodes' ? 'vps-nodes' : 'vps-subs';
+    const pageLabel = state.activeTab === 'nodes' ? 'VPS 节点分页' : '订阅列表分页';
+    paginateElements(stageEl, '.bento-grid-3 > article, .bento-grid-2 > article, tbody > tr', pageKey, pageMemory, pageLabel);
     bindStageEvents(stageEl);
     bindPopoverMenus(stageEl);
 
@@ -2046,6 +2060,9 @@ export async function renderView(containerEl, ctx = {}) {
               } else {
                 el.value = String(val);
               }
+              if (el.tagName === 'SELECT') {
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+              }
               filled.push(name);
             };
             [
@@ -2165,8 +2182,11 @@ export async function renderView(containerEl, ctx = {}) {
 
     const contentHtml = `
       <form id="node-traffic-form" style="display:flex;flex-direction:column;gap:14px;">
-        <div class="tonal-panel">
-          <div class="stat-mini-label">当前已用月流量</div>
+        <div class="tonal-panel" style="border-radius:16px;background:var(--ios-surface-low, var(--bg-tonal));border:1px solid var(--ios-divider, var(--border-subtle));">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+            <div class="stat-mini-label" style="margin:0;">当前已用月流量</div>
+            ${renderAdapterSourceBadge(node.adapterType)}
+          </div>
           <div class="stat-mini-value">${esc(fmtBytes(nodeUsedBytes(node)))} <span class="muted" style="font-size:12px;">/ ${esc(node.monthlyQuotaGb || 0)} GB</span></div>
           <div class="muted mono" style="font-size:11px;margin-top:2px;">↑ ${esc(fmtBytes(node.uploadBytes || 0))} · ↓ ${esc(fmtBytes(node.downloadBytes || 0))}</div>
         </div>
@@ -2296,11 +2316,11 @@ export async function renderView(containerEl, ctx = {}) {
     const exists = state.ruleTemplates.some((item) => item.id === selectedId);
     return `<div class="field field-full">
       <label for="${prefix}-select">规则模板</label>
-      <select name="ruleTemplate" id="${prefix}-select" required aria-describedby="${prefix}-preview">
+      <select name="ruleTemplate" id="${prefix}-select" data-searchable="true" required aria-describedby="${prefix}-preview">
         ${exists ? '' : '<option value="" selected disabled>请选择规则模板</option>'}
         ${state.ruleTemplates.map((item) => `<option value="${esc(item.id)}" ${item.id === selectedId ? 'selected' : ''}>${esc(item.name)}${item.id === state.defaultTemplateId ? '（新订阅默认）' : ''}</option>`).join('')}
       </select>
-      <div class="rt-preview" id="${prefix}-preview" aria-live="polite">${templateSummary(state.ruleTemplates.find((item) => item.id === selectedId))}</div>
+      <div class="rt-preview" id="${prefix}-preview" aria-live="polite" style="border-radius:14px;background:var(--ios-surface-low, var(--bg-tonal));border:1px solid var(--ios-divider, var(--border-subtle));">${templateSummary(state.ruleTemplates.find((item) => item.id === selectedId))}</div>
       <span class="hint">可在「规则与模板」页维护分组和组合；更新订阅时会沿用所选模板。</span>
     </div>`;
   }
@@ -2764,10 +2784,10 @@ export async function renderView(containerEl, ctx = {}) {
                       return `
                         <div
                           class="bento-card"
-                          style="padding:13px 15px;border-radius:16px;box-shadow:none;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;${
+                          style="padding:13px 15px;border-radius:18px;box-shadow:none;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;${
                             isActive
-                              ? 'background:var(--bg-card);border-color:var(--border);'
-                              : 'background:var(--bg-tonal);border-color:var(--border-subtle);opacity:0.84;'
+                              ? 'background:var(--ios-surface, var(--bg-card));border-color:var(--ios-outline-variant, var(--border));'
+                              : 'background:var(--ios-surface-low, var(--bg-tonal));border-color:var(--ios-divider, var(--border-subtle));opacity:0.84;'
                           }"
                         >
                           <div style="display:flex;align-items:flex-start;gap:11px;min-width:0;flex:1;">
@@ -2821,7 +2841,7 @@ export async function renderView(containerEl, ctx = {}) {
 
             wrap.innerHTML = `
               <div style="display:flex;flex-direction:column;gap:14px;">
-                <div class="tonal-panel" style="display:flex;flex-direction:column;gap:12px;">
+                <div class="tonal-panel" style="display:flex;flex-direction:column;gap:12px;border-radius:18px;background:var(--ios-surface-low, var(--bg-tonal));border:1px solid ${isFull ? 'var(--warn-border)' : 'var(--ios-divider, var(--border-subtle))'};padding:15px 16px;">
                   <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;">
                     <div style="display:flex;flex-direction:column;gap:4px;">
                       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">

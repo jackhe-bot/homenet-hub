@@ -617,27 +617,82 @@ export async function renderView(containerEl, ctx = {}) {
     }
     bannerEl.style.display = '';
     const isFilteringPending = state.filter === 'pending';
+    const nodes = Array.isArray(state.data?.nodes) ? state.data.nodes : [];
+    const pendingItems = [];
+    for (const n of nodes) {
+      const pList = Array.isArray(n.pendingRoutes) ? n.pendingRoutes : [];
+      for (const cidr of pList) {
+        pendingItems.push({
+          nodeId: n.id,
+          nodeName: n.givenName || n.name || 'unnamed',
+          cidr,
+        });
+      }
+    }
+    const previewItems = pendingItems.slice(0, 4);
+    const overflowCount = Math.max(0, pendingItems.length - previewItems.length);
+
     bannerEl.innerHTML = `
-      <div class="inline-approve-bar" style="padding:14px 18px;border-radius:20px;">
-        <div style="display:flex;align-items:center;gap:12px;min-width:0;">
-          <div class="icon-tile sm tone-warn" style="font-size:15px;">⏳</div>
-          <div style="min-width:0;">
-            <div style="font-weight:700;font-size:13.5px;color:var(--text-primary);">
-              有 <span class="mono text-warn">${s.pendingRoutes}</span> 条待审批子网/出口路由（涉及 ${s.pendingDeviceCount} 台设备）
-            </div>
-            <div class="muted" style="font-size:12px;margin-top:2px;">
-              可直接在对应设备卡片内点击「✓ 批准路由」一步放行并实时刷新拓扑。
+      <div
+        class="inline-approve-bar"
+        role="region"
+        aria-label="待审批子网路由提醒"
+        style="padding:16px 20px;border-radius:20px;flex-direction:column;align-items:stretch;gap:12px;border:1px solid var(--warn-border);box-shadow:var(--shadow-card);"
+      >
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1;">
+            <div class="icon-tile sm tone-warn" style="font-size:15px;flex-shrink:0;">⏳</div>
+            <div style="min-width:0;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700;font-size:14px;color:var(--text-primary);">
+                <span>有 <span class="mono text-warn">${s.pendingRoutes}</span> 条待审批子网 / 出口路由</span>
+                ${badgeHtml(`涉及 ${s.pendingDeviceCount} 台设备`, 'warn')}
+              </div>
+              <div class="muted" style="font-size:12px;margin-top:3px;">
+                点击下方待审批网段可直达设备诊断抽屉，或在设备卡片内点击「✓ 批准路由」一步放行。
+              </div>
             </div>
           </div>
+          <button type="button" class="btn ${isFilteringPending ? 'btn-tonal' : 'btn-primary'} btn-sm" id="btn-banner-filter-pending">
+            ${isFilteringPending ? '显示全部设备' : `一键筛出待审批设备 (${s.pendingDeviceCount})`}
+          </button>
         </div>
-        <button type="button" class="btn ${isFilteringPending ? 'btn-tonal' : 'btn-primary'} btn-sm" id="btn-banner-filter-pending">
-          ${isFilteringPending ? '显示全部设备' : `一键筛出待审批设备 (${s.pendingDeviceCount})`}
-        </button>
+
+        ${
+          previewItems.length
+            ? `<div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                ${previewItems
+                  .map(
+                    (item) => `
+                      <button
+                        type="button"
+                        class="mesh-ip-pill is-subnet-pending mono"
+                        data-banner-open-node="${esc(item.nodeId)}"
+                        title="点击打开「${esc(item.nodeName)}」路由诊断抽屉"
+                      >
+                        <span class="mesh-ip-pill-tag">${esc(item.nodeName)}</span>
+                        <span>${esc(isExitRoute(item.cidr) ? `Exit (${item.cidr})` : item.cidr)}</span>
+                      </button>
+                    `
+                  )
+                  .join('')}
+                ${overflowCount > 0 ? `<span class="badge badge-warn mono">+${overflowCount} 条</span>` : ''}
+              </div>`
+            : ''
+        }
       </div>
     `;
+
     bannerEl.querySelector('#btn-banner-filter-pending')?.addEventListener('click', () => {
       setFilter(isFilteringPending ? 'all' : 'pending');
       containerEl.querySelector('#mesh-stage')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+
+    bannerEl.querySelectorAll('[data-banner-open-node]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-banner-open-node');
+        const found = nodes.find((n) => String(n.id) === String(id));
+        if (found) openNodeRouteDrawer(found);
+      });
     });
   }
 
@@ -913,7 +968,7 @@ export async function renderView(containerEl, ctx = {}) {
               ${n.ipv4 ? `<button type="button" class="popover-item" data-copy-ip="${esc(n.ipv4)}">复制 Tailscale IPv4</button>` : ''}
               ${n.ipv6 ? `<button type="button" class="popover-item" data-copy-ip="${esc(n.ipv6)}">复制 Tailscale IPv6</button>` : ''}
               ${linkedVps?.publicIp ? `<button type="button" class="popover-item" data-copy-ip="${esc(linkedVps.publicIp)}">复制关联公网 IP</button>` : ''}
-              <div class="popover-sep"></div>
+              ${n.ipv4 || n.ipv6 || linkedVps?.publicIp ? '<div class="popover-sep"></div>' : ''}
               <button type="button" class="popover-item danger" data-delete-node="${esc(n.id)}">移除设备</button>
             </div>
           </div>
@@ -995,7 +1050,7 @@ export async function renderView(containerEl, ctx = {}) {
                     <button type="button" class="popover-item" data-rename-node="${esc(n.id)}">重命名设备</button>
                     ${n.ipv6 ? `<button type="button" class="popover-item" data-copy-ip="${esc(n.ipv6)}">复制 IPv6</button>` : ''}
                     ${linkedVps?.publicIp ? `<button type="button" class="popover-item" data-copy-ip="${esc(linkedVps.publicIp)}">复制公网 IP</button>` : ''}
-                    <div class="popover-sep"></div>
+                    ${n.ipv6 || linkedVps?.publicIp ? '<div class="popover-sep"></div>' : ''}
                     <button type="button" class="popover-item danger" data-delete-node="${esc(n.id)}">移除设备</button>
                   </div>
                 </div>
@@ -1060,7 +1115,7 @@ export async function renderView(containerEl, ctx = {}) {
         ? renderDeviceTable(list)
         : `<div class="bento-grid-3">${list.map(renderDeviceCard).join('')}</div>`;
 
-    paginateElements(stageEl,'.bento-grid-3 > article, .bento-grid-2 > article, tbody > tr','main',pageMemory,'列表分页');
+    paginateElements(stageEl, '.bento-grid-3 > article, .bento-grid-2 > article, tbody > tr', 'mesh-devices', pageMemory, 'Mesh 设备分页');
     bindStageEvents(stageEl);
     bindPopoverMenus(stageEl);
 
@@ -1445,9 +1500,6 @@ export async function renderView(containerEl, ctx = {}) {
               <span class="mesh-inset-key">自定义名称 (givenName)</span>
               <span class="mesh-inset-val">
                 <strong class="mono">${esc(displayName)}</strong>
-                <button type="button" class="mesh-rename-btn" data-drawer-rename-inline>
-                  ${ICONS.edit} <span>修改</span>
-                </button>
               </span>
             </div>
             <div class="mesh-inset-row">
@@ -1496,7 +1548,11 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
         </section>
 
-        <details class="mr-advanced"><summary>高级：原始子网与出口节点审批</summary>
+        <details class="mr-advanced" ${pendingSet.size ? 'open' : ''}>
+          <summary style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span>高级：原始子网与出口节点审批</span>
+            ${pendingSet.size ? badgeHtml(`${pendingSet.size} 条待审批`, 'warn') : allRoutes.length ? badgeHtml(`${approvedSet.size}/${allRoutes.length} 已批`, 'ok') : ''}
+          </summary>
         <form id="mesh-routes-form" style="display:flex;flex-direction:column;gap:12px;margin-top:12px;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
             <strong style="font-size:13.5px;">子网路由与出口节点审批（支持放行或取消撤销）</strong>
@@ -1520,8 +1576,7 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
         </form>
         </details>
-          <div class="drawer-foot" style="margin:8px -20px -18px;">
-            <button type="button" class="btn btn-tonal" id="btn-drawer-rename-node" style="margin-right:auto;">${ICONS.edit} 重命名设备</button>
+          <div class="drawer-foot" style="margin:8px -20px -18px;justify-content:flex-end;">
             <button type="button" class="btn btn-tonal" id="btn-close-route-drawer">关闭</button>
           </div>
       </div>
@@ -1544,11 +1599,7 @@ export async function renderView(containerEl, ctx = {}) {
         };
 
         drawerEl.querySelector('#btn-close-route-drawer')?.addEventListener('click', () => closeDrawer(false));
-        drawerEl.querySelector('#btn-drawer-rename-node')?.addEventListener('click', triggerRename);
         drawerEl.querySelector('#btn-drawer-quick-rename')?.addEventListener('click', triggerRename);
-        drawerEl.querySelectorAll('[data-drawer-rename-inline]').forEach((btn) => {
-          btn.addEventListener('click', triggerRename);
-        });
 
         drawerEl.querySelectorAll('[data-copy-ip]').forEach((btn) => {
           btn.addEventListener('click', () => {
@@ -1613,7 +1664,7 @@ export async function renderView(containerEl, ctx = {}) {
                 ? badgeHtml('已使用', 'neutral')
                 : badgeHtml('有效', 'ok');
             return `
-              <tr>
+              <tr data-row-id="${esc(String(k.id || ''))}">
                 <td class="mono" style="font-size:11.5px;">#${esc(String(k.id || '').slice(0, 12))}</td>
                 <td>${esc(k.user || '—')}</td>
                 <td>

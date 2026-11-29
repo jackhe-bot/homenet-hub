@@ -1,0 +1,2361 @@
+/**
+ * HomeNet Hub — IconHub 图标工作台 (3-Column Workbench + 4-Method Add Modal)
+ * Features:
+ *  - Left workspace & dynamic colored-dot category rail (collapses to mobile select <=860px)
+ *  - Center library with `/` quick search, density toggle, source tabs, collapsible format filter,
+ *    sort dropdown, bulk organize bar (batch recategorize / batch delete), and keyboard navigation
+ *  - Right slide-in inspector with Light/Checker/Dark preview stage, direct URL copy,
+ *    Homepage config block, inline Homepage service binder, and collapsible metadata/file editor
+ *  - 4-Method Add Icon Modal: Search Public Library (48+ curated apps + dynamic Dashboard Icons lookup),
+ *    Multi-file Drag & Drop Upload, Fetch from Remote URL, and Clipboard Paste Image
+ */
+
+import { apiGet, apiPost, apiPut, apiDelete } from '../api.js';
+import {
+  esc,
+  fmtBytes,
+  toast,
+  copyText,
+  openModal,
+  closeModal,
+  confirmAction,
+} from '../components.js';
+
+const LS_FAVORITES = 'homenet.iconhub.favorites';
+const LS_RECENT = 'homenet.iconhub.recent';
+const LS_DENSITY = 'homenet.iconhub.density';
+const LS_STAGE_BG = 'homenet.iconhub.stageBg';
+
+const MAX_ICON_BYTES = 1536 * 1024;
+const DEFAULT_CATEGORIES = ['常用应用', '创作与工具', '设备管理', '存储与下载', '自定义图标'];
+const FORMAT_FILTERS = [
+  { id: 'all', label: '全部' },
+  { id: 'svg', label: 'SVG' },
+  { id: 'png', label: 'PNG' },
+  { id: 'webp', label: 'WEBP' },
+  { id: 'jpg', label: 'JPG' },
+  { id: 'ico', label: 'ICO' },
+];
+
+const CATEGORY_DOT_COLORS = {
+  常用应用: '#007AFF',
+  创作与工具: '#5856D6',
+  设备管理: '#0EA5E9',
+  存储与下载: '#34C759',
+  自定义图标: '#FF9500',
+};
+const FALLBACK_DOT_PALETTE = ['#AF52DE', '#FF2D55', '#00C7BE', '#32ADE6', '#FF6B00', '#30B0C7'];
+
+const DASHBOARD_ICONS_BASE = 'https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons';
+
+/**
+ * Curated 48-app Homelab & Self-Hosted catalog backed by Dashboard Icons CDN.
+ */
+const PUBLIC_CATALOG = [
+  { slug: 'docker', iconId: 'docker', name: 'Docker', category: '设备管理', color: '#2496ED', kw: '容器 container' },
+  { slug: 'portainer', iconId: 'portainer', name: 'Portainer', category: '设备管理', color: '#13BEF9', kw: '容器 管理 docker' },
+  { slug: 'nginx', iconId: 'nginx', name: 'Nginx', category: '设备管理', color: '#009639', kw: '反代 网关 proxy' },
+  { slug: 'caddy', iconId: 'caddy', name: 'Caddy', category: '设备管理', color: '#1F88C0', kw: '反代 https proxy' },
+  { slug: 'traefik', iconId: 'traefik', name: 'Traefik', category: '设备管理', color: '#24A1C1', kw: '反代 路由 ingress' },
+  { slug: 'grafana', iconId: 'grafana', name: 'Grafana', category: '设备管理', color: '#F46800', kw: '监控 仪表盘 面板' },
+  { slug: 'prometheus', iconId: 'prometheus', name: 'Prometheus', category: '设备管理', color: '#E6522C', kw: '监控 指标 metrics' },
+  { slug: 'home-assistant', iconId: 'home-assistant', name: 'Home Assistant', category: '常用应用', color: '#18BCF2', kw: '智能家居 ha' },
+  { slug: 'jellyfin', iconId: 'jellyfin', name: 'Jellyfin', category: '常用应用', color: '#AA5CC3', kw: '影视 媒体 影院' },
+  { slug: 'plex', iconId: 'plex', name: 'Plex', category: '常用应用', color: '#E5A00D', kw: '影视 媒体 影院' },
+  { slug: 'sonarr', iconId: 'sonarr', name: 'Sonarr', category: '存储与下载', color: '#35C5F4', kw: '追剧 剧集 arr' },
+  { slug: 'radarr', iconId: 'radarr', name: 'Radarr', category: '存储与下载', color: '#FFC230', kw: '电影 订阅 arr' },
+  { slug: 'bazarr', iconId: 'bazarr', name: 'Bazarr', category: '存储与下载', color: '#7A59D9', kw: '字幕 arr' },
+  { slug: 'prowlarr', iconId: 'prowlarr', name: 'Prowlarr', category: '存储与下载', color: '#E66001', kw: '索引 站点 arr' },
+  { slug: 'transmission', iconId: 'transmission', name: 'Transmission', category: '存储与下载', color: '#B50D0D', kw: '下载 bt pt' },
+  { slug: 'aria2', iconId: 'aria2', name: 'Aria2', category: '存储与下载', color: '#3B82F6', kw: '下载 离线' },
+  { slug: 'immich', iconId: 'immich', name: 'Immich', category: '常用应用', color: '#4250AF', kw: '相册 照片 photo' },
+  { slug: 'nextcloud', iconId: 'nextcloud', name: 'Nextcloud', category: '存储与下载', color: '#0082C9', kw: '网盘 云盘 同步' },
+  { slug: 'owncloud', iconId: 'owncloud', name: 'OwnCloud', category: '存储与下载', color: '#041E42', kw: '网盘 云盘' },
+  { slug: 'alist', iconId: 'alist', name: 'Alist', category: '存储与下载', color: '#007AFF', kw: '网盘 挂载 目录' },
+  { slug: 'syncthing', iconId: 'syncthing', name: 'Syncthing', category: '存储与下载', color: '#0891D1', kw: '同步 文件 p2p' },
+  { slug: 'tailscale', iconId: 'tailscale', name: 'Tailscale', category: '设备管理', color: '#242424', kw: '组网 vpn mesh' },
+  { slug: 'wireguard', iconId: 'wireguard', name: 'WireGuard', category: '设备管理', color: '#88171A', kw: '组网 vpn 隧道' },
+  { slug: 'pi-hole', iconId: 'pi-hole', name: 'Pi-hole', category: '设备管理', color: '#96060C', kw: 'dns 广告拦截' },
+  { slug: 'cloudflare', iconId: 'cloudflare', name: 'Cloudflare', category: '设备管理', color: '#F38020', kw: 'cdn dns 隧道 tunnel' },
+  { slug: 'proxmox', iconId: 'proxmox', name: 'Proxmox', category: '设备管理', color: '#E57000', kw: 'pve 虚拟机 宿主机' },
+  { slug: 'truenas', iconId: 'truenas', name: 'TrueNAS', category: '存储与下载', color: '#0095D5', kw: 'nas 存储 zfs' },
+  { slug: 'unraid', iconId: 'unraid', name: 'Unraid', category: '存储与下载', color: '#F15A2C', kw: 'nas 存储 阵列' },
+  { slug: 'uptime-kuma', iconId: 'uptime-kuma', name: 'Uptime Kuma', category: '设备管理', color: '#5CDD8B', kw: '监控 探针 在线状态' },
+  { slug: 'beszel', iconId: 'beszel', name: 'Beszel', category: '设备管理', color: '#0EA5E9', kw: '监控 探针 轻量' },
+  { slug: 'watchtower', iconId: 'watchtower', name: 'Watchtower', category: '设备管理', color: '#2563EB', kw: '容器 自动更新' },
+  { slug: 'memos', iconId: 'memos', name: 'Memos', category: '创作与工具', color: '#0D9488', kw: '笔记 备忘 卡片' },
+  { slug: 'notion', iconId: 'notion', name: 'Notion', category: '创作与工具', color: '#1F2937', kw: '笔记 知识库 文档' },
+  { slug: 'obsidian', iconId: 'obsidian', name: 'Obsidian', category: '创作与工具', color: '#7C3AED', kw: '笔记 markdown 双链' },
+  { slug: 'n8n', iconId: 'n8n', name: 'n8n', category: '创作与工具', color: '#EA4B71', kw: '自动化 工作流 workflow' },
+  { slug: 'openai', iconId: 'openai', name: 'OpenAI', category: '创作与工具', color: '#10A37F', kw: 'ai chatgpt 模型' },
+  { slug: 'claude', iconId: 'claude', name: 'Claude', category: '创作与工具', color: '#D97757', kw: 'ai anthropic 模型' },
+  { slug: 'ollama', iconId: 'ollama', name: 'Ollama', category: '创作与工具', color: '#111827', kw: 'ai 本地模型 llm' },
+  { slug: 'open-webui', iconId: 'open-webui', name: 'OpenWebUI', category: '创作与工具', color: '#2563EB', kw: 'ai 对话 界面 ollama' },
+  { slug: 'vscode', iconId: 'vscode', name: 'VS Code', category: '创作与工具', color: '#007ACC', kw: '开发 编辑器 ide' },
+  { slug: 'jenkins', iconId: 'jenkins', name: 'Jenkins', category: '创作与工具', color: '#D24939', kw: 'ci cd 构建' },
+  { slug: 'drone', iconId: 'drone', name: 'Drone', category: '创作与工具', color: '#212121', kw: 'ci cd 流水线' },
+  { slug: 'forgejo', iconId: 'forgejo', name: 'Forgejo', category: '创作与工具', color: '#FB923C', kw: 'git 代码 仓库' },
+  { slug: 'redis', iconId: 'redis', name: 'Redis', category: '设备管理', color: '#DC382D', kw: '缓存 数据库 cache' },
+  { slug: 'postgresql', iconId: 'postgresql', name: 'PostgreSQL', category: '设备管理', color: '#4169E1', kw: '数据库 sql pg' },
+  { slug: 'mysql', iconId: 'mysql', name: 'MySQL', category: '设备管理', color: '#4479A1', kw: '数据库 sql' },
+  { slug: 'mongodb', iconId: 'mongodb', name: 'MongoDB', category: '设备管理', color: '#47A248', kw: '数据库 nosql' },
+  { slug: 'vaultwarden', iconId: 'vaultwarden', name: 'Vaultwarden', category: '常用应用', color: '#175DDC', kw: '密码 bitwarden' },
+];
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('文件读取失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function suggestSlug(raw) {
+  return String(raw || '')
+    .replace(/^https?:\/\/[^/]+\//i, '')
+    .split(/[?#]/)[0]
+    .split('/')
+    .pop()
+    .replace(/\.[^.]+$/, '')
+    .trim()
+    .replace(/[^\p{L}\p{N}._-]+/gu, '-')
+    .replace(/^[-._]+|[-._]+$/g, '')
+    .slice(0, 60);
+}
+
+function formatMonogram(name, slug) {
+  const src = String(name || slug || '?').trim();
+  if (!src) return 'IC';
+  const ascii = src.replace(/[^a-zA-Z0-9]/g, '');
+  if (ascii.length >= 2) return ascii.slice(0, 2).toUpperCase();
+  return src.slice(0, 2).toUpperCase();
+}
+
+function normalizeExt(icon) {
+  const ext = String(icon?.ext || '').toLowerCase();
+  if (ext === 'jpeg') return 'jpg';
+  if (ext) return ext;
+  const mime = String(icon?.mimeType || '').toLowerCase();
+  if (mime.includes('svg')) return 'svg';
+  if (mime.includes('png')) return 'png';
+  if (mime.includes('webp')) return 'webp';
+  if (mime.includes('jpeg') || mime.includes('jpg')) return 'jpg';
+  if (mime.includes('icon')) return 'ico';
+  if (mime.includes('gif')) return 'gif';
+  return 'png';
+}
+
+function dotColorForCategory(cat, index = 0) {
+  if (CATEGORY_DOT_COLORS[cat]) return CATEGORY_DOT_COLORS[cat];
+  let hash = index;
+  for (let i = 0; i < cat.length; i++) hash = (hash * 31 + cat.charCodeAt(i)) >>> 0;
+  return FALLBACK_DOT_PALETTE[hash % FALLBACK_DOT_PALETTE.length];
+}
+
+function loadFavorites() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS_FAVORITES) || '[]');
+    if (Array.isArray(raw)) return new Set(raw.filter((s) => typeof s === 'string' && s));
+  } catch {
+    // ignore
+  }
+  return new Set();
+}
+
+function saveFavorites(favSet) {
+  try {
+    localStorage.setItem(LS_FAVORITES, JSON.stringify(Array.from(favSet)));
+  } catch {
+    // ignore
+  }
+}
+
+function loadRecent() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS_RECENT) || '[]');
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .map((entry) => {
+        if (typeof entry === 'string') return { slug: entry, ts: Date.now() };
+        if (entry && typeof entry.slug === 'string') {
+          return { slug: entry.slug, ts: Number(entry.ts) || Date.now() };
+        }
+        return null;
+      })
+      .filter(Boolean)
+      .slice(0, 60);
+  } catch {
+    return [];
+  }
+}
+
+function saveRecent(list) {
+  try {
+    localStorage.setItem(LS_RECENT, JSON.stringify(list.slice(0, 60)));
+  } catch {
+    // ignore
+  }
+}
+
+function loadStringPref(key, allowed, fallback) {
+  try {
+    const v = localStorage.getItem(key);
+    if (allowed.includes(v)) return v;
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
+function saveStringPref(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // ignore
+  }
+}
+
+function isEditableElement(el) {
+  if (!el) return false;
+  const tag = String(el.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+  if (el.isContentEditable) return true;
+  return false;
+}
+
+function hasOpenOverlay() {
+  const modal = document.getElementById('modalHost');
+  if (modal && modal.querySelector('.modal-backdrop:not(.closing)')) return true;
+  const drawer = document.getElementById('drawerHost');
+  if (drawer && drawer.querySelector('.drawer-backdrop:not(.closing)')) return true;
+  const palette = document.getElementById('cmdPaletteHost');
+  if (palette && palette.children.length > 0) return true;
+  return false;
+}
+
+function attachImgFallbacks(rootEl) {
+  if (!rootEl) return;
+  rootEl.querySelectorAll('img[data-ih-img]').forEach((img) => {
+    if (img.dataset.ihFallbackBound === '1') return;
+    img.dataset.ihFallbackBound = '1';
+    const showFallback = () => {
+      img.hidden = true;
+      const fb = img.parentElement?.querySelector('[data-ih-fallback]');
+      if (fb) fb.hidden = false;
+    };
+    img.addEventListener('error', showFallback);
+    if (img.complete && img.naturalWidth === 0) {
+      showFallback();
+    }
+  });
+}
+
+function renderOriginalEmbed(hostEl, ctx) {
+  let embedDestroyed = false;
+  let refreshingSummary = false;
+
+  hostEl.innerHTML = `
+    <div
+      class="ih-embed-shell"
+      style="position:relative;width:100%;height:calc(100vh - 106px);min-height:620px;border-radius:22px;overflow:hidden;border:1px solid var(--ios-divider, var(--border));background:var(--ios-surface, var(--bg-card));box-shadow:var(--shadow-card);"
+    >
+      <iframe
+        id="ihOriginalFrame"
+        class="ih-embed-frame"
+        src="/iconhub-embed/"
+        title="IconHub 图标工作台"
+        style="display:block;width:100%;height:100%;min-height:620px;border:0;border-radius:22px;overflow:hidden;background:transparent;"
+      ></iframe>
+    </div>
+  `;
+
+  const frame = hostEl.querySelector('#ihOriginalFrame');
+
+  const getCurrentTheme = () =>
+    document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+
+  const syncThemeToFrame = () => {
+    if (embedDestroyed || !frame?.contentWindow) return;
+    try {
+      frame.contentWindow.postMessage(
+        { type: 'homenet-theme', theme: getCurrentTheme() },
+        window.location.origin
+      );
+    } catch {
+      // ignore postMessage errors while iframe is navigating
+    }
+  };
+
+  frame?.addEventListener('load', syncThemeToFrame);
+
+  const themeObserver = new MutationObserver(() => {
+    syncThemeToFrame();
+  });
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['data-theme'],
+  });
+
+  const onFrameMessage = async (event) => {
+    if (embedDestroyed) return;
+    if (event.origin !== window.location.origin) return;
+    if (!event.data || event.data.type !== 'iconhub-library-updated') return;
+    if (refreshingSummary) return;
+    refreshingSummary = true;
+    try {
+      const latest = await apiGet('/api/iconhub/icons');
+      if (!embedDestroyed && latest) {
+        ctx.store.set({ iconhubSummary: { total: latest.total || 0 } });
+      }
+    } catch {
+      // ignore silent background refresh errors
+    } finally {
+      refreshingSummary = false;
+    }
+  };
+
+  window.addEventListener('message', onFrameMessage);
+
+  return () => {
+    embedDestroyed = true;
+    themeObserver.disconnect();
+    window.removeEventListener('message', onFrameMessage);
+    frame?.removeEventListener('load', syncThemeToFrame);
+  };
+}
+
+export async function renderView(hostEl, ctx) {
+  const initialRes = await apiGet('/api/iconhub/icons');
+  ctx.store.set({ iconhubSummary: { total: initialRes?.total || 0 } });
+
+  if (initialRes?.engine === 'iconhub-original') {
+    return renderOriginalEmbed(hostEl, ctx);
+  }
+
+  let destroyed = false;
+  let cacheEpoch = Date.now();
+  let activeModalCleanup = null;
+
+  let data = { icons: [], categories: [], total: 0, customCount: 0, builtinCount: 0 };
+
+  // Workbench UI state
+  let activeScope = 'all'; // 'all' | 'favorites' | 'recent' | 'cat:<category>'
+  let sourceFilter = 'all'; // 'all' | 'builtin' | 'custom'
+  let formatFilter = 'all'; // 'all' | 'svg' | 'png' | 'webp' | 'jpg' | 'ico'
+  let filterPanelOpen = false;
+  let searchQuery = '';
+  let sortBy = 'updated'; // 'updated' | 'name' | 'recent' | 'size'
+  let density = loadStringPref(LS_DENSITY, ['comfortable', 'compact'], 'comfortable');
+  let stageBg = loadStringPref(LS_STAGE_BG, ['light', 'checker', 'dark'], 'checker');
+  let selectedSlug = null;
+  let bulkMode = false;
+  let bulkSelected = new Set();
+  let bindPanelOpen = false;
+  let inspectorReplaceDraft = null; // { base64, mimeType, fileName }
+
+  let favorites = loadFavorites();
+  let recentList = loadRecent();
+
+  function fullPublicUrl(icon) {
+    return `${window.location.origin}${icon.url}`;
+  }
+
+  function iconImgSrc(icon) {
+    return `${icon.url}?v=${cacheEpoch}`;
+  }
+
+  function getCategoriesList() {
+    const ordered = [...DEFAULT_CATEGORIES];
+    const seen = new Set(ordered);
+    for (const c of data.categories || []) {
+      if (c && !seen.has(c)) {
+        ordered.push(c);
+        seen.add(c);
+      }
+    }
+    for (const ic of data.icons || []) {
+      if (ic.category && !seen.has(ic.category)) {
+        ordered.push(ic.category);
+        seen.add(ic.category);
+      }
+    }
+    return ordered;
+  }
+
+  function getRecentTsMap() {
+    const map = new Map();
+    for (const item of recentList) {
+      if (!map.has(item.slug)) map.set(item.slug, item.ts);
+    }
+    return map;
+  }
+
+  function recordRecent(slug) {
+    if (!slug) return;
+    const now = Date.now();
+    recentList = [{ slug, ts: now }, ...recentList.filter((r) => r.slug !== slug)].slice(0, 60);
+    saveRecent(recentList);
+    updateSidebarCounts();
+  }
+
+  function toggleFavorite(slug) {
+    if (!slug) return false;
+    let isFav;
+    if (favorites.has(slug)) {
+      favorites.delete(slug);
+      isFav = false;
+    } else {
+      favorites.add(slug);
+      isFav = true;
+    }
+    saveFavorites(favorites);
+    updateSidebarCounts();
+    if (activeScope === 'favorites') {
+      renderResultsAndGrid();
+    } else {
+      const cardBtn = hostEl.querySelector(`.ih-card-fav[data-fav-slug="${CSS.escape(slug)}"]`);
+      if (cardBtn) {
+        cardBtn.classList.toggle('is-fav', isFav);
+        cardBtn.textContent = isFav ? '★' : '◇';
+        cardBtn.title = isFav ? '取消收藏' : '加入收藏';
+      }
+    }
+    if (selectedSlug === slug) {
+      const stageFav = hostEl.querySelector('#ihStageFavBtn');
+      if (stageFav) {
+        stageFav.classList.toggle('is-fav', isFav);
+        stageFav.textContent = isFav ? '★' : '◇';
+        stageFav.title = isFav ? '取消收藏' : '加入收藏';
+      }
+    }
+    return isFav;
+  }
+
+  function getScopedIcons() {
+    const all = data.icons || [];
+    if (activeScope === 'favorites') {
+      return all.filter((ic) => favorites.has(ic.slug));
+    }
+    if (activeScope === 'recent') {
+      const recentMap = getRecentTsMap();
+      return all
+        .filter((ic) => recentMap.has(ic.slug))
+        .sort((a, b) => (recentMap.get(b.slug) || 0) - (recentMap.get(a.slug) || 0));
+    }
+    if (activeScope.startsWith('cat:')) {
+      const cat = activeScope.slice(4);
+      return all.filter((ic) => ic.category === cat);
+    }
+    return all;
+  }
+
+  function getFilteredSortedIcons() {
+    const scoped = getScopedIcons();
+    const kw = searchQuery.trim().toLowerCase();
+    const recentMap = getRecentTsMap();
+
+    const filtered = scoped.filter((ic) => {
+      if (sourceFilter === 'builtin' && !ic.builtin) return false;
+      if (sourceFilter === 'custom' && ic.builtin) return false;
+      if (formatFilter !== 'all' && normalizeExt(ic) !== formatFilter) return false;
+      if (!kw) return true;
+      return (
+        ic.name.toLowerCase().includes(kw) ||
+        ic.slug.toLowerCase().includes(kw) ||
+        ic.category.toLowerCase().includes(kw) ||
+        normalizeExt(ic).includes(kw) ||
+        (ic.referencedBy || []).some((r) => r.name.toLowerCase().includes(kw))
+      );
+    });
+
+    const sorted = [...filtered];
+    if (sortBy === 'name') {
+      sorted.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+    } else if (sortBy === 'recent') {
+      sorted.sort((a, b) => {
+        const ta = recentMap.get(a.slug) || 0;
+        const tb = recentMap.get(b.slug) || 0;
+        if (tb !== ta) return tb - ta;
+        return a.name.localeCompare(b.name, 'zh-CN');
+      });
+    } else if (sortBy === 'size') {
+      sorted.sort((a, b) => (Number(b.sizeBytes) || 0) - (Number(a.sizeBytes) || 0));
+    } else {
+      // 'updated': most recently updated custom icons first, then builtin order
+      sorted.sort((a, b) => {
+        const ta = a.updatedAt ? Date.parse(a.updatedAt) || 0 : 0;
+        const tb = b.updatedAt ? Date.parse(b.updatedAt) || 0 : 0;
+        if (tb !== ta) return tb - ta;
+        if (a.builtin !== b.builtin) return a.builtin ? 1 : -1;
+        return 0;
+      });
+    }
+    return sorted;
+  }
+
+  function findIconBySlug(slug) {
+    if (!slug) return null;
+    return (data.icons || []).find((ic) => ic.slug === slug) || null;
+  }
+
+  function getScopeLabel() {
+    if (activeScope === 'all') return '';
+    if (activeScope === 'favorites') return '· 收藏';
+    if (activeScope === 'recent') return '· 最近使用';
+    if (activeScope.startsWith('cat:')) return `· ${activeScope.slice(4)}`;
+    return '';
+  }
+
+  function updateSidebarCounts() {
+    const all = data.icons || [];
+    const existingSlugs = new Set(all.map((i) => i.slug));
+    const favCount = Array.from(favorites).filter((s) => existingSlugs.has(s)).length;
+    const recCount = recentList.filter((r) => existingSlugs.has(r.slug)).length;
+
+    const allEl = hostEl.querySelector('[data-scope-count="all"]');
+    const favEl = hostEl.querySelector('[data-scope-count="favorites"]');
+    const recEl = hostEl.querySelector('[data-scope-count="recent"]');
+    if (allEl) allEl.textContent = String(all.length);
+    if (favEl) favEl.textContent = String(favCount);
+    if (recEl) recEl.textContent = String(recCount);
+
+    hostEl.querySelectorAll('[data-cat-count]').forEach((el) => {
+      const cat = el.getAttribute('data-cat-count');
+      el.textContent = String(all.filter((i) => i.category === cat).length);
+    });
+  }
+
+  function selectScope(nextScope) {
+    activeScope = nextScope;
+    hostEl.querySelectorAll('.ih-nav-btn[data-scope]').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-scope') === activeScope);
+    });
+    const mob = hostEl.querySelector('#ihMobileNav');
+    if (mob && mob.value !== activeScope) {
+      mob.value = activeScope;
+      Array.from(mob.options).forEach((opt) => {
+        if (opt.value === activeScope) opt.setAttribute('selected', '');
+        else opt.removeAttribute('selected');
+      });
+    }
+    const crumb = hostEl.querySelector('#ihScopeCrumb');
+    if (crumb) crumb.textContent = getScopeLabel();
+    renderResultsAndGrid();
+  }
+
+  function openInspectorFor(slug, { record = true } = {}) {
+    const icon = findIconBySlug(slug);
+    if (!icon) {
+      closeInspector();
+      return;
+    }
+    selectedSlug = icon.slug;
+    bindPanelOpen = false;
+    inspectorReplaceDraft = null;
+    if (record) recordRecent(icon.slug);
+
+    const wb = hostEl.querySelector('.ih-workbench');
+    if (wb) wb.classList.add('has-inspector');
+
+    hostEl.querySelectorAll('.ih-card').forEach((card) => {
+      card.classList.toggle('is-selected', card.getAttribute('data-slug') === selectedSlug);
+    });
+
+    renderInspectorContent(icon);
+  }
+
+  function closeInspector() {
+    selectedSlug = null;
+    bindPanelOpen = false;
+    inspectorReplaceDraft = null;
+    const wb = hostEl.querySelector('.ih-workbench');
+    if (wb) wb.classList.remove('has-inspector');
+    hostEl.querySelectorAll('.ih-card.is-selected').forEach((c) => c.classList.remove('is-selected'));
+  }
+
+  function renderInspectorContent(icon) {
+    const panel = hostEl.querySelector('#ihInspector');
+    if (!panel || !icon) return;
+
+    const isFav = favorites.has(icon.slug);
+    const fullUrl = fullPublicUrl(icon);
+    const hpSnippet = `icon: ${fullUrl}`;
+    const extUpper = normalizeExt(icon).toUpperCase();
+    const sourceText = icon.builtin ? (icon.overridden ? '内置 · 已覆盖' : '内置图标') : '自托管';
+    const stageClass =
+      stageBg === 'light' ? 'stage-light' : stageBg === 'dark' ? 'stage-dark' : 'stage-checker';
+    const categories = getCategoriesList();
+    const imgSrc = inspectorReplaceDraft ? inspectorReplaceDraft.base64 : iconImgSrc(icon);
+    const refCount = icon.referencedBy?.length || 0;
+
+    panel.innerHTML = `
+      <div class="ih-inspector-top">
+        <span class="ih-inspector-eyebrow">ICON INSPECTOR</span>
+        <button type="button" class="ih-inspector-close" id="ihInspectorClose" aria-label="关闭详情面板" title="关闭 (Esc)">×</button>
+      </div>
+
+      <div class="ih-stage ${stageClass}" id="ihPreviewStage">
+        <div class="ih-stage-caption">
+          <span class="ih-stage-pill">${esc(extUpper)}</span>
+          <span class="ih-stage-pill is-source">${esc(icon.builtin ? '内置' : '自托管')}</span>
+        </div>
+        <button
+          type="button"
+          class="ih-stage-fav ${isFav ? 'is-fav' : ''}"
+          id="ihStageFavBtn"
+          aria-label="${isFav ? '取消收藏' : '加入收藏'}"
+          title="${isFav ? '取消收藏' : '加入收藏'}"
+        >${isFav ? '★' : '◇'}</button>
+        <div class="ih-stage-img-wrap">
+          <img src="${esc(imgSrc)}" alt="${esc(icon.name)}" data-ih-img="1" />
+          <span class="ih-img-fallback" data-ih-fallback="1" hidden>${esc(formatMonogram(icon.name, icon.slug))}</span>
+        </div>
+      </div>
+
+      <div class="ih-bg-seg" role="group" aria-label="预览背景">
+        <button type="button" class="ih-bg-seg-btn ${stageBg === 'light' ? 'active' : ''}" data-stage-bg="light">浅色</button>
+        <button type="button" class="ih-bg-seg-btn ${stageBg === 'checker' ? 'active' : ''}" data-stage-bg="checker">透明棋盘</button>
+        <button type="button" class="ih-bg-seg-btn ${stageBg === 'dark' ? 'active' : ''}" data-stage-bg="dark">深色</button>
+      </div>
+
+      <div class="ih-detail-head">
+        <div class="ih-detail-name-row">
+          <div class="ih-detail-name" title="${esc(icon.name)}">${esc(icon.name)}</div>
+          <span class="badge ${icon.builtin ? 'badge-neutral' : 'badge-indigo'}">${esc(sourceText)}</span>
+        </div>
+        <div class="ih-detail-slug">/i/${esc(icon.slug)}</div>
+        <div class="ih-detail-meta">
+          <span>${esc(icon.mimeType || 'image/png')}</span>
+          <span>·</span>
+          <span>${esc(fmtBytes(icon.sizeBytes))}</span>
+          <span>·</span>
+          <span>${esc(icon.category)}</span>
+        </div>
+        ${
+          refCount > 0
+            ? `<div style="margin-top:4px;font-size:11.5px;color:var(--ok-text);background:var(--ok-dim);border:1px solid var(--ok-border);border-radius:10px;padding:6px 9px;">
+                已绑定 ${refCount} 个 Homepage 服务：${esc(icon.referencedBy.map((r) => r.name).join('、'))}
+              </div>`
+            : ''
+        }
+      </div>
+
+      <div class="ih-insp-block">
+        <div class="ih-insp-label">
+          <span>网络地址</span>
+          <span class="mono" style="font-weight:500;">直链免登录</span>
+        </div>
+        <div class="ih-copy-row">
+          <input type="text" class="ih-readonly-input" id="ihFullUrlInput" readonly value="${esc(fullUrl)}" aria-label="图标网络地址" />
+          <button type="button" class="btn btn-tonal btn-sm" id="ihCopyUrlBtn">复制</button>
+        </div>
+      </div>
+
+      <div class="ih-insp-block">
+        <div class="ih-insp-label">
+          <span>HOMEPAGE 配置</span>
+        </div>
+        <div class="ih-code-box" id="ihHpSnippet">${esc(hpSnippet)}</div>
+        <div class="ih-hp-actions">
+          <button type="button" class="btn btn-tonal btn-sm" id="ihCopyCfgBtn">复制配置</button>
+          <button type="button" class="btn btn-primary btn-sm" id="ihBindPortalBtn">绑定到 Homepage 服务</button>
+        </div>
+        <div class="ih-bind-panel" id="ihBindPanel" ${bindPanelOpen ? '' : 'hidden'}></div>
+      </div>
+
+      <details class="ih-group-editor" id="ihGroupEditor">
+        <summary>整理图标</summary>
+        <form class="ih-editor-form" id="ihInspectorEditForm">
+          <div class="ih-editor-field">
+            <label for="ihInspName">名称</label>
+            <input class="input" id="ihInspName" required maxlength="60" value="${esc(icon.name)}" />
+          </div>
+          <div class="ih-editor-field">
+            <label for="ihInspCategory">分类</label>
+            <input class="input" id="ihInspCategory" maxlength="32" list="ihInspCatDatalist" value="${esc(icon.category)}" />
+            <datalist id="ihInspCatDatalist">
+              ${categories.map((c) => `<option value="${esc(c)}"></option>`).join('')}
+            </datalist>
+          </div>
+          <div class="ih-editor-field">
+            <label for="ihInspSlug">标识 (slug)</label>
+            <input class="input mono" id="ihInspSlug" maxlength="64" value="${esc(icon.slug)}" ${icon.builtin ? 'disabled' : ''} />
+            <span class="ih-editor-hint">${icon.builtin ? '内置图标标识不可更改，支持改名/分类/替换图' : '修改标识将自动同步 Homepage 服务引用'}</span>
+          </div>
+
+          <div class="ih-editor-actions">
+            <input type="file" id="ihInspReplaceFile" accept="image/png,image/svg+xml,image/webp,image/jpeg,image/gif,image/x-icon,.svg,.png,.webp,.ico,.jpg,.jpeg,.gif" hidden />
+            <button type="button" class="btn btn-tonal btn-sm" id="ihInspReplaceBtn">替换图片文件</button>
+            <button type="submit" class="btn btn-primary btn-sm" id="ihInspSaveBtn" style="margin-left:auto;">保存信息</button>
+          </div>
+          <div class="ih-editor-hint" id="ihInspReplaceHint">${
+            inspectorReplaceDraft
+              ? `待替换文件：${esc(inspectorReplaceDraft.fileName)}`
+              : '支持 PNG / SVG / WebP / JPG / GIF / ICO (≤ 1.5 MB)'
+          }</div>
+
+          ${
+            !icon.builtin || icon.overridden
+              ? `
+            <div class="ih-editor-danger-wrap">
+              <button type="button" class="btn btn-danger btn-sm" id="ihInspDeleteBtn">
+                ${icon.builtin ? '恢复默认内置图标' : '删除自定义图标'}
+              </button>
+            </div>
+          `
+              : ''
+          }
+        </form>
+      </details>
+    `;
+
+    attachImgFallbacks(panel);
+
+    panel.querySelector('#ihInspectorClose')?.addEventListener('click', closeInspector);
+
+    panel.querySelector('#ihStageFavBtn')?.addEventListener('click', () => {
+      const next = toggleFavorite(icon.slug);
+      toast(next ? `已收藏「${icon.name}」` : `已取消收藏「${icon.name}」`, 'info');
+    });
+
+    panel.querySelectorAll('[data-stage-bg]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        stageBg = btn.getAttribute('data-stage-bg') || 'checker';
+        saveStringPref(LS_STAGE_BG, stageBg);
+        const stage = panel.querySelector('#ihPreviewStage');
+        if (stage) {
+          stage.classList.remove('stage-light', 'stage-dark', 'stage-checker');
+          stage.classList.add(
+            stageBg === 'light' ? 'stage-light' : stageBg === 'dark' ? 'stage-dark' : 'stage-checker'
+          );
+        }
+        panel.querySelectorAll('[data-stage-bg]').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-stage-bg') === stageBg);
+        });
+      });
+    });
+
+    panel.querySelector('#ihFullUrlInput')?.addEventListener('focus', (e) => e.target.select());
+
+    panel.querySelector('#ihCopyUrlBtn')?.addEventListener('click', async () => {
+      await copyText(fullUrl, `已复制直链：${icon.url}`);
+      recordRecent(icon.slug);
+    });
+
+    panel.querySelector('#ihCopyCfgBtn')?.addEventListener('click', async () => {
+      await copyText(hpSnippet, '已复制 Homepage 配置行');
+      recordRecent(icon.slug);
+    });
+
+    panel.querySelector('#ihBindPortalBtn')?.addEventListener('click', async () => {
+      const bindEl = panel.querySelector('#ihBindPanel');
+      if (!bindEl) return;
+      bindPanelOpen = !bindPanelOpen;
+      bindEl.hidden = !bindPanelOpen;
+      if (!bindPanelOpen) return;
+
+      bindEl.innerHTML = `<div class="muted" style="font-size:12px;text-align:center;padding:10px;">正在读取 Homepage 服务列表…</div>`;
+      try {
+        const portal = await apiGet('/api/portal');
+        if (destroyed || selectedSlug !== icon.slug) return;
+        const services = Array.isArray(portal?.services) ? portal.services : [];
+        if (!services.length) {
+          bindEl.innerHTML = `<div class="muted" style="font-size:12px;text-align:center;padding:10px;">Homepage 暂无服务，请先在「Homepage 管理」添加服务</div>`;
+          return;
+        }
+        bindEl.innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+            <span style="font-size:11.5px;font-weight:650;color:var(--text-secondary);">选择目标服务立即应用</span>
+            <button type="button" class="btn btn-ghost btn-sm" id="ihBindCloseBtn" style="height:22px;padding:0 6px;font-size:11px;">收起</button>
+          </div>
+          <div class="ih-bind-list">
+            ${services
+              .map((s) => {
+                const isBound = s.icon === icon.url || s.icon === `/i/${icon.slug}` || (icon.legacyUrl && s.icon === icon.legacyUrl);
+                return `
+                  <button type="button" class="ih-bind-item" data-bind-svc="${esc(s.id)}">
+                    <div class="ih-bind-item-main">
+                      <span class="ih-bind-thumb">
+                        ${
+                          s.icon
+                            ? `<img src="${esc(s.icon)}" alt="" data-ih-img="1" /><span class="ih-img-fallback" data-ih-fallback="1" hidden>${esc(formatMonogram(s.name, s.id))}</span>`
+                            : `<span class="ih-img-fallback">${esc(formatMonogram(s.name, s.id))}</span>`
+                        }
+                      </span>
+                      <div style="min-width:0;">
+                        <div class="ih-bind-name">${esc(s.name)}</div>
+                        <div class="ih-bind-href">${esc(s.href || '')}</div>
+                      </div>
+                    </div>
+                    <span class="badge ${isBound ? 'badge-ok' : 'badge-info'}">${isBound ? '已绑定' : '应用'}</span>
+                  </button>
+                `;
+              })
+              .join('')}
+          </div>
+        `;
+        attachImgFallbacks(bindEl);
+        bindEl.querySelector('#ihBindCloseBtn')?.addEventListener('click', () => {
+          bindPanelOpen = false;
+          bindEl.hidden = true;
+        });
+        bindEl.querySelectorAll('[data-bind-svc]').forEach((svcBtn) => {
+          svcBtn.addEventListener('click', async () => {
+            const sid = svcBtn.getAttribute('data-bind-svc');
+            const target = services.find((s) => s.id === sid);
+            const nextServices = services.map((s) => (s.id === sid ? { ...s, icon: icon.url } : s));
+            svcBtn.disabled = true;
+            try {
+              await apiPut('/api/portal', {
+                revision: portal.revision,
+                groups: portal.groups,
+                services: nextServices,
+              });
+              recordRecent(icon.slug);
+              toast(`已将「${icon.name}」绑定到「${target?.name || sid}」`, 'ok');
+              bindPanelOpen = false;
+              await loadIcons({ preserveSelection: true });
+            } catch (err) {
+              svcBtn.disabled = false;
+              toast(err?.message || '绑定失败', 'danger');
+            }
+          });
+        });
+      } catch (err) {
+        bindEl.innerHTML = `<div class="muted" style="font-size:12px;color:var(--danger-text);padding:8px;">加载失败：${esc(err?.message || '')}</div>`;
+      }
+    });
+
+    const replaceInput = panel.querySelector('#ihInspReplaceFile');
+    panel.querySelector('#ihInspReplaceBtn')?.addEventListener('click', () => replaceInput?.click());
+    replaceInput?.addEventListener('change', async () => {
+      const file = replaceInput.files?.[0];
+      if (!file) return;
+      if (file.size > MAX_ICON_BYTES) {
+        toast('图标文件超过 1.5 MB 上限', 'warn');
+        return;
+      }
+      try {
+        const b64 = await readFileAsDataUrl(file);
+        inspectorReplaceDraft = { base64: b64, mimeType: file.type || '', fileName: file.name };
+        const stageWrap = panel.querySelector('.ih-stage-img-wrap');
+        if (stageWrap) {
+          stageWrap.innerHTML = `<img src="${esc(b64)}" alt="${esc(icon.name)}" data-ih-img="1" /><span class="ih-img-fallback" data-ih-fallback="1" hidden>${esc(formatMonogram(icon.name, icon.slug))}</span>`;
+          attachImgFallbacks(stageWrap);
+        }
+        const hint = panel.querySelector('#ihInspReplaceHint');
+        if (hint) hint.textContent = `待替换文件：${file.name} (${fmtBytes(file.size)})`;
+      } catch (err) {
+        toast(err?.message || '文件读取失败', 'danger');
+      }
+    });
+
+    panel.querySelector('#ihInspectorEditForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const saveBtn = panel.querySelector('#ihInspSaveBtn');
+      const nextName = panel.querySelector('#ihInspName').value.trim();
+      const nextCat = panel.querySelector('#ihInspCategory').value.trim() || '自定义图标';
+      if (!nextName) {
+        toast('图标名称不能为空', 'warn');
+        return;
+      }
+      const payload = {
+        name: nextName,
+        category: nextCat,
+        updatePortalRefs: true,
+      };
+      if (!icon.builtin) {
+        const nextSlugVal = panel.querySelector('#ihInspSlug').value.trim();
+        if (nextSlugVal && nextSlugVal !== icon.slug) {
+          payload.newSlug = nextSlugVal;
+        }
+      }
+      if (inspectorReplaceDraft) {
+        payload.dataBase64 = inspectorReplaceDraft.base64;
+        payload.mimeType = inspectorReplaceDraft.mimeType;
+      }
+
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = '保存中…';
+      }
+      try {
+        const updated = await apiPut(`/api/iconhub/icons/${encodeURIComponent(icon.slug)}`, payload);
+        if (updated.slug && updated.slug !== icon.slug) {
+          if (favorites.has(icon.slug)) {
+            favorites.delete(icon.slug);
+            favorites.add(updated.slug);
+            saveFavorites(favorites);
+          }
+          recentList = recentList.map((r) => (r.slug === icon.slug ? { ...r, slug: updated.slug } : r));
+          saveRecent(recentList);
+          selectedSlug = updated.slug;
+        }
+        inspectorReplaceDraft = null;
+        cacheEpoch = Date.now();
+        toast(
+          updated.portalUpdated
+            ? `已保存图标，并同步 ${updated.portalUpdated} 项 Homepage 引用`
+            : '已保存图标信息',
+          'ok'
+        );
+        await loadIcons({ preserveSelection: true });
+      } catch (err) {
+        toast(err?.message || '保存失败', 'danger');
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = '保存信息';
+        }
+      }
+    });
+
+    panel.querySelector('#ihInspDeleteBtn')?.addEventListener('click', async () => {
+      const isReset = Boolean(icon.builtin && icon.overridden);
+      const yes = await confirmAction({
+        title: isReset ? '恢复默认内置图标' : '删除自定义图标',
+        message: isReset
+          ? `确定移除对「${icon.name}」的自定义覆盖并恢复为内置默认图标吗？`
+          : `确定永久删除自定义图标「${icon.name}」（/i/${icon.slug}）吗？`,
+        confirmLabel: isReset ? '确认恢复' : '确认删除',
+        danger: true,
+      });
+      if (!yes) return;
+      try {
+        await apiDelete(`/api/iconhub/icons/${encodeURIComponent(icon.slug)}`);
+        if (!isReset) {
+          favorites.delete(icon.slug);
+          saveFavorites(favorites);
+          bulkSelected.delete(icon.slug);
+          selectedSlug = null;
+        }
+        cacheEpoch = Date.now();
+        toast(isReset ? '已恢复默认内置图标' : `已删除图标「${icon.name}」`, 'ok');
+        await loadIcons({ preserveSelection: isReset });
+      } catch (err) {
+        toast(err?.message || '删除失败', 'danger');
+      }
+    });
+  }
+
+  function syncBulkBar(visibleList) {
+    const bulkBar = hostEl.querySelector('#ihBulkBar');
+    if (!bulkBar) return;
+    bulkBar.hidden = !bulkMode;
+    if (!bulkMode) return;
+
+    const visibleSlugs = visibleList.map((i) => i.slug);
+    const checkedVisibleCount = visibleSlugs.filter((s) => bulkSelected.has(s)).length;
+
+    const selectAllCb = bulkBar.querySelector('#ihBulkSelectAll');
+    if (selectAllCb) {
+      selectAllCb.checked = visibleSlugs.length > 0 && checkedVisibleCount === visibleSlugs.length;
+      selectAllCb.indeterminate = checkedVisibleCount > 0 && checkedVisibleCount < visibleSlugs.length;
+    }
+
+    const countEl = bulkBar.querySelector('#ihBulkSelectedCount');
+    if (countEl) {
+      countEl.textContent = `已选 ${bulkSelected.size} 项`;
+    }
+
+    const customSelected = Array.from(bulkSelected)
+      .map((s) => findIconBySlug(s))
+      .filter((ic) => ic && !ic.builtin);
+
+    const catBtn = bulkBar.querySelector('#ihBulkApplyCatBtn');
+    const delBtn = bulkBar.querySelector('#ihBulkDeleteBtn');
+    if (catBtn) catBtn.disabled = customSelected.length === 0;
+    if (delBtn) delBtn.disabled = customSelected.length === 0;
+  }
+
+  function updateSourceTabCounts() {
+    const scoped = getScopedIcons();
+    const builtinCount = scoped.filter((i) => i.builtin).length;
+    const customCount = scoped.filter((i) => !i.builtin).length;
+
+    const allC = hostEl.querySelector('[data-src-count="all"]');
+    const bC = hostEl.querySelector('[data-src-count="builtin"]');
+    const cC = hostEl.querySelector('[data-src-count="custom"]');
+    if (allC) allC.textContent = String(scoped.length);
+    if (bC) bC.textContent = String(builtinCount);
+    if (cC) cC.textContent = String(customCount);
+  }
+
+  function renderResultsAndGrid() {
+    const gridEl = hostEl.querySelector('#ihGridHost');
+    if (!gridEl) return;
+
+    updateSourceTabCounts();
+    const list = getFilteredSortedIcons();
+
+    const countEl = hostEl.querySelector('#ihResultCount');
+    if (countEl) {
+      const hasExtraFilter = sourceFilter !== 'all' || formatFilter !== 'all' || Boolean(searchQuery.trim());
+      countEl.innerHTML = `显示 <strong>${list.length}</strong> 个图标${
+        hasExtraFilter ? `<span class="badge badge-info" style="font-size:10.5px;padding:1px 7px;">已筛选</span>` : ''
+      }`;
+    }
+
+    const clearSearchBtn = hostEl.querySelector('#ihSearchClearBtn');
+    if (clearSearchBtn) clearSearchBtn.hidden = !searchQuery;
+
+    const filterDot = hostEl.querySelector('#ihFilterActiveDot');
+    if (filterDot) filterDot.hidden = formatFilter === 'all';
+
+    gridEl.classList.toggle('is-compact', density === 'compact');
+    gridEl.classList.toggle('is-bulk', bulkMode);
+
+    if (!list.length) {
+      gridEl.innerHTML = `
+        <div class="ih-empty-card">
+          <div class="empty-state">
+            <div class="empty-state-title">${
+              activeScope === 'favorites'
+                ? '还没有收藏的图标'
+                : activeScope === 'recent'
+                  ? '暂无最近使用记录'
+                  : '未找到匹配的图标'
+            }</div>
+            <div class="empty-state-desc">${
+              activeScope === 'favorites'
+                ? '点击图标卡片右上角的 ◇ 即可将常用图标加入收藏'
+                : activeScope === 'recent'
+                  ? '点击查看、复制直链或绑定服务后会自动出现在这里'
+                  : '尝试调整关键词或筛选条件，或点击右上角「+ 添加图标」入库新图标'
+            }</div>
+            ${
+              searchQuery || formatFilter !== 'all' || sourceFilter !== 'all'
+                ? `<div style="margin-top:12px;"><button type="button" class="btn btn-tonal btn-sm" id="ihEmptyResetBtn">清除筛选条件</button></div>`
+                : ''
+            }
+          </div>
+        </div>
+      `;
+      gridEl.querySelector('#ihEmptyResetBtn')?.addEventListener('click', clearAllFilters);
+      syncBulkBar(list);
+      return;
+    }
+
+    gridEl.innerHTML = list
+      .map((ic) => {
+        const isSelected = selectedSlug === ic.slug;
+        const isFav = favorites.has(ic.slug);
+        const isChecked = bulkSelected.has(ic.slug);
+        const extUpper = normalizeExt(ic).toUpperCase();
+        const refCount = ic.referencedBy?.length || 0;
+
+        return `
+          <article
+            class="ih-card ${isSelected ? 'is-selected' : ''} ${bulkMode && isChecked ? 'is-bulk-checked' : ''}"
+            data-slug="${esc(ic.slug)}"
+            tabindex="0"
+            role="button"
+            aria-pressed="${isSelected ? 'true' : 'false'}"
+          >
+            <label class="ih-card-check" title="勾选此图标">
+              <input type="checkbox" data-bulk-cb="${esc(ic.slug)}" ${isChecked ? 'checked' : ''} aria-label="选择 ${esc(ic.name)}" />
+            </label>
+            <button
+              type="button"
+              class="ih-card-fav ${isFav ? 'is-fav' : ''}"
+              data-fav-slug="${esc(ic.slug)}"
+              aria-label="${isFav ? '取消收藏' : '加入收藏'}"
+              title="${isFav ? '取消收藏' : '加入收藏'}"
+            >${isFav ? '★' : '◇'}</button>
+            <div class="ih-card-thumb">
+              <img src="${esc(iconImgSrc(ic))}" alt="${esc(ic.name)}" loading="lazy" data-ih-img="1" />
+              <span class="ih-img-fallback" data-ih-fallback="1" hidden>${esc(formatMonogram(ic.name, ic.slug))}</span>
+            </div>
+            <div class="ih-card-name" title="${esc(ic.name)}">${esc(ic.name)}</div>
+            <div class="ih-card-slug" title="/i/${esc(ic.slug)}">/i/${esc(ic.slug)}</div>
+            <div class="ih-card-badges">
+              <span class="ih-mini-tag">${esc(extUpper)}</span>
+              ${
+                refCount > 0
+                  ? `<span class="ih-mini-tag tone-ref">已绑 ${refCount}</span>`
+                  : !ic.builtin
+                    ? `<span class="ih-mini-tag tone-custom">自定义</span>`
+                    : ''
+              }
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+
+    attachImgFallbacks(gridEl);
+
+    // Card favorite button
+    gridEl.querySelectorAll('.ih-card-fav').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const slug = btn.getAttribute('data-fav-slug');
+        const ic = findIconBySlug(slug);
+        const next = toggleFavorite(slug);
+        if (ic) toast(next ? `已收藏「${ic.name}」` : `已取消收藏「${ic.name}」`, 'info');
+      });
+    });
+
+    // Bulk checkbox clicks
+    gridEl.querySelectorAll('.ih-card-check').forEach((lbl) => {
+      lbl.addEventListener('click', (e) => e.stopPropagation());
+    });
+    gridEl.querySelectorAll('[data-bulk-cb]').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const slug = cb.getAttribute('data-bulk-cb');
+        if (cb.checked) bulkSelected.add(slug);
+        else bulkSelected.delete(slug);
+        const card = cb.closest('.ih-card');
+        if (card) card.classList.toggle('is-bulk-checked', cb.checked);
+        syncBulkBar(list);
+      });
+    });
+
+    // Card click / Enter / Space
+    gridEl.querySelectorAll('.ih-card').forEach((card) => {
+      const activate = () => {
+        const slug = card.getAttribute('data-slug');
+        if (!slug) return;
+        if (bulkMode) {
+          const cb = card.querySelector('[data-bulk-cb]');
+          if (bulkSelected.has(slug)) bulkSelected.delete(slug);
+          else bulkSelected.add(slug);
+          const checked = bulkSelected.has(slug);
+          if (cb) cb.checked = checked;
+          card.classList.toggle('is-bulk-checked', checked);
+          syncBulkBar(list);
+        } else {
+          openInspectorFor(slug, { record: true });
+        }
+      };
+
+      card.addEventListener('click', activate);
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          activate();
+        }
+      });
+    });
+
+    syncBulkBar(list);
+  }
+
+  function clearAllFilters() {
+    sourceFilter = 'all';
+    formatFilter = 'all';
+    searchQuery = '';
+    const searchInput = hostEl.querySelector('#ihSearchInput');
+    if (searchInput) searchInput.value = '';
+    hostEl.querySelectorAll('.ih-source-tab').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-source') === 'all');
+    });
+    hostEl.querySelectorAll('.ih-fmt-pill').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-format') === 'all');
+    });
+    renderResultsAndGrid();
+  }
+
+  /* ==========================================================================
+   * 4-Method "添加图标" Modal
+   * ========================================================================== */
+  function openAddIconModal() {
+    if (typeof activeModalCleanup === 'function') {
+      activeModalCleanup();
+      activeModalCleanup = null;
+    }
+
+    let method = 'search'; // 'search' | 'upload' | 'url' | 'paste'
+    let pubFormat = 'svg'; // 'svg' | 'png'
+    let pubQuery = '';
+    let selectedPublic = null; // { slug, name, category, sourceUrl }
+    let uploadQueue = []; // [{ id, file, name, slug, size, mimeType, dataBase64 }]
+    let pasteImage = null; // { dataBase64, mimeType, size }
+    let manualSlugEdited = false;
+    let manualNameEdited = false;
+    let queueSeq = 0;
+
+    const categories = getCategoriesList();
+    const existingSlugSet = new Set((data.icons || []).map((i) => i.slug.toLowerCase()));
+
+    openModal({
+      title: '添加图标',
+      subtitle: '支持公共库检索、本地多文件上传、远程网址拉取或剪贴板直接粘贴，自动生成 /i/:slug 直链',
+      width: 680,
+      contentHtml: `
+        <form class="ih-add-modal" id="ihAddModalForm">
+          <div class="ih-method-tabs" role="tablist" aria-label="添加图标方式">
+            <button type="button" class="ih-method-tab active" role="tab" aria-selected="true" data-add-tab="search">搜索公共库</button>
+            <button type="button" class="ih-method-tab" role="tab" aria-selected="false" data-add-tab="upload">上传文件</button>
+            <button type="button" class="ih-method-tab" role="tab" aria-selected="false" data-add-tab="url">从网址获取</button>
+            <button type="button" class="ih-method-tab" role="tab" aria-selected="false" data-add-tab="paste">粘贴图片</button>
+          </div>
+
+          <!-- Method 1: Search Public Library -->
+          <div class="ih-method-pane" data-add-pane="search">
+            <div class="ih-pub-bar">
+              <input
+                type="text"
+                class="input"
+                id="ihPubSearchInput"
+                placeholder="搜索常用自托管应用（如 Docker、Grafana、Immich）或输入任意 Dashboard Icons slug…"
+                autocomplete="off"
+              />
+              <div class="ih-pub-fmt-seg" role="group" aria-label="公共库图标格式">
+                <button type="button" class="ih-pub-fmt-btn active" data-pub-fmt="svg">SVG</button>
+                <button type="button" class="ih-pub-fmt-btn" data-pub-fmt="png">PNG</button>
+              </div>
+            </div>
+            <div class="ih-catalog-grid" id="ihCatalogGrid"></div>
+            <div class="ih-pub-selected-bar" id="ihPubSelectedBar" hidden>
+              <span style="flex-shrink:0;font-weight:650;">已选源地址</span>
+              <code id="ihPubSelectedUrl"></code>
+            </div>
+          </div>
+
+          <!-- Method 2: Upload Multiple Files -->
+          <div class="ih-method-pane" data-add-pane="upload" hidden>
+            <div class="ih-dropzone" id="ihModalDropzone">
+              <input
+                type="file"
+                id="ihModalFileInput"
+                multiple
+                accept="image/png,image/svg+xml,image/webp,image/jpeg,image/gif,image/x-icon,.svg,.png,.webp,.ico,.jpg,.jpeg,.gif"
+                hidden
+              />
+              <div class="ih-dropzone-title">点击选择或拖拽一个或多个图标文件到此区域</div>
+              <div class="ih-dropzone-sub">支持 PNG / SVG / WebP / JPG / GIF / ICO，单文件上限 1.5 MB（支持批量入库）</div>
+            </div>
+            <div class="ih-file-queue" id="ihFileQueue" hidden></div>
+          </div>
+
+          <!-- Method 3: Fetch from URL -->
+          <div class="ih-method-pane" data-add-pane="url" hidden>
+            <div class="field">
+              <label for="ihModalRemoteUrl">远程图片网址 (http/https) *</label>
+              <input
+                class="input mono"
+                id="ihModalRemoteUrl"
+                type="url"
+                placeholder="https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/grafana.svg"
+              />
+              <span class="field-hint">服务端拉取并校验图片格式（内置 SSRF 防护与 SVG 安全净化），持久化保存到本地</span>
+            </div>
+          </div>
+
+          <!-- Method 4: Paste Clipboard Image -->
+          <div class="ih-method-pane" data-add-pane="paste" hidden>
+            <div class="ih-paste-zone" id="ihPasteZone" tabindex="0" role="region" aria-label="粘贴图片区域">
+              <div id="ihPasteContent" style="display:flex;flex-direction:column;align-items:center;gap:6px;">
+                <div class="ih-dropzone-title">点击此处并按 <kbd style="padding:2px 6px;border-radius:5px;border:1px solid var(--border-strong);font-family:var(--font-mono);font-size:11px;">Ctrl / ⌘ + V</kbd> 粘贴剪贴板图片</div>
+                <div class="ih-dropzone-sub">支持从浏览器、截图工具或设计稿直接复制图片粘贴入库</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Shared Property Strip -->
+          <div class="ih-prop-strip" id="ihPropStrip">
+            <div class="field">
+              <label for="ihModalName">图标名称 *</label>
+              <input class="input" id="ihModalName" maxlength="60" placeholder="例如：Grafana" />
+            </div>
+            <div class="field">
+              <label for="ihModalSlug">直链标识 (slug) *</label>
+              <input class="input mono" id="ihModalSlug" maxlength="64" placeholder="例如：grafana" />
+              <span class="field-hint">访问路径：<code id="ihModalSlugPreview">/i/…</code></span>
+            </div>
+            <div class="field">
+              <label for="ihModalCategory">分类</label>
+              <input class="input" id="ihModalCategory" maxlength="32" list="ihModalCatList" value="自定义图标" placeholder="自定义图标" />
+              <datalist id="ihModalCatList">
+                ${categories.map((c) => `<option value="${esc(c)}"></option>`).join('')}
+              </datalist>
+            </div>
+          </div>
+
+          <div class="ih-modal-foot">
+            <span class="ih-modal-foot-note" id="ihModalFootNote">从公共库选择图标后自动填充直链属性</span>
+            <div class="ih-modal-foot-btns">
+              <button type="button" class="btn btn-tonal" id="ihModalCancelBtn">取消</button>
+              <button type="submit" class="btn btn-primary" id="ihModalSubmitBtn">入库并生成直链</button>
+            </div>
+          </div>
+        </form>
+      `,
+      onMount(bodyEl, { close }) {
+        const nameInput = bodyEl.querySelector('#ihModalName');
+        const slugInput = bodyEl.querySelector('#ihModalSlug');
+        const catInput = bodyEl.querySelector('#ihModalCategory');
+        const slugPreview = bodyEl.querySelector('#ihModalSlugPreview');
+        const submitBtn = bodyEl.querySelector('#ihModalSubmitBtn');
+        const footNote = bodyEl.querySelector('#ihModalFootNote');
+        const pubSearchInput = bodyEl.querySelector('#ihPubSearchInput');
+        const catalogGrid = bodyEl.querySelector('#ihCatalogGrid');
+        const pubSelectedBar = bodyEl.querySelector('#ihPubSelectedBar');
+        const pubSelectedUrl = bodyEl.querySelector('#ihPubSelectedUrl');
+        const dropzone = bodyEl.querySelector('#ihModalDropzone');
+        const fileInput = bodyEl.querySelector('#ihModalFileInput');
+        const queueEl = bodyEl.querySelector('#ihFileQueue');
+        const remoteUrlInput = bodyEl.querySelector('#ihModalRemoteUrl');
+        const pasteZone = bodyEl.querySelector('#ihPasteZone');
+        const pasteContent = bodyEl.querySelector('#ihPasteContent');
+
+        const syncSlugPreview = () => {
+          const v = slugInput.value.trim();
+          slugPreview.textContent = v ? `/i/${v}` : '/i/…';
+        };
+
+        const syncSubmitState = () => {
+          const multiUpload = method === 'upload' && uploadQueue.length > 1;
+          nameInput.disabled = multiUpload;
+          slugInput.disabled = multiUpload;
+          if (multiUpload) {
+            submitBtn.textContent = `批量入库 (${uploadQueue.length})`;
+            footNote.textContent = `已队列 ${uploadQueue.length} 个文件，将统一归入「${catInput.value.trim() || '自定义图标'}」`;
+          } else if (method === 'search') {
+            submitBtn.textContent = '下载并入库';
+            footNote.textContent = selectedPublic
+              ? `已选「${selectedPublic.name}」，点击下载并自托管`
+              : '点击下方任意图标或输入自定义 Dashboard Icons slug';
+          } else if (method === 'url') {
+            submitBtn.textContent = '下载并入库';
+            footNote.textContent = '支持任意公开 http(s) SVG / PNG / WebP / JPG / ICO 链接';
+          } else if (method === 'paste') {
+            submitBtn.textContent = '入库并生成直链';
+            footNote.textContent = pasteImage
+              ? `已捕获剪贴板图片 (${fmtBytes(pasteImage.size)})`
+              : '按 Ctrl/⌘ + V 粘贴图片后填写名称与标识';
+          } else {
+            submitBtn.textContent = '入库并生成直链';
+            footNote.textContent = uploadQueue.length === 1
+              ? `已选文件：${uploadQueue[0].file.name}`
+              : '可一次选择多个图标文件进行批量上传';
+          }
+        };
+
+        slugInput.addEventListener('input', () => {
+          manualSlugEdited = true;
+          syncSlugPreview();
+        });
+        nameInput.addEventListener('input', () => {
+          manualNameEdited = true;
+        });
+        catInput.addEventListener('input', syncSubmitState);
+
+        // Method tab switcher
+        bodyEl.querySelectorAll('[data-add-tab]').forEach((tabBtn) => {
+          tabBtn.addEventListener('click', () => {
+            method = tabBtn.getAttribute('data-add-tab');
+            bodyEl.querySelectorAll('[data-add-tab]').forEach((b) => {
+              const active = b.getAttribute('data-add-tab') === method;
+              b.classList.toggle('active', active);
+              b.setAttribute('aria-selected', active ? 'true' : 'false');
+            });
+            bodyEl.querySelectorAll('[data-add-pane]').forEach((pane) => {
+              pane.hidden = pane.getAttribute('data-add-pane') !== method;
+            });
+            if (method === 'paste') {
+              setTimeout(() => pasteZone?.focus(), 30);
+            }
+            syncSubmitState();
+          });
+        });
+
+        /* --- Method 1: Search Public Library --- */
+        function buildCatalogSourceUrl(iconId, fmt) {
+          return `${DASHBOARD_ICONS_BASE}/${fmt}/${encodeURIComponent(iconId)}.${fmt}`;
+        }
+
+        function renderCatalog() {
+          const q = pubQuery.trim().toLowerCase();
+          const matched = PUBLIC_CATALOG.filter((item) => {
+            if (!q) return true;
+            return (
+              item.name.toLowerCase().includes(q) ||
+              item.slug.toLowerCase().includes(q) ||
+              item.category.toLowerCase().includes(q) ||
+              item.kw.toLowerCase().includes(q)
+            );
+          });
+
+          const customCards = [];
+          const cleanSlug = q
+            .replace(/[^a-z0-9._-]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 50);
+
+          if (cleanSlug && !matched.some((m) => m.slug === cleanSlug || m.iconId === cleanSlug)) {
+            customCards.push(
+              {
+                slug: cleanSlug,
+                iconId: cleanSlug,
+                name: cleanSlug,
+                category: '自定义图标',
+                color: '#007AFF',
+                fmtOverride: 'svg',
+                customLookup: true,
+              },
+              {
+                slug: cleanSlug,
+                iconId: cleanSlug,
+                name: cleanSlug,
+                category: '自定义图标',
+                color: '#5856D6',
+                fmtOverride: 'png',
+                customLookup: true,
+              }
+            );
+          }
+
+          const items = [...matched, ...customCards];
+
+          catalogGrid.innerHTML = items
+            .map((item) => {
+              const fmt = item.fmtOverride || pubFormat;
+              const srcUrl = buildCatalogSourceUrl(item.iconId, fmt);
+              const isSelected = selectedPublic?.sourceUrl === srcUrl;
+              const localHit = (data.icons || []).find((i) => i.slug.toLowerCase() === item.slug.toLowerCase());
+              const subText = item.customLookup
+                ? `Dashboard · ${fmt.toUpperCase()}`
+                : existingSlugSet.has(item.slug.toLowerCase())
+                  ? `${item.slug} · 已存在`
+                  : item.slug;
+
+              return `
+                <button
+                  type="button"
+                  class="ih-catalog-card ${isSelected ? 'selected' : ''} ${item.customLookup ? 'is-custom-lookup' : ''}"
+                  data-pub-slug="${esc(item.slug)}"
+                  data-pub-name="${esc(item.name)}"
+                  data-pub-cat="${esc(item.category)}"
+                  data-pub-url="${esc(srcUrl)}"
+                >
+                  <span class="ih-cat-thumb">
+                    ${
+                      localHit
+                        ? `<img src="${esc(iconImgSrc(localHit))}" alt="${esc(item.name)}" loading="lazy" data-ih-img="1" />
+                           <span class="ih-cat-monogram" data-ih-fallback="1" style="background:${esc(item.color)};" hidden>${esc(formatMonogram(item.name, item.slug))}</span>`
+                        : `<span class="ih-cat-monogram" style="background:${esc(item.color)};">${esc(formatMonogram(item.name, item.slug))}</span>`
+                    }
+                  </span>
+                  <span class="ih-cat-name" title="${esc(item.name)}">${esc(item.name)}</span>
+                  <span class="ih-cat-slug" title="${esc(subText)}">${esc(subText)}</span>
+                </button>
+              `;
+            })
+            .join('');
+
+          attachImgFallbacks(catalogGrid);
+
+          catalogGrid.querySelectorAll('.ih-catalog-card').forEach((card) => {
+            card.addEventListener('click', () => {
+              const cSlug = card.getAttribute('data-pub-slug');
+              const cName = card.getAttribute('data-pub-name');
+              const cCat = card.getAttribute('data-pub-cat') || '自定义图标';
+              const cUrl = card.getAttribute('data-pub-url');
+              selectedPublic = { slug: cSlug, name: cName, category: cCat, sourceUrl: cUrl };
+
+              // Suggest unique slug if already taken
+              let suggested = cSlug;
+              if (existingSlugSet.has(suggested.toLowerCase())) {
+                suggested = `${cSlug}-custom`;
+              }
+              nameInput.value = cName;
+              slugInput.value = suggested;
+              catInput.value = cCat;
+              manualSlugEdited = false;
+              manualNameEdited = false;
+              syncSlugPreview();
+
+              pubSelectedBar.hidden = false;
+              pubSelectedUrl.textContent = cUrl;
+
+              catalogGrid.querySelectorAll('.ih-catalog-card').forEach((c) => {
+                c.classList.toggle('selected', c.getAttribute('data-pub-url') === cUrl);
+              });
+              syncSubmitState();
+            });
+          });
+        }
+
+        pubSearchInput?.addEventListener('input', (e) => {
+          pubQuery = e.target.value;
+          renderCatalog();
+        });
+        pubSearchInput?.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            const firstCard = catalogGrid.querySelector('.ih-catalog-card');
+            if (firstCard) firstCard.click();
+          }
+        });
+
+        bodyEl.querySelectorAll('[data-pub-fmt]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            pubFormat = btn.getAttribute('data-pub-fmt') || 'svg';
+            bodyEl.querySelectorAll('[data-pub-fmt]').forEach((b) => {
+              b.classList.toggle('active', b.getAttribute('data-pub-fmt') === pubFormat);
+            });
+            if (selectedPublic) {
+              const nextUrl = buildCatalogSourceUrl(selectedPublic.slug, pubFormat);
+              selectedPublic = { ...selectedPublic, sourceUrl: nextUrl };
+              pubSelectedUrl.textContent = nextUrl;
+            }
+            renderCatalog();
+          });
+        });
+
+        renderCatalog();
+
+        /* --- Method 2: Multi-file Upload Queue --- */
+        function renderFileQueue() {
+          if (!uploadQueue.length) {
+            queueEl.hidden = true;
+            queueEl.innerHTML = '';
+            syncSubmitState();
+            return;
+          }
+          queueEl.hidden = false;
+          queueEl.innerHTML = uploadQueue
+            .map(
+              (item) => `
+              <div class="ih-queue-item" data-qid="${item.id}">
+                <span class="ih-queue-thumb">
+                  <img src="${esc(item.dataBase64)}" alt="${esc(item.name)}" />
+                </span>
+                <div class="ih-queue-info">
+                  <div class="ih-queue-name" title="${esc(item.file.name)}">${esc(item.file.name)}</div>
+                  <div class="ih-queue-meta">${esc(item.mimeType || 'image')} · ${esc(fmtBytes(item.size))}</div>
+                </div>
+                ${
+                  uploadQueue.length > 1
+                    ? `<input type="text" class="ih-queue-slug" data-qslug="${item.id}" value="${esc(item.slug)}" maxlength="64" aria-label="图标 slug" title="直链标识 (slug)" />`
+                    : ''
+                }
+                <button type="button" class="ih-queue-remove" data-qremove="${item.id}" aria-label="移除文件" title="移除">×</button>
+              </div>
+            `
+            )
+            .join('');
+
+          queueEl.querySelectorAll('[data-qslug]').forEach((inp) => {
+            inp.addEventListener('input', () => {
+              const id = Number(inp.getAttribute('data-qslug'));
+              const found = uploadQueue.find((q) => q.id === id);
+              if (found) found.slug = inp.value.trim();
+            });
+          });
+
+          queueEl.querySelectorAll('[data-qremove]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const id = Number(btn.getAttribute('data-qremove'));
+              uploadQueue = uploadQueue.filter((q) => q.id !== id);
+              if (uploadQueue.length === 1) {
+                slugInput.value = uploadQueue[0].slug;
+                nameInput.value = uploadQueue[0].name;
+                syncSlugPreview();
+              }
+              renderFileQueue();
+            });
+          });
+
+          syncSubmitState();
+        }
+
+        async function enqueueFiles(fileList) {
+          const files = Array.from(fileList || []);
+          if (!files.length) return;
+          for (const file of files) {
+            if (file.size > MAX_ICON_BYTES) {
+              toast(`已跳过「${file.name}」：超过 1.5 MB 上限`, 'warn');
+              continue;
+            }
+            try {
+              const b64 = await readFileAsDataUrl(file);
+              const baseSlug = suggestSlug(file.name) || `icon-${Date.now().toString(36)}`;
+              uploadQueue.push({
+                id: ++queueSeq,
+                file,
+                name: baseSlug,
+                slug: baseSlug,
+                size: file.size,
+                mimeType: file.type || '',
+                dataBase64: b64,
+              });
+            } catch {
+              toast(`读取文件「${file.name}」失败`, 'warn');
+            }
+          }
+          if (uploadQueue.length === 1) {
+            if (!manualSlugEdited || !slugInput.value.trim()) {
+              slugInput.value = uploadQueue[0].slug;
+              syncSlugPreview();
+            }
+            if (!manualNameEdited || !nameInput.value.trim()) {
+              nameInput.value = uploadQueue[0].name;
+            }
+          }
+          renderFileQueue();
+        }
+
+        dropzone?.addEventListener('click', () => fileInput?.click());
+        fileInput?.addEventListener('change', () => {
+          enqueueFiles(fileInput.files);
+          fileInput.value = '';
+        });
+        dropzone?.addEventListener('dragover', (e) => {
+          e.preventDefault();
+          dropzone.classList.add('dragover');
+        });
+        dropzone?.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+        dropzone?.addEventListener('drop', (e) => {
+          e.preventDefault();
+          dropzone.classList.remove('dragover');
+          enqueueFiles(e.dataTransfer?.files);
+        });
+
+        /* --- Method 3: Fetch from Remote URL --- */
+        remoteUrlInput?.addEventListener('input', () => {
+          const raw = remoteUrlInput.value.trim();
+          const suggested = suggestSlug(raw);
+          if (suggested) {
+            if (!manualSlugEdited || !slugInput.value.trim()) {
+              slugInput.value = suggested;
+              syncSlugPreview();
+            }
+            if (!manualNameEdited || !nameInput.value.trim()) {
+              nameInput.value = suggested;
+            }
+          }
+        });
+
+        /* --- Method 4: Paste Image --- */
+        function renderPastePreview() {
+          if (!pasteImage) {
+            pasteZone.classList.remove('has-image');
+            pasteContent.innerHTML = `
+              <div class="ih-dropzone-title">点击此处并按 <kbd style="padding:2px 6px;border-radius:5px;border:1px solid var(--border-strong);font-family:var(--font-mono);font-size:11px;">Ctrl / ⌘ + V</kbd> 粘贴剪贴板图片</div>
+              <div class="ih-dropzone-sub">支持从浏览器、截图工具或设计稿直接复制图片粘贴入库</div>
+            `;
+            syncSubmitState();
+            return;
+          }
+          pasteZone.classList.add('has-image');
+          pasteContent.innerHTML = `
+            <div class="ih-paste-preview">
+              <img src="${esc(pasteImage.dataBase64)}" alt="已粘贴图片预览" />
+            </div>
+            <div style="font-size:12.5px;font-weight:650;color:var(--text-primary);">${esc(pasteImage.mimeType)} · ${esc(fmtBytes(pasteImage.size))}</div>
+            <button type="button" class="btn btn-ghost btn-sm" id="ihClearPasteBtn">清除并重新粘贴</button>
+          `;
+          pasteContent.querySelector('#ihClearPasteBtn')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            pasteImage = null;
+            renderPastePreview();
+            pasteZone.focus();
+          });
+          syncSubmitState();
+        }
+
+        const onWindowPaste = async (e) => {
+          if (!bodyEl.isConnected || destroyed) {
+            cleanupModalListeners();
+            return;
+          }
+          if (method !== 'paste') return;
+          const items = Array.from(e.clipboardData?.items || []);
+          const imgItem = items.find((it) => it.kind === 'file' && String(it.type || '').startsWith('image/'));
+          if (!imgItem) {
+            if (document.activeElement === pasteZone) {
+              toast('剪贴板中未检测到图片内容', 'warn');
+            }
+            return;
+          }
+          e.preventDefault();
+          const blob = imgItem.getAsFile();
+          if (!blob) return;
+          if (blob.size > MAX_ICON_BYTES) {
+            toast('剪贴板图片超过 1.5 MB 上限', 'warn');
+            return;
+          }
+          try {
+            const b64 = await readFileAsDataUrl(blob);
+            pasteImage = {
+              dataBase64: b64,
+              mimeType: blob.type || 'image/png',
+              size: blob.size,
+            };
+            const stamp = `paste-${Date.now().toString(36).slice(-5)}`;
+            if (!slugInput.value.trim()) {
+              slugInput.value = stamp;
+              syncSlugPreview();
+            }
+            if (!nameInput.value.trim()) {
+              nameInput.value = stamp;
+            }
+            renderPastePreview();
+            toast('已捕获剪贴板图片', 'ok');
+          } catch {
+            toast('读取剪贴板图片失败', 'danger');
+          }
+        };
+
+        const cleanupModalListeners = () => {
+          window.removeEventListener('paste', onWindowPaste);
+          if (activeModalCleanup === cleanupModalListeners) activeModalCleanup = null;
+        };
+
+        window.addEventListener('paste', onWindowPaste);
+        activeModalCleanup = cleanupModalListeners;
+
+        bodyEl.querySelector('#ihModalCancelBtn')?.addEventListener('click', () => {
+          cleanupModalListeners();
+          close();
+        });
+
+        /* --- Submit Handler --- */
+        bodyEl.querySelector('#ihAddModalForm')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const category = catInput.value.trim() || '自定义图标';
+
+          // Multi-file batch upload
+          if (method === 'upload' && uploadQueue.length > 1) {
+            submitBtn.disabled = true;
+            let okCount = 0;
+            let failCount = 0;
+            let lastSlug = null;
+
+            for (let i = 0; i < uploadQueue.length; i++) {
+              const item = uploadQueue[i];
+              submitBtn.textContent = `正在入库 (${i + 1}/${uploadQueue.length})…`;
+              try {
+                const created = await apiPost('/api/iconhub/icons', {
+                  slug: item.slug || suggestSlug(item.file.name),
+                  name: item.name || item.slug,
+                  category,
+                  dataBase64: item.dataBase64,
+                  mimeType: item.mimeType,
+                });
+                okCount++;
+                lastSlug = created.slug;
+              } catch {
+                failCount++;
+              }
+            }
+
+            cleanupModalListeners();
+            close();
+            cacheEpoch = Date.now();
+            toast(
+              failCount > 0
+                ? `批量入库完成：成功 ${okCount} 个，失败 ${failCount} 个（可能标识冲突或格式不符）`
+                : `已成功批量入库 ${okCount} 个图标`,
+              failCount > 0 ? 'warn' : 'ok'
+            );
+            if (lastSlug) selectedSlug = lastSlug;
+            await loadIcons({ preserveSelection: Boolean(lastSlug) });
+            return;
+          }
+
+          // Single icon creation across all 4 methods
+          const slug = slugInput.value.trim();
+          const name = nameInput.value.trim() || slug;
+          if (!slug) {
+            toast('请填写直链标识 (slug)', 'warn');
+            slugInput.focus();
+            return;
+          }
+
+          const payload = { slug, name, category };
+          if (method === 'search') {
+            if (!selectedPublic?.sourceUrl) {
+              toast('请先从公共库选择一个图标', 'warn');
+              return;
+            }
+            payload.sourceUrl = selectedPublic.sourceUrl;
+          } else if (method === 'upload') {
+            if (!uploadQueue.length) {
+              toast('请先选择要上传的图标文件', 'warn');
+              return;
+            }
+            payload.dataBase64 = uploadQueue[0].dataBase64;
+            payload.mimeType = uploadQueue[0].mimeType;
+          } else if (method === 'url') {
+            const urlVal = remoteUrlInput.value.trim();
+            if (!urlVal) {
+              toast('请输入远程图标 URL', 'warn');
+              remoteUrlInput.focus();
+              return;
+            }
+            payload.sourceUrl = urlVal;
+          } else if (method === 'paste') {
+            if (!pasteImage?.dataBase64) {
+              toast('请先按 Ctrl/⌘ + V 粘贴剪贴板图片', 'warn');
+              pasteZone.focus();
+              return;
+            }
+            payload.dataBase64 = pasteImage.dataBase64;
+            payload.mimeType = pasteImage.mimeType;
+          }
+
+          submitBtn.disabled = true;
+          submitBtn.textContent = '正在处理…';
+          try {
+            const created = await apiPost('/api/iconhub/icons', payload);
+            cleanupModalListeners();
+            close();
+            cacheEpoch = Date.now();
+            recordRecent(created.slug);
+            selectedSlug = created.slug;
+            toast(`图标「${created.name}」已入库，直链 ${created.url}`, 'ok');
+            await loadIcons({ preserveSelection: true });
+          } catch (err) {
+            toast(err?.message || '图标入库失败', 'danger');
+            submitBtn.disabled = false;
+            syncSubmitState();
+          }
+        });
+
+        syncSubmitState();
+      },
+    });
+  }
+
+  /* ==========================================================================
+   * Full Workbench Shell Render
+   * ========================================================================== */
+  function renderShell() {
+    if (destroyed) return;
+
+    const all = data.icons || [];
+    const existingSlugs = new Set(all.map((i) => i.slug));
+    const favCount = Array.from(favorites).filter((s) => existingSlugs.has(s)).length;
+    const recCount = recentList.filter((r) => existingSlugs.has(r.slug)).length;
+    const categories = getCategoriesList();
+    const totalBytes = all.reduce((acc, ic) => acc + (Number(ic.sizeBytes) || 0), 0);
+    const totalCount = Math.max(1, data.total || all.length);
+    const builtinPct = Math.round(((data.builtinCount || 0) / totalCount) * 100);
+    const customPct = Math.max(0, 100 - builtinPct);
+    const selectedIcon = findIconBySlug(selectedSlug);
+    if (!selectedIcon) selectedSlug = null;
+
+    hostEl.innerHTML = `
+      <div class="ih-workbench ${selectedIcon ? 'has-inspector' : ''}">
+        <!-- Left Sidebar -->
+        <aside class="ih-sidebar" aria-label="图标工作区导航">
+          <div class="ih-side-section">
+            <div class="ih-side-eyebrow">工作区</div>
+            <button type="button" class="ih-nav-btn ${activeScope === 'all' ? 'active' : ''}" data-scope="all">
+              <span class="ih-nav-glyph" aria-hidden="true">⌘</span>
+              <span class="ih-nav-label">全部图标</span>
+              <span class="ih-nav-count" data-scope-count="all">${all.length}</span>
+            </button>
+            <button type="button" class="ih-nav-btn ${activeScope === 'favorites' ? 'active' : ''}" data-scope="favorites">
+              <span class="ih-nav-glyph" aria-hidden="true">◇</span>
+              <span class="ih-nav-label">收藏</span>
+              <span class="ih-nav-count" data-scope-count="favorites">${favCount}</span>
+            </button>
+            <button type="button" class="ih-nav-btn ${activeScope === 'recent' ? 'active' : ''}" data-scope="recent">
+              <span class="ih-nav-glyph" aria-hidden="true">↗</span>
+              <span class="ih-nav-label">最近使用</span>
+              <span class="ih-nav-count" data-scope-count="recent">${recCount}</span>
+            </button>
+          </div>
+
+          <div class="ih-side-section">
+            <div class="ih-side-eyebrow">分类</div>
+            ${categories
+              .map((cat, idx) => {
+                const scopeKey = `cat:${cat}`;
+                const cnt = all.filter((i) => i.category === cat).length;
+                const dotColor = dotColorForCategory(cat, idx);
+                return `
+                  <button type="button" class="ih-nav-btn ${activeScope === scopeKey ? 'active' : ''}" data-scope="${esc(scopeKey)}">
+                    <span class="ih-cat-dot" style="background:${esc(dotColor)};color:${esc(dotColor)};" aria-hidden="true"></span>
+                    <span class="ih-nav-label" title="${esc(cat)}">${esc(cat)}</span>
+                    <span class="ih-nav-count" data-cat-count="${esc(cat)}">${cnt}</span>
+                  </button>
+                `;
+              })
+              .join('')}
+          </div>
+
+          <div class="ih-storage-card">
+            <div class="ih-storage-head">
+              <span>本地持久化 · SQLite</span>
+              <span class="ih-storage-size">${esc(fmtBytes(totalBytes))}</span>
+            </div>
+            <div class="ih-storage-bar" role="progressbar" aria-valuenow="${builtinPct}" aria-valuemin="0" aria-valuemax="100">
+              <div class="ih-storage-bar-builtin" style="width:${builtinPct}%;"></div>
+              <div class="ih-storage-bar-custom" style="width:${customPct}%;"></div>
+            </div>
+            <div class="ih-storage-foot">图标与数据分离存储 · 内置 ${data.builtinCount || 0} / 自托管 ${data.customCount || 0}</div>
+          </div>
+        </aside>
+
+        <!-- Center Main Library -->
+        <section class="ih-main" aria-label="图标库主区域">
+          <!-- Mobile Sidebar Collapse Select -->
+          <div class="ih-mobile-nav-wrap">
+            <select class="ih-mobile-nav" id="ihMobileNav" data-searchable="false" aria-label="切换工作区或分类">
+              <optgroup label="工作区">
+                <option value="all" ${activeScope === 'all' ? 'selected' : ''}>⌘ 全部图标 (${all.length})</option>
+                <option value="favorites" ${activeScope === 'favorites' ? 'selected' : ''}>◇ 收藏 (${favCount})</option>
+                <option value="recent" ${activeScope === 'recent' ? 'selected' : ''}>↗ 最近使用 (${recCount})</option>
+              </optgroup>
+              <optgroup label="分类">
+                ${categories
+                  .map((cat) => {
+                    const scopeKey = `cat:${cat}`;
+                    const cnt = all.filter((i) => i.category === cat).length;
+                    return `<option value="${esc(scopeKey)}" ${activeScope === scopeKey ? 'selected' : ''}>● ${esc(cat)} (${cnt})</option>`;
+                  })
+                  .join('')}
+              </optgroup>
+            </select>
+          </div>
+
+          <!-- Top Bar -->
+          <div class="ih-topbar">
+            <div class="ih-search-wrap">
+              <svg class="ih-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+              </svg>
+              <input
+                type="text"
+                class="ih-search-input"
+                id="ihSearchInput"
+                placeholder="搜索图标、标识或分类…"
+                value="${esc(searchQuery)}"
+                autocomplete="off"
+                aria-label="搜索图标"
+              />
+              <button type="button" class="ih-search-clear" id="ihSearchClearBtn" aria-label="清空搜索" ${searchQuery ? '' : 'hidden'}>×</button>
+              <kbd class="ih-kbd" aria-hidden="true">/</kbd>
+            </div>
+            <div class="ih-topbar-actions">
+              <button
+                type="button"
+                class="ih-density-btn ${density === 'compact' ? 'active' : ''}"
+                id="ihDensityBtn"
+                aria-label="切换网格密度"
+                title="${density === 'compact' ? '当前：紧凑网格（点击切换舒适网格）' : '当前：舒适网格（点击切换紧凑网格）'}"
+              >▦</button>
+              <button type="button" class="btn btn-primary btn-sm" id="ihAddIconBtn" style="height:36px;padding:0 14px;">+ 添加图标</button>
+            </div>
+          </div>
+
+          <!-- Header Status Row -->
+          <div class="ih-header-row">
+            <div class="ih-header-titles">
+              <span class="ih-eyebrow">ICON LIBRARY</span>
+              <div class="ih-heading-line">
+                <h2 class="ih-heading">图标库</h2>
+                <span class="ih-scope-crumb" id="ihScopeCrumb">${esc(getScopeLabel())}</span>
+              </div>
+            </div>
+            <div class="ih-header-stats">
+              <span class="ih-stat-item">图标总数 <strong>${data.total || 0}</strong></span>
+              <span class="ih-stat-sep" aria-hidden="true"></span>
+              <span class="ih-stat-item">自定义入库 <strong>${data.customCount || 0}</strong></span>
+              <span class="ih-stat-sep" aria-hidden="true"></span>
+              <span class="ih-sync-pill"><span class="ih-sync-dot" aria-hidden="true"></span>已同步</span>
+            </div>
+          </div>
+
+          <!-- Source Tabs + Filter Toggle -->
+          <div class="ih-toolbar">
+            <div class="ih-source-tabs" role="tablist" aria-label="图标来源筛选">
+              <button type="button" class="ih-source-tab ${sourceFilter === 'all' ? 'active' : ''}" data-source="all">
+                <span>全部来源</span>
+                <span class="ih-tab-count" data-src-count="all">${all.length}</span>
+              </button>
+              <button type="button" class="ih-source-tab ${sourceFilter === 'builtin' ? 'active' : ''}" data-source="builtin">
+                <span>内置图标</span>
+                <span class="ih-tab-count" data-src-count="builtin">${data.builtinCount || 0}</span>
+              </button>
+              <button type="button" class="ih-source-tab ${sourceFilter === 'custom' ? 'active' : ''}" data-source="custom">
+                <span>自定义上传</span>
+                <span class="ih-tab-count" data-src-count="custom">${data.customCount || 0}</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              class="ih-filter-toggle ${filterPanelOpen || formatFilter !== 'all' ? 'active' : ''}"
+              id="ihFilterToggleBtn"
+              aria-expanded="${filterPanelOpen ? 'true' : 'false'}"
+            >
+              <span aria-hidden="true">≡</span>
+              <span>筛选</span>
+              <span class="ih-filter-dot" id="ihFilterActiveDot" ${formatFilter === 'all' ? 'hidden' : ''}></span>
+            </button>
+          </div>
+
+          <!-- Collapsible Filter Panel -->
+          <div class="ih-filter-panel" id="ihFilterPanel" ${filterPanelOpen ? '' : 'hidden'}>
+            <div class="ih-filter-group">
+              <span class="ih-filter-label">格式</span>
+              <div class="ih-fmt-pills" role="group" aria-label="格式筛选">
+                ${FORMAT_FILTERS.map(
+                  (f) => `
+                  <button
+                    type="button"
+                    class="ih-fmt-pill ${formatFilter === f.id ? 'active' : ''}"
+                    data-format="${f.id}"
+                  >${f.label}</button>
+                `
+                ).join('')}
+              </div>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" id="ihClearFilterBtn">清除筛选</button>
+          </div>
+
+          <!-- Results Meta Row -->
+          <div class="ih-meta-row">
+            <div class="ih-result-count" id="ihResultCount">显示 <strong>0</strong> 个图标</div>
+            <div class="ih-meta-controls">
+              <button
+                type="button"
+                class="ih-bulk-toggle ${bulkMode ? 'active' : ''}"
+                id="ihBulkToggleBtn"
+                aria-pressed="${bulkMode ? 'true' : 'false'}"
+              >${bulkMode ? '完成整理' : '批量整理'}</button>
+              <select class="ih-sort-select" id="ihSortSelect" data-searchable="false" aria-label="图标排序方式">
+                <option value="updated" ${sortBy === 'updated' ? 'selected' : ''}>最近更新 ↓</option>
+                <option value="name" ${sortBy === 'name' ? 'selected' : ''}>名称 A–Z</option>
+                <option value="recent" ${sortBy === 'recent' ? 'selected' : ''}>最近使用 ↓</option>
+                <option value="size" ${sortBy === 'size' ? 'selected' : ''}>文件大小 ↓</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Collapsible Bulk Organize Bar -->
+          <div class="ih-bulk-bar" id="ihBulkBar" ${bulkMode ? '' : 'hidden'}>
+            <div class="ih-bulk-left">
+              <label class="ih-bulk-check-label">
+                <input type="checkbox" id="ihBulkSelectAll" />
+                <span>全选当前结果</span>
+              </label>
+              <span class="ih-bulk-selected-pill" id="ihBulkSelectedCount">已选 ${bulkSelected.size} 项</span>
+            </div>
+            <div class="ih-bulk-actions">
+              <input
+                type="text"
+                class="ih-bulk-cat-input"
+                id="ihBulkCatInput"
+                list="ihBulkCatDatalist"
+                placeholder="目标分类…"
+                value="自定义图标"
+                aria-label="目标分类"
+              />
+              <datalist id="ihBulkCatDatalist">
+                ${categories.map((c) => `<option value="${esc(c)}"></option>`).join('')}
+              </datalist>
+              <button type="button" class="btn btn-tonal btn-sm" id="ihBulkApplyCatBtn">批量改分类</button>
+              <button type="button" class="btn btn-danger btn-sm" id="ihBulkDeleteBtn">批量删除</button>
+            </div>
+          </div>
+
+          <!-- Icon Grid -->
+          <div class="ih-grid ${density === 'compact' ? 'is-compact' : ''} ${bulkMode ? 'is-bulk' : ''}" id="ihGridHost"></div>
+        </section>
+
+        <!-- Responsive Inspector Scrim & Right Inspector -->
+        <div class="ih-inspector-scrim" id="ihInspectorScrim"></div>
+        <aside class="ih-inspector" id="ihInspector" aria-label="图标详情面板"></aside>
+      </div>
+    `;
+
+    // Bind sidebar scope buttons
+    hostEl.querySelectorAll('.ih-nav-btn[data-scope]').forEach((btn) => {
+      btn.addEventListener('click', () => selectScope(btn.getAttribute('data-scope') || 'all'));
+    });
+
+    // Bind mobile nav select
+    hostEl.querySelector('#ihMobileNav')?.addEventListener('change', (e) => {
+      selectScope(e.target.value || 'all');
+    });
+
+    // Bind search input
+    const searchInput = hostEl.querySelector('#ihSearchInput');
+    searchInput?.addEventListener('input', (e) => {
+      searchQuery = e.target.value;
+      renderResultsAndGrid();
+    });
+    hostEl.querySelector('#ihSearchClearBtn')?.addEventListener('click', () => {
+      searchQuery = '';
+      if (searchInput) {
+        searchInput.value = '';
+        searchInput.focus();
+      }
+      renderResultsAndGrid();
+    });
+
+    // Bind density toggle
+    const densityBtn = hostEl.querySelector('#ihDensityBtn');
+    densityBtn?.addEventListener('click', () => {
+      density = density === 'compact' ? 'comfortable' : 'compact';
+      saveStringPref(LS_DENSITY, density);
+      densityBtn.classList.toggle('active', density === 'compact');
+      densityBtn.title =
+        density === 'compact'
+          ? '当前：紧凑网格（点击切换舒适网格）'
+          : '当前：舒适网格（点击切换紧凑网格）';
+      hostEl.querySelector('#ihGridHost')?.classList.toggle('is-compact', density === 'compact');
+    });
+
+    // Bind + 添加图标 button
+    hostEl.querySelector('#ihAddIconBtn')?.addEventListener('click', openAddIconModal);
+
+    // Bind source filter tabs
+    hostEl.querySelectorAll('.ih-source-tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        sourceFilter = tab.getAttribute('data-source') || 'all';
+        hostEl.querySelectorAll('.ih-source-tab').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-source') === sourceFilter);
+        });
+        renderResultsAndGrid();
+      });
+    });
+
+    // Bind filter toggle & format pills
+    const filterToggleBtn = hostEl.querySelector('#ihFilterToggleBtn');
+    const filterPanel = hostEl.querySelector('#ihFilterPanel');
+    filterToggleBtn?.addEventListener('click', () => {
+      filterPanelOpen = !filterPanelOpen;
+      if (filterPanel) filterPanel.hidden = !filterPanelOpen;
+      filterToggleBtn.classList.toggle('active', filterPanelOpen || formatFilter !== 'all');
+      filterToggleBtn.setAttribute('aria-expanded', filterPanelOpen ? 'true' : 'false');
+    });
+
+    hostEl.querySelectorAll('.ih-fmt-pill').forEach((pill) => {
+      pill.addEventListener('click', () => {
+        formatFilter = pill.getAttribute('data-format') || 'all';
+        hostEl.querySelectorAll('.ih-fmt-pill').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-format') === formatFilter);
+        });
+        if (filterToggleBtn) {
+          filterToggleBtn.classList.toggle('active', filterPanelOpen || formatFilter !== 'all');
+        }
+        renderResultsAndGrid();
+      });
+    });
+
+    hostEl.querySelector('#ihClearFilterBtn')?.addEventListener('click', clearAllFilters);
+
+    // Bind sort select
+    hostEl.querySelector('#ihSortSelect')?.addEventListener('change', (e) => {
+      sortBy = e.target.value || 'updated';
+      renderResultsAndGrid();
+    });
+
+    // Bind bulk mode toggle
+    const bulkToggleBtn = hostEl.querySelector('#ihBulkToggleBtn');
+    bulkToggleBtn?.addEventListener('click', () => {
+      bulkMode = !bulkMode;
+      if (!bulkMode) bulkSelected.clear();
+      bulkToggleBtn.classList.toggle('active', bulkMode);
+      bulkToggleBtn.setAttribute('aria-pressed', bulkMode ? 'true' : 'false');
+      bulkToggleBtn.textContent = bulkMode ? '完成整理' : '批量整理';
+      renderResultsAndGrid();
+    });
+
+    // Bind bulk select-all
+    hostEl.querySelector('#ihBulkSelectAll')?.addEventListener('change', (e) => {
+      const visible = getFilteredSortedIcons();
+      if (e.target.checked) {
+        visible.forEach((ic) => bulkSelected.add(ic.slug));
+      } else {
+        visible.forEach((ic) => bulkSelected.delete(ic.slug));
+      }
+      renderResultsAndGrid();
+    });
+
+    // Bind bulk recategorize (custom icons via PUT /api/iconhub/icons/:slug)
+    hostEl.querySelector('#ihBulkApplyCatBtn')?.addEventListener('click', async () => {
+      const targetCategory = hostEl.querySelector('#ihBulkCatInput')?.value.trim();
+      if (!targetCategory) {
+        toast('请输入或选择目标分类', 'warn');
+        return;
+      }
+      const picked = Array.from(bulkSelected)
+        .map((s) => findIconBySlug(s))
+        .filter(Boolean);
+      const customTargets = picked.filter((ic) => !ic.builtin);
+      const skippedBuiltin = picked.length - customTargets.length;
+      if (!customTargets.length) {
+        toast('请选择至少一个自定义图标进行批量改分类', 'warn');
+        return;
+      }
+
+      const btn = hostEl.querySelector('#ihBulkApplyCatBtn');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '更新中…';
+      }
+      let ok = 0;
+      let fail = 0;
+      for (const ic of customTargets) {
+        try {
+          await apiPut(`/api/iconhub/icons/${encodeURIComponent(ic.slug)}`, {
+            name: ic.name,
+            category: targetCategory,
+            updatePortalRefs: true,
+          });
+          ok++;
+        } catch {
+          fail++;
+        }
+      }
+      bulkSelected.clear();
+      toast(
+        `已将 ${ok} 个自定义图标移动至「${targetCategory}」${
+          skippedBuiltin > 0 ? `（跳过 ${skippedBuiltin} 个内置图标）` : ''
+        }${fail > 0 ? `，失败 ${fail} 个` : ''}`,
+        fail > 0 ? 'warn' : 'ok'
+      );
+      await loadIcons({ preserveSelection: true });
+    });
+
+    // Bind bulk delete (custom icons only, with confirmation)
+    hostEl.querySelector('#ihBulkDeleteBtn')?.addEventListener('click', async () => {
+      const picked = Array.from(bulkSelected)
+        .map((s) => findIconBySlug(s))
+        .filter(Boolean);
+      const customTargets = picked.filter((ic) => !ic.builtin);
+      const skippedBuiltin = picked.length - customTargets.length;
+      if (!customTargets.length) {
+        toast('内置图标不可批量删除，请勾选自定义图标', 'warn');
+        return;
+      }
+
+      const yes = await confirmAction({
+        title: `批量删除 ${customTargets.length} 个自定义图标`,
+        message: `确定永久删除已选中的 ${customTargets.length} 个自定义图标吗？${
+          skippedBuiltin > 0 ? `（已自动忽略 ${skippedBuiltin} 个内置图标）` : ''
+        }此操作不可撤销。`,
+        confirmLabel: '确认批量删除',
+        danger: true,
+      });
+      if (!yes) return;
+
+      let ok = 0;
+      let fail = 0;
+      for (const ic of customTargets) {
+        try {
+          await apiDelete(`/api/iconhub/icons/${encodeURIComponent(ic.slug)}`);
+          favorites.delete(ic.slug);
+          bulkSelected.delete(ic.slug);
+          if (selectedSlug === ic.slug) selectedSlug = null;
+          ok++;
+        } catch {
+          fail++;
+        }
+      }
+      saveFavorites(favorites);
+      cacheEpoch = Date.now();
+      toast(
+        fail > 0 ? `批量删除完成：成功 ${ok} 个，失败 ${fail} 个` : `已批量删除 ${ok} 个自定义图标`,
+        fail > 0 ? 'warn' : 'ok'
+      );
+      await loadIcons({ preserveSelection: Boolean(selectedSlug) });
+    });
+
+    // Responsive inspector scrim click
+    hostEl.querySelector('#ihInspectorScrim')?.addEventListener('click', closeInspector);
+
+    renderResultsAndGrid();
+    if (selectedIcon) {
+      renderInspectorContent(selectedIcon);
+    }
+  }
+
+  async function loadIcons({ preserveSelection = false, prefetched = null } = {}) {
+    const res = prefetched !== null ? prefetched : await apiGet('/api/iconhub/icons');
+    if (destroyed) return;
+    data = res || { icons: [], categories: [], total: 0, customCount: 0, builtinCount: 0 };
+    ctx.store.set({ iconhubSummary: { total: data.total || 0 } });
+    if (!preserveSelection) {
+      selectedSlug = null;
+    } else if (selectedSlug && !findIconBySlug(selectedSlug)) {
+      selectedSlug = null;
+    }
+    renderShell();
+  }
+
+  /* ==========================================================================
+   * Global Keyboard Shortcuts: `/`, `Escape`, `ArrowLeft` / `ArrowRight`
+   * ========================================================================== */
+  const onGlobalKeydown = (e) => {
+    if (destroyed || hasOpenOverlay()) return;
+
+    // `/` focuses search when not typing in an input
+    if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (isEditableElement(document.activeElement)) return;
+      const searchInput = hostEl.querySelector('#ihSearchInput');
+      if (searchInput) {
+        e.preventDefault();
+        searchInput.focus();
+        searchInput.select();
+      }
+      return;
+    }
+
+    // `Escape` closes inspector
+    if (e.key === 'Escape' && selectedSlug) {
+      if (document.activeElement === hostEl.querySelector('#ihSearchInput') && searchQuery) {
+        return;
+      }
+      e.preventDefault();
+      closeInspector();
+      return;
+    }
+
+    // `ArrowLeft` / `ArrowRight` navigates icons when grid/card focused or inspector open
+    if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (isEditableElement(document.activeElement)) return;
+      const gridEl = hostEl.querySelector('#ihGridHost');
+      const inGrid = Boolean(gridEl && gridEl.contains(document.activeElement));
+      if (!inGrid && !selectedSlug) return;
+
+      const list = getFilteredSortedIcons();
+      if (!list.length) return;
+
+      const focusedCardSlug = document.activeElement?.closest?.('.ih-card')?.getAttribute('data-slug');
+      const anchorSlug = focusedCardSlug || selectedSlug;
+      let idx = list.findIndex((ic) => ic.slug === anchorSlug);
+      if (idx === -1) {
+        idx = e.key === 'ArrowRight' ? 0 : list.length - 1;
+      } else {
+        idx = e.key === 'ArrowRight' ? Math.min(list.length - 1, idx + 1) : Math.max(0, idx - 1);
+      }
+
+      const nextIcon = list[idx];
+      if (!nextIcon) return;
+      e.preventDefault();
+      if (!bulkMode) {
+        openInspectorFor(nextIcon.slug, { record: false });
+      }
+      const nextCard = gridEl?.querySelector(`.ih-card[data-slug="${CSS.escape(nextIcon.slug)}"]`);
+      if (nextCard) {
+        nextCard.focus({ preventScroll: false });
+        nextCard.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    }
+  };
+
+  window.addEventListener('keydown', onGlobalKeydown);
+
+  await loadIcons({ prefetched: initialRes });
+
+  return () => {
+    destroyed = true;
+    window.removeEventListener('keydown', onGlobalKeydown);
+    if (typeof activeModalCleanup === 'function') {
+      activeModalCleanup();
+      activeModalCleanup = null;
+    }
+    closeModal(true);
+  };
+}

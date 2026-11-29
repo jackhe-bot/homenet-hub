@@ -26,6 +26,8 @@ import {
   sparklineSvg,
   bindSegmentedIndicators,
   bindPopoverMenus,
+  bindRichTooltips,
+  hideRichTooltip,
 } from '../components.js';
 import { animateCountUps, staggerReveal } from '../effects.js';
 import { VncClient } from '../vnc-client.js';
@@ -43,6 +45,8 @@ const PVE_ACL_EXAMPLE = [
 ].join('\n');
 
 const SNAP_NAME_REGEX = /^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/;
+const GUEST_NAME_REGEX = /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/;
+const ISO_FILENAME_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._() +\-]{0,175}\.iso$/i;
 
 const ICONS = {
   search:
@@ -701,10 +705,11 @@ export async function renderView(containerEl, ctx = {}) {
     data: null,
     hosts: [],
     activeHostId: localStorage.getItem(STORAGE_ACTIVE_HOST) || '',
-    mainTab: 'guests', // guests | storage | backups | system
+    mainTab: 'guests', // guests | storage | backups | system | tasks
     search: '',
     filter: 'all', // all | running | stopped | protected | qemu | lxc
     taskFilter: 'all', // all | ok | failed | running
+    taskSearch: '',
     viewMode: localStorage.getItem(STORAGE_VIEW_MODE) === 'table' ? 'table' : 'card',
     loading: true,
     refreshing: false,
@@ -935,13 +940,42 @@ export async function renderView(containerEl, ctx = {}) {
     }
   }
 
+  function upgradeRichTooltips(root = containerEl) {
+    if (!root) return;
+    // Upgrade native title attributes emitted by read-only pve-usage.js (and metric helpers)
+    // to crisp iOS frosted glass tooltips while preserving aria-label for accessibility.
+    root.querySelectorAll('.pve-compact-memory[title], .pve-compact-disk [title], .pve-usage[title], .pve-resource-help[title]').forEach((el) => {
+      const tip = el.getAttribute('title');
+      if (!tip) return;
+      const isMem = el.classList.contains('pve-compact-memory') || Boolean(el.closest('.pve-resource-grid > div:first-child'));
+      const isDisk = Boolean(el.closest('.pve-compact-disk')) || Boolean(el.closest('.pve-resource-grid > div:last-child'));
+      const tipTitle = el.classList.contains('pve-resource-help')
+        ? '资源统计口径说明'
+        : isMem
+          ? '内存占用口径说明'
+          : isDisk
+            ? '磁盘占用口径说明'
+            : '资源口径说明';
+      el.setAttribute('data-rich-tip', tip);
+      el.setAttribute('data-rich-tip-title', tipTitle);
+      if (!el.getAttribute('aria-label')) el.setAttribute('aria-label', `${tipTitle}：${tip}`);
+      el.removeAttribute('title');
+    });
+    bindRichTooltips(root);
+  }
+
   function updateRefreshHint() {
     const button = containerEl.querySelector('#btn-pve-refresh');
     if (!button) return;
     const samples = (state.data?.vms || []).flatMap((vm) => [vm.memoryUsage?.sampledAt || vm.memoryUsage?.checkedAt]).filter(Boolean);
     const latest = samples.map(Date.parse).filter(Number.isFinite).sort((a,b) => b-a)[0];
     const clock = (value) => value ? new Date(value).toLocaleTimeString() : '尚未读取';
-    button.title = `前台约5秒更新CPU/内存；磁盘约25秒；后台30秒。最近刷新 ${clock(state.lastSuccessfulAt)}；最近内存采样 ${clock(latest)}${state.lastRefreshError ? `。自动刷新失败，保留上次数据：${state.lastRefreshError}` : ''}`;
+    const hint = `前台约 5 秒更新 CPU/内存，磁盘约 25 秒，后台 30 秒。\n最近刷新：${clock(state.lastSuccessfulAt)}\n最近内存采样：${clock(latest)}${state.lastRefreshError ? `\n自动刷新异常（保留上次数据）：${state.lastRefreshError}` : ''}`;
+    button.setAttribute('data-rich-tip-title', '实时遥测刷新策略');
+    button.setAttribute('data-rich-tip', hint);
+    button.setAttribute('aria-label', `刷新状态。${hint.replace(/\n/g, ' ')}`);
+    button.removeAttribute('title');
+    bindRichTooltips(button.parentElement || containerEl);
   }
 
   function guestRenderSignature() {
@@ -959,10 +993,17 @@ export async function renderView(containerEl, ctx = {}) {
     updateTabLabels();
     updateGuestFilterCounts();
     if (state.mainTab === 'guests') {
-      if (guestRenderSignature() !== lastRenderedGuestSignature && !structuralRefreshBlocked()) renderGuestsStage();
-      else updateGuestUsage(containerEl.querySelector('#pve-stage'), getVms(), {
-        renderMemory:guestMemoryCompactHtml, renderDisk:guestDiskMeterHtml, fmtPct, fmtUptime,
-      });
+      const stageEl = containerEl.querySelector('#pve-stage');
+      if (guestRenderSignature() !== lastRenderedGuestSignature && !structuralRefreshBlocked()) {
+        renderGuestsStage();
+      } else {
+        updateGuestUsage(stageEl, getVms(), {
+          renderMemory: guestMemoryCompactHtml, renderDisk: guestDiskMeterHtml, fmtPct, fmtUptime,
+        });
+        upgradeRichTooltips(stageEl);
+      }
+    } else if (state.mainTab === 'tasks' && !structuralRefreshBlocked()) {
+      renderTasksPane();
     }
   }
 
@@ -1057,29 +1098,18 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   /* ==========================================================================
-   * Shell Mount & 4-Tab Switcher
+   * Shell Mount & 5-Tab Independent Switcher (2-Layer iOS Glass Host Bar)
    * ========================================================================== */
   function mountShell() {
     containerEl.innerHTML = `
-      <section class="bento-card" id="pve-header-host"></section>
-
-      <div id="pve-hosts-strip"></div>
+      <section class="bento-card" id="pve-header-host" style="padding:0;overflow:hidden;"></section>
 
       <div id="pve-perm-host"></div>
 
       <section class="bento-grid-4" id="pve-kpi-host"></section>
 
-      <div class="pve-tabs-bar">
-        <div class="seg-control pve-main-seg" id="pve-main-tabs" role="tablist" aria-label="PVE 功能视图切换">
-          <button type="button" role="tab" class="${state.mainTab === 'guests' ? 'active' : ''}" data-pve-tab="guests" id="pve-tab-btn-guests">虚拟机与容器 (0)</button>
-          <button type="button" role="tab" class="${state.mainTab === 'storage' ? 'active' : ''}" data-pve-tab="storage" id="pve-tab-btn-storage">存储与外置盘</button>
-          <button type="button" role="tab" class="${state.mainTab === 'backups' ? 'active' : ''}" data-pve-tab="backups" id="pve-tab-btn-backups">备份与计划</button>
-          <button type="button" role="tab" class="${state.mainTab === 'system' ? 'active' : ''}" data-pve-tab="system" id="pve-tab-btn-system">宿主机运维</button><button type="button" role="tab" data-pve-tab="tasks">任务日志</button>
-        </div>
-      </div>
-
       <section id="pve-guests-pane" style="${state.mainTab === 'guests' ? '' : 'display:none;'}">
-        <section class="bento-card" style="padding:14px 18px;margin-bottom:16px;">
+        <section class="bento-card" style="padding:14px 18px;margin-bottom:14px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
             <div class="toolbar-group" style="flex:1;min-width:240px;">
               <div class="search-box">
@@ -1102,12 +1132,12 @@ export async function renderView(containerEl, ctx = {}) {
                   .join('')}
               </div>
             </div>
-            <div class="seg-control" id="pve-view-seg">
-              <button type="button" class="${state.viewMode === 'card' ? 'active' : ''}" data-pve-view="card" style="display:inline-flex;align-items:center;gap:5px;">
-                ${ICONS.grid} <span>卡片</span>
+            <div class="ios-segmented" id="pve-view-seg" role="group" aria-label="实例视图切换">
+              <button type="button" class="ios-seg-btn ${state.viewMode === 'card' ? 'active' : ''}" data-pve-view="card" aria-pressed="${state.viewMode === 'card'}">
+                ${ICONS.grid}<span>卡片</span>
               </button>
-              <button type="button" class="${state.viewMode === 'table' ? 'active' : ''}" data-pve-view="table" style="display:inline-flex;align-items:center;gap:5px;">
-                ${ICONS.list} <span>紧凑表</span>
+              <button type="button" class="ios-seg-btn ${state.viewMode === 'table' ? 'active' : ''}" data-pve-view="table" aria-pressed="${state.viewMode === 'table'}">
+                ${ICONS.list}<span>紧凑表</span>
               </button>
             </div>
           </div>
@@ -1120,6 +1150,8 @@ export async function renderView(containerEl, ctx = {}) {
       <section id="pve-backups-pane" style="${state.mainTab === 'backups' ? '' : 'display:none;'}"></section>
 
       <section id="pve-system-pane" style="${state.mainTab === 'system' ? '' : 'display:none;'}"></section>
+
+      <section id="pve-tasks-pane" style="${state.mainTab === 'tasks' ? '' : 'display:none;'}"></section>
     `;
 
     shellMounted = true;
@@ -1128,13 +1160,6 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   function bindShellEvents() {
-    containerEl.querySelectorAll('[data-pve-tab]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const nextTab = btn.getAttribute('data-pve-tab') || 'guests';
-        switchMainTab(nextTab);
-      });
-    });
-
     const searchEl = containerEl.querySelector('#pve-search');
     searchEl?.addEventListener('compositionstart', () => {
       isComposing = true;
@@ -1171,9 +1196,10 @@ export async function renderView(containerEl, ctx = {}) {
         state.viewMode = mode;
         localStorage.setItem(STORAGE_VIEW_MODE, mode);
         containerEl.querySelectorAll('[data-pve-view]').forEach((b) => {
-          b.classList.toggle('active', b.getAttribute('data-pve-view') === mode);
+          const active = b.getAttribute('data-pve-view') === mode;
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-pressed', String(active));
         });
-        rebindSegments(containerEl);
         renderGuestsStage();
       });
     });
@@ -1181,18 +1207,21 @@ export async function renderView(containerEl, ctx = {}) {
 
   function switchMainTab(nextTab) {
     state.mainTab = ['guests', 'storage', 'backups', 'system', 'tasks'].includes(nextTab) ? nextTab : 'guests';
+    hideRichTooltip();
     containerEl.querySelectorAll('[data-pve-tab]').forEach((b) => {
-      b.classList.toggle('active', b.getAttribute('data-pve-tab') === state.mainTab);
+      const active = b.getAttribute('data-pve-tab') === state.mainTab;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-selected', String(active));
     });
     const panes = {
       guests: containerEl.querySelector('#pve-guests-pane'),
       storage: containerEl.querySelector('#pve-storage-pane'),
       backups: containerEl.querySelector('#pve-backups-pane'),
       system: containerEl.querySelector('#pve-system-pane'),
-      tasks: containerEl.querySelector('#pve-system-pane'),
+      tasks: containerEl.querySelector('#pve-tasks-pane'),
     };
     for (const [k, el] of Object.entries(panes)) {
-      if (el) el.style.display = (k==='system'||k==='tasks') ? (['system','tasks'].includes(state.mainTab)?'':'none') : (state.mainTab===k?'':'none');
+      if (el) el.style.display = state.mainTab === k ? '' : 'none';
     }
 
     rebindSegments(containerEl);
@@ -1200,8 +1229,10 @@ export async function renderView(containerEl, ctx = {}) {
       ensureStorageTabLoaded();
     } else if (state.mainTab === 'backups') {
       ensureBackupsTabLoaded();
-    } else if (['system','tasks'].includes(state.mainTab)) {
+    } else if (state.mainTab === 'system') {
       ensureSystemTabLoaded();
+    } else if (state.mainTab === 'tasks') {
+      renderTasksPane();
     } else {
       renderGuestsStage();
     }
@@ -1210,11 +1241,20 @@ export async function renderView(containerEl, ctx = {}) {
   function renderAll() {
     if (!shellMounted) mountShell();
     renderHeader();
-    renderHostsStrip();
     renderPermBanner();
     renderKpis();
     updateTabLabels();
-    containerEl.querySelectorAll('[data-pve-tab]').forEach(b=>{const active=b.dataset.pveTab===state.mainTab;b.classList.toggle('active',active);b.setAttribute('aria-selected',String(active));});
+
+    const panes = {
+      guests: containerEl.querySelector('#pve-guests-pane'),
+      storage: containerEl.querySelector('#pve-storage-pane'),
+      backups: containerEl.querySelector('#pve-backups-pane'),
+      system: containerEl.querySelector('#pve-system-pane'),
+      tasks: containerEl.querySelector('#pve-tasks-pane'),
+    };
+    for (const [k, el] of Object.entries(panes)) {
+      if (el) el.style.display = state.mainTab === k ? '' : 'none';
+    }
 
     if (state.mainTab === 'guests') {
       renderGuestsStage();
@@ -1222,8 +1262,10 @@ export async function renderView(containerEl, ctx = {}) {
       ensureStorageTabLoaded();
     } else if (state.mainTab === 'backups') {
       ensureBackupsTabLoaded();
-    } else {
+    } else if (state.mainTab === 'system') {
       ensureSystemTabLoaded();
+    } else if (state.mainTab === 'tasks') {
+      renderTasksPane();
     }
 
     rebindSegments(containerEl);
@@ -1240,14 +1282,24 @@ export async function renderView(containerEl, ctx = {}) {
   function updateTabLabels() {
     const vms = getVms();
     const storages = Array.isArray(state.data?.storages) ? state.data.storages : [];
-    const gBtn = containerEl.querySelector('#pve-tab-btn-guests');
-    const sBtn = containerEl.querySelector('#pve-tab-btn-storage');
-    if (gBtn) gBtn.textContent = `虚拟机与容器 (${vms.length})`;
-    if (sBtn) sBtn.textContent = `存储与外置盘 (${storages.length})`;
+    const tasks = Array.isArray(state.data?.tasks) ? state.data.tasks : [];
+    const failedCount = tasks.filter(
+      (t) => t.endtime && !(t.ok === true || String(t.status || '').toUpperCase() === 'OK')
+    ).length;
+
+    const gCnt = containerEl.querySelector('#pve-tab-cnt-guests');
+    const sCnt = containerEl.querySelector('#pve-tab-cnt-storage');
+    const tCnt = containerEl.querySelector('#pve-tab-cnt-tasks');
+    if (gCnt) gCnt.textContent = String(vms.length);
+    if (sCnt) sCnt.textContent = String(storages.length);
+    if (tCnt) {
+      tCnt.textContent = failedCount > 0 ? `${tasks.length} · ${failedCount}异常` : String(tasks.length);
+      tCnt.className = `badge ${failedCount > 0 ? 'badge-danger' : 'badge-neutral'} mono`;
+    }
   }
 
   /* ==========================================================================
-   * 1. Header & Multi-Host Switcher Strip
+   * 1. Compact 2-Layer iOS Rounded Glass Host Bar (Header + Host Switcher + 5 Tabs)
    * ========================================================================== */
   function renderHeader() {
     const hostEl = containerEl.querySelector('#pve-header-host');
@@ -1256,101 +1308,137 @@ export async function renderView(containerEl, ctx = {}) {
     const d = state.data || {};
     const nodes = Array.isArray(d.nodes) ? d.nodes : [];
     const primaryNode = nodes[0] || null;
-    const publicHref = '/native/pve/';
-    const activeHost = state.hosts.find((h) => h.id === state.activeHostId);
+    const publicHref = safeUrl(d.publicUrl || '/native/pve/', { allowRelative: true }) || '/native/pve/';
     const hasHosts = state.hosts.length > 0;
 
     const uptimeSec = primaryNode?.uptimeSec ?? primaryNode?.uptime ?? 0;
     const uptimeText = uptimeSec ? `已运行 ${fmtUptime(uptimeSec)}` : '';
     const pveVerStr = formatPveVersion(d.version);
+    const vms = getVms();
+    const storages = Array.isArray(d.storages) ? d.storages : [];
+    const tasks = Array.isArray(d.tasks) ? d.tasks : [];
+    const failedTasks = tasks.filter(
+      (t) => t.endtime && !(t.ok === true || String(t.status || '').toUpperCase() === 'OK')
+    ).length;
+
     hostEl.innerHTML = `
-      <div class="pve-header-row">
-        <div class="pve-header-left">
-          <div class="pve-title-line">
-            <h1 class="pve-page-title"><svg class="pve-brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="m5 4 14 16M19 4 5 20M3 4l8 8-8 8M21 4l-8 8 8 8"/></svg>虚拟机与宿主机 (PVE)</h1>
+      <!-- Layer 1: Title, Status Badges, Inline Multi-Host Switcher & Actions -->
+      <div style="padding:14px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;flex:1;">
+          <div class="pve-title-line" style="gap:8px;">
+            <h1 class="pve-page-title" style="font-size:16.5px;">
+              <svg class="pve-brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="m5 4 14 16M19 4 5 20M3 4l8 8-8 8M21 4l-8 8 8 8"/></svg>
+              <span>虚拟机与宿主机</span>
+            </h1>
             ${modeBadge(d.mode, d.status)}
             ${pveVerStr ? `<span class="badge badge-indigo mono">PVE ${esc(pveVerStr)}</span>` : ''}
             ${uptimeText ? `<span class="badge badge-neutral mono">${esc(uptimeText)}</span>` : ''}
           </div>
-
-        </div>
-        <div class="section-actions">
-          <button type="button" class="btn ${hasHosts ? 'btn-tonal' : 'btn-primary'}" id="btn-pve-manage-hosts">
-            ${hasHosts ? ICONS.settings : ICONS.plus}
-            <span>${hasHosts ? '管理 PVE 节点' : '添加 PVE 主机'}</span>
-          </button>
-          <button type="button" class="btn btn-tonal" id="btn-pve-refresh" ${state.refreshing ? 'disabled' : ''}>
-            ${state.refreshing ? ICONS.spinner : ICONS.refresh}
-            <span>${state.refreshing ? '刷新中…' : '刷新状态'}</span>
-          </button>
           ${
-            publicHref
-              ? `<a class="btn btn-accent-outline" href="/native/pve/" target="_blank" rel="noopener noreferrer">${ICONS.extLink}<span>PVE 原生面板 ↗</span></a>`
+            hasHosts
+              ? `
+                <div class="pve-host-pills" role="region" aria-label="PVE 主机切换" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  ${state.hosts
+                    .map((h) => {
+                      const isActive = h.id === state.activeHostId;
+                      const shortAddr = extractHostShort(h.apiUrl);
+                      const dotCls = h.status === 'error' ? 'danger' : isActive ? 'ok ping' : 'ok';
+                      return `
+                        <button
+                          type="button"
+                          class="pve-host-pill ${isActive ? 'active' : ''}"
+                          data-pve-switch-host="${esc(h.id)}"
+                          ${shortAddr ? `data-rich-tip-title="${esc(h.name)}" data-rich-tip="API 地址：${esc(shortAddr)}"` : ''}
+                        >
+                          <span class="pulse-dot ${dotCls}"></span>
+                          <span class="pve-host-pill-name">${esc(h.name)}</span>
+                          ${shortAddr ? `<span class="pve-host-pill-addr mono">${esc(shortAddr)}</span>` : ''}
+                        </button>
+                      `;
+                    })
+                    .join('')}
+                  <button type="button" class="pve-host-pill pve-host-pill-add" id="btn-pve-strip-add" aria-label="添加新的 PVE 主机">
+                    ${ICONS.plus}<span>添加主机</span>
+                  </button>
+                </div>
+              `
               : ''
           }
         </div>
+        <div class="section-actions" style="flex-shrink:0;">
+          <button type="button" class="btn ${hasHosts ? 'btn-tonal' : 'btn-primary'} btn-sm" id="btn-pve-manage-hosts">
+            ${hasHosts ? ICONS.settings : ICONS.plus}
+            <span>${hasHosts ? '管理节点' : '添加 PVE 主机'}</span>
+          </button>
+          <button type="button" class="btn btn-tonal btn-sm" id="btn-pve-refresh" ${state.refreshing ? 'disabled' : ''}>
+            ${state.refreshing ? ICONS.spinner : ICONS.refresh}
+            <span>${state.refreshing ? '刷新中…' : '刷新状态'}</span>
+          </button>
+          <a class="btn btn-accent-outline btn-sm" href="${esc(publicHref)}" target="_blank" rel="noopener noreferrer">
+            ${ICONS.extLink}<span>原生面板 ↗</span>
+          </a>
+        </div>
+      </div>
+
+      <!-- Layer 2: 5 Independent iOS Segmented Tabs -->
+      <div style="padding:10px 18px;border-top:1px solid var(--ios-divider);background:var(--ios-surface-low);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div class="ios-segmented" id="pve-main-tabs" role="tablist" aria-label="PVE 功能视图切换">
+          <button type="button" role="tab" class="ios-seg-btn ${state.mainTab === 'guests' ? 'active' : ''}" aria-selected="${state.mainTab === 'guests'}" data-pve-tab="guests" id="pve-tab-btn-guests">
+            <span>实例管理</span>
+            <span class="badge badge-neutral mono" id="pve-tab-cnt-guests" style="padding:0 6px;font-size:10.5px;">${vms.length}</span>
+          </button>
+          <button type="button" role="tab" class="ios-seg-btn ${state.mainTab === 'storage' ? 'active' : ''}" aria-selected="${state.mainTab === 'storage'}" data-pve-tab="storage" id="pve-tab-btn-storage">
+            <span>存储池</span>
+            <span class="badge badge-neutral mono" id="pve-tab-cnt-storage" style="padding:0 6px;font-size:10.5px;">${storages.length}</span>
+          </button>
+          <button type="button" role="tab" class="ios-seg-btn ${state.mainTab === 'backups' ? 'active' : ''}" aria-selected="${state.mainTab === 'backups'}" data-pve-tab="backups" id="pve-tab-btn-backups">
+            <span>备份与定时</span>
+          </button>
+          <button type="button" role="tab" class="ios-seg-btn ${state.mainTab === 'system' ? 'active' : ''}" aria-selected="${state.mainTab === 'system'}" data-pve-tab="system" id="pve-tab-btn-system">
+            <span>宿主机运维</span>
+          </button>
+          <button type="button" role="tab" class="ios-seg-btn ${state.mainTab === 'tasks' ? 'active' : ''}" aria-selected="${state.mainTab === 'tasks'}" data-pve-tab="tasks" id="pve-tab-btn-tasks">
+            <span>任务日志</span>
+            <span class="badge ${failedTasks > 0 ? 'badge-danger' : 'badge-neutral'} mono" id="pve-tab-cnt-tasks" style="padding:0 6px;font-size:10.5px;">${failedTasks > 0 ? `${tasks.length} · ${failedTasks}异常` : tasks.length}</span>
+          </button>
+        </div>
+        <span class="muted mono" style="font-size:11px;display:inline-flex;align-items:center;gap:6px;">
+          <span class="pulse-dot ok"></span>
+          <span>${esc(primaryNode?.node || 'PVE')} · 前台 5s 实时遥测</span>
+        </span>
       </div>
     `;
 
     hostEl.querySelector('#btn-pve-manage-hosts')?.addEventListener('click', () => {
       openHostConfigDrawer(hasHosts ? null : '__new__');
     });
+    hostEl.querySelector('#btn-pve-strip-add')?.addEventListener('click', () => {
+      openHostConfigDrawer('__new__');
+    });
     hostEl.querySelector('#btn-pve-refresh')?.addEventListener('click', () => {
       resetPerHostCaches();
       fetchOverview({ silent: true, showToast: true });
     });
-  }
-
-  function renderHostsStrip() {
-    const stripEl = containerEl.querySelector('#pve-hosts-strip');
-    if (!stripEl) return;
-
-    if (!state.hosts.length) {
-      stripEl.innerHTML = '';
-      return;
-    }
-
-    stripEl.innerHTML = `
-      <div class="pve-host-bar" role="region" aria-label="PVE 主机切换">
-        <span class="pve-host-bar-label mono">PVE HOSTS</span>
-        <div class="pve-host-pills">
-          ${state.hosts
-            .map((h) => {
-              const isActive = h.id === state.activeHostId;
-              const shortAddr = extractHostShort(h.apiUrl);
-              const dotCls = h.status === 'error' ? 'danger' : isActive ? 'ok ping' : 'ok';
-              return `
-                <button type="button" class="pve-host-pill ${isActive ? 'active' : ''}" data-pve-switch-host="${esc(h.id)}">
-                  <span class="pulse-dot ${dotCls}"></span>
-                  <span class="pve-host-pill-name">${esc(h.name)}</span>
-                  ${shortAddr ? `<span class="pve-host-pill-addr mono">${esc(shortAddr)}</span>` : ''}
-                </button>
-              `;
-            })
-            .join('')}
-          <button type="button" class="pve-host-pill pve-host-pill-add" id="btn-pve-strip-add">
-            ${ICONS.plus}
-            <span>添加 PVE 主机</span>
-          </button>
-        </div>
-      </div>
-    `;
-
-    stripEl.querySelectorAll('[data-pve-switch-host]').forEach((btn) => {
+    hostEl.querySelectorAll('[data-pve-switch-host]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextId = btn.getAttribute('data-pve-switch-host') || '';
         if (!nextId || nextId === state.activeHostId) return;
         state.activeHostId = nextId;
         localStorage.setItem(STORAGE_ACTIVE_HOST, nextId);
         resetPerHostCaches();
-        renderHostsStrip();
+        renderHeader();
         fetchOverview({ silent: true, showToast: true });
       });
     });
-
-    stripEl.querySelector('#btn-pve-strip-add')?.addEventListener('click', () => {
-      openHostConfigDrawer('__new__');
+    hostEl.querySelectorAll('[data-pve-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextTab = btn.getAttribute('data-pve-tab') || 'guests';
+        switchMainTab(nextTab);
+      });
     });
+
+    updateRefreshHint();
+    bindRichTooltips(hostEl);
   }
 
   /* ==========================================================================
@@ -1503,7 +1591,7 @@ export async function renderView(containerEl, ctx = {}) {
     const storageTone = storageOffline > 0 ? 'danger' : pctTone(maxStoragePct, true);
 
     const markup = `
-      <article class="bento-card bento-kpi interactive reveal-item" id="pve-kpi-sys-jump" title="点击查看宿主机运维与性能趋势">
+      <article class="bento-card bento-kpi interactive reveal-item" id="pve-kpi-sys-jump" role="button" tabindex="0" data-rich-tip-title="宿主机运维" data-rich-tip="点击直达「宿主机运维」，查看多时间窗口 RRD 趋势、物理硬盘 S.M.A.R.T 与核心服务。">
         <div class="bento-kpi-top">
           <span class="icon-tile tone-blue" aria-hidden="true">${ICONS.cpu}</span>
           ${badgeHtml(`负载 ${loadText}`, cpuTone === 'danger' ? 'danger' : 'accent')}
@@ -1524,7 +1612,7 @@ export async function renderView(containerEl, ctx = {}) {
         </div>
       </article>
 
-      <article class="bento-card bento-kpi reveal-item ${memPct >= 90 ? 'pve-kpi-alert' : ''}">
+      <article class="bento-card bento-kpi reveal-item ${memPct >= 90 ? 'pve-kpi-alert' : ''}" data-rich-tip-title="宿主机内存水位" data-rich-tip="展示 Proxmox VE 物理宿主机当前已分配/占用内存与总物理内存之比（含缓存与虚拟机开销）。">
         <div class="bento-kpi-top">
           <span class="icon-tile tone-${memTone === 'danger' ? 'danger' : memTone === 'warn' ? 'warn' : 'indigo'}" aria-hidden="true">${ICONS.memory}</span>
           ${
@@ -1550,7 +1638,7 @@ export async function renderView(containerEl, ctx = {}) {
         </div>
       </article>
 
-      <article class="bento-card bento-kpi reveal-item">
+      <article class="bento-card bento-kpi interactive reveal-item" id="pve-kpi-guests-jump" role="button" tabindex="0" data-rich-tip-title="实例管理" data-rich-tip="点击切换至「实例管理」，控制 QEMU 虚拟机与 LXC 容器电源、控制台与核心保护锁。">
         <div class="bento-kpi-top">
           <span class="icon-tile tone-ok" aria-hidden="true">${ICONS.vm}</span>
           ${badgeHtml(`${Number(s.nodesOnline ?? nodes.length)}/${Number(s.nodesTotal ?? nodes.length)} 宿主机在线`, 'ok')}
@@ -1571,7 +1659,7 @@ export async function renderView(containerEl, ctx = {}) {
         </div>
       </article>
 
-      <article class="bento-card bento-kpi interactive reveal-item" id="pve-kpi-storage-jump" title="点击直跳「存储与外置盘」">
+      <article class="bento-card bento-kpi interactive reveal-item" id="pve-kpi-storage-jump" role="button" tabindex="0" data-rich-tip-title="存储池健康度" data-rich-tip="点击直达「存储池」，管理本地盘、SMB/NFS 外置 NAS、ISO 镜像与备份归档。">
         <div class="bento-kpi-top">
           <span class="icon-tile tone-${storageOffline > 0 ? 'danger' : 'teal'}" aria-hidden="true">${ICONS.storage}</span>
           ${
@@ -1597,15 +1685,28 @@ export async function renderView(containerEl, ctx = {}) {
       </article>
     `;
 
-    if (live) { patchLiveHtml(hostEl, markup); return; }
+    if (live) {
+      patchLiveHtml(hostEl, markup);
+      bindRichTooltips(hostEl);
+      return;
+    }
     hostEl.innerHTML = markup;
 
-    hostEl.querySelector('#pve-kpi-storage-jump')?.addEventListener('click', () => {
-      switchMainTab('storage');
-    });
-    hostEl.querySelector('#pve-kpi-sys-jump')?.addEventListener('click', () => {
-      switchMainTab('system');
-    });
+    const bindJump = (sel, tab) => {
+      const el = hostEl.querySelector(sel);
+      if (!el) return;
+      el.addEventListener('click', () => switchMainTab(tab));
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          switchMainTab(tab);
+        }
+      });
+    };
+    bindJump('#pve-kpi-storage-jump', 'storage');
+    bindJump('#pve-kpi-sys-jump', 'system');
+    bindJump('#pve-kpi-guests-jump', 'guests');
+    bindRichTooltips(hostEl);
   }
 
   /* ==========================================================================
@@ -1664,13 +1765,132 @@ export async function renderView(containerEl, ctx = {}) {
 
     if (state.viewMode === 'table') {
       renderGuestsTable(stageEl, list);
+      const tableHost = stageEl.querySelector('.pve-table-band') || stageEl;
+      paginateElements(tableHost, 'tbody > tr', 'guests-' + state.filter, pageMemory, '实例列表分页');
     } else {
       renderGuestsCards(stageEl, list);
+      paginateElements(stageEl, '[data-card-key]', 'guests-' + state.filter, pageMemory, '实例列表分页');
     }
 
-    paginateElements(stageEl,'[data-card-key],tbody > tr','guests-'+state.filter,pageMemory,'虚拟机分页');
     bindGuestStageActions(stageEl, list);
     bindPopoverMenus(stageEl);
+    upgradeRichTooltips(stageEl);
+  }
+
+  function renderGuestSymmetricalActionsHtml(vm, caps, publicHref, { compact = false } = {}) {
+    const key = `${vm.node}:${vm.type}:${vm.vmid}`;
+    const isQemu = String(vm.type || 'qemu').toLowerCase() === 'qemu';
+    const isLxc = !isQemu;
+    const isRunning = String(vm.status || '').toLowerCase() === 'running';
+    const isPaused = ['paused', 'suspended'].includes(String(vm.status || '').toLowerCase());
+    const isBusy = state.busyGuests.has(key);
+    const powerDisabled = !caps.canPower || isBusy;
+    const powerTip = !caps.canPower
+      ? '需要 VM.PowerMgmt 权限'
+      : isBusy
+        ? '正在执行电源操作，请稍候'
+        : '';
+
+    const vncDisabled = !caps.canConsole || !isRunning;
+    const vncTip = !caps.canConsole ? '需要 VM.Console 权限' : !isRunning ? '实例未运行，无法打开 VNC' : '打开原生 VNC 图形控制台';
+    const shellDisabled = !caps.canConsole || !isRunning;
+    const shellTip = !caps.canConsole ? '需要 VM.Console 权限' : !isRunning ? '容器未运行，无法打开 Shell' : '打开 LXC 容器 Web Shell 终端';
+
+    const consoleHtml = `
+      <button
+        type="button"
+        class="btn btn-primary btn-sm"
+        data-pve-vnc="${esc(key)}"
+        ${vncDisabled ? 'disabled' : ''}
+        data-rich-tip-title="VNC 控制台"
+        data-rich-tip="${esc(vncTip)}"
+        aria-label="${esc(`VNC 控制台 · ${vncTip}`)}"
+      >${ICONS.console}<span>VNC</span></button>
+      ${
+        isLxc
+          ? `
+            <button
+              type="button"
+              class="btn btn-accent-outline btn-sm"
+              data-pve-term-lxc="${esc(key)}"
+              ${shellDisabled ? 'disabled' : ''}
+              data-rich-tip-title="Web Shell"
+              data-rich-tip="${esc(shellTip)}"
+              aria-label="${esc(`Shell 终端 · ${shellTip}`)}"
+            >${ICONS.terminal}<span>Shell</span></button>
+          `
+          : ''
+      }
+    `;
+
+    const powerHtml = isRunning
+      ? `
+        <button
+          type="button"
+          class="btn btn-tonal btn-sm ${compact ? 'btn-icon' : ''}"
+          data-pve-power="shutdown"
+          data-guest-key="${esc(key)}"
+          ${powerDisabled ? 'disabled' : ''}
+          data-rich-tip-title="优雅关机"
+          data-rich-tip="${esc(powerTip || '发送 ACPI 优雅关机信号（核心保护节点将触发名称二次验证）')}"
+          aria-label="优雅关机"
+        >${isBusy ? ICONS.spinner : ICONS.power}${compact ? '' : '<span>关机</span>'}</button>
+        <button
+          type="button"
+          class="btn btn-tonal btn-sm ${compact ? 'btn-icon' : ''}"
+          data-pve-power="reboot"
+          data-guest-key="${esc(key)}"
+          ${powerDisabled ? 'disabled' : ''}
+          data-rich-tip-title="重启实例"
+          data-rich-tip="${esc(powerTip || '优雅重启该实例（核心保护节点将触发名称二次验证）')}"
+          aria-label="重启实例"
+        >${isBusy ? ICONS.spinner : ICONS.reboot}${compact ? '' : '<span>重启</span>'}</button>
+      `
+      : isPaused && isQemu
+        ? `
+          <button
+            type="button"
+            class="btn btn-accent-outline btn-sm"
+            data-pve-power="resume"
+            data-guest-key="${esc(key)}"
+            ${powerDisabled ? 'disabled' : ''}
+            data-rich-tip-title="恢复运行"
+            data-rich-tip="${esc(powerTip || '从挂起状态恢复运行该虚拟机')}"
+            aria-label="恢复运行"
+          >${isBusy ? ICONS.spinner : ICONS.play}<span>恢复</span></button>
+        `
+        : `
+          <button
+            type="button"
+            class="btn btn-accent-outline btn-sm"
+            data-pve-power="start"
+            data-guest-key="${esc(key)}"
+            ${powerDisabled ? 'disabled' : ''}
+            data-rich-tip-title="启动实例"
+            data-rich-tip="${esc(powerTip || '开机启动该实例')}"
+            aria-label="启动实例"
+          >${isBusy ? ICONS.spinner : ICONS.play}<span>启动</span></button>
+        `;
+
+    const protectHtml = `
+      <button
+        type="button"
+        class="btn btn-tonal btn-icon btn-sm pve-protection-toggle ${vm.protected ? 'is-protected' : ''}"
+        aria-pressed="${Boolean(vm.protected)}"
+        aria-label="${vm.protected ? '已启用核心保护，点击取消保护' : '未启用核心保护，点击启用保护'}"
+        data-pve-toggle-protect="${esc(key)}"
+        ${isBusy ? 'disabled' : ''}
+        data-rich-tip-title="${vm.protected ? '核心保护已开启' : '核心保护未开启'}"
+        data-rich-tip="${vm.protected ? '已开启防误关机安全锁：关机/重启/回滚/销毁前需准确输入实例名称。点击可取消保护。' : '点击将该实例加入核心保护清单，防止误操作导致网络中断。'}"
+      >${ICONS.shield}</button>
+    `;
+
+    const detailHtml = `
+      <button type="button" class="btn btn-ghost btn-sm" data-pve-open-detail="${esc(key)}">详情</button>
+      ${renderGuestPopoverHtml(vm, caps, publicHref)}
+    `;
+
+    return { consoleHtml, powerHtml, protectHtml, detailHtml };
   }
 
   function renderGuestPopoverHtml(vm, caps, publicHref) {
@@ -1820,15 +2040,11 @@ export async function renderView(containerEl, ctx = {}) {
           .map((vm) => {
             const key = `${vm.node}:${vm.type}:${vm.vmid}`;
             const isQemu = String(vm.type || 'qemu').toLowerCase() === 'qemu';
-            const isLxc = !isQemu;
             const isRunning = String(vm.status || '').toLowerCase() === 'running';
             const isPaused = ['paused', 'suspended'].includes(String(vm.status || '').toLowerCase());
             const st = guestStatusMeta(vm.status);
             const cpuPct = Math.max(0, Math.min(100, Number(vm.cpuPct) || 0));
-            const memPct = Math.max(0, Math.min(100, Number(vm.memPct) || (vm.maxmem ? (vm.mem / vm.maxmem) * 100 : 0)));
             const cpuBarCls = cpuPct >= 90 ? 'danger' : cpuPct >= 75 ? 'warn' : '';
-            const memBarCls = memPct >= 90 ? 'danger' : memPct >= 75 ? 'warn' : 'ok';
-            const isBusy = state.busyGuests.has(key);
             const uptimeVal = vm.uptimeSec ?? vm.uptime ?? 0;
             const uptimeDisplay = isRunning ? fmtUptime(uptimeVal) : isPaused ? '已挂起' : '已关机';
             const tags = Array.isArray(vm.tags)
@@ -1836,17 +2052,18 @@ export async function renderView(containerEl, ctx = {}) {
               : typeof vm.tags === 'string'
                 ? vm.tags.split(/[;,]+/).map((t) => t.trim()).filter(Boolean)
                 : [];
+            const actions = renderGuestSymmetricalActionsHtml(vm, caps, publicHref, { compact: true });
 
             return `
               <article class="bento-card pve-vm-card ${vm.protected ? 'is-protected' : ''} ${!isRunning ? 'is-stopped' : ''}" data-card-key="${esc(key)}">
                 <div class="pve-vm-head">
-                  <div class="pve-vm-title-wrap pve-vm-clickable" data-pve-open-detail="${esc(key)}" title="点击查看详情、监控趋势与配置">
+                  <div class="pve-vm-title-wrap pve-vm-clickable" data-pve-open-detail="${esc(key)}" data-rich-tip-title="${esc(vm.name || `VM ${vm.vmid}`)}" data-rich-tip="点击打开实例详情抽屉，查看单机 RRD 趋势、资源配置、快照与备份。">
                     <span class="icon-tile sm ${isQemu ? 'tone-blue' : 'tone-teal'}" aria-hidden="true">
                       ${isQemu ? ICONS.vm : ICONS.lxc}
                     </span>
                     <div class="pve-vm-identity">
                       <div class="pve-vm-name-row">
-                        <span class="pve-vm-name truncate" title="${esc(vm.name)}">${esc(vm.name || `VM ${vm.vmid}`)}</span>
+                        <span class="pve-vm-name truncate">${esc(vm.name || `VM ${vm.vmid}`)}</span>
                         <span class="pve-vmid-tag mono">#${esc(vm.vmid)}</span>
                       </div>
                       <div class="pve-vm-sub-row">
@@ -1855,7 +2072,7 @@ export async function renderView(containerEl, ctx = {}) {
                         <span class="pve-vm-node-tag mono">${esc(vm.node)}</span>
                         ${
                           vm.protected
-                            ? `<span class="pve-protection-status" role="img" aria-label="已启用核心保护" title="已启用核心保护">${ICONS.shield}</span>`
+                            ? `<span class="pve-protection-status" role="img" aria-label="已启用核心保护" data-rich-tip-title="核心保护" data-rich-tip="高危操作前需准确输入实例名称二次验证。">${ICONS.shield}</span>`
                             : ''
                         }
                         ${
@@ -1866,9 +2083,12 @@ export async function renderView(containerEl, ctx = {}) {
                       </div>
                     </div>
                   </div>
-                  <div class="pve-vm-state-meta"><span class="badge badge-${st.badge} pve-vm-status-badge">
-                    <span class="pulse-dot ${st.dot}"></span><span>${esc(st.label)}</span>
-                  </span><span class="pve-vm-uptime mono" title="运行时长">${esc(uptimeDisplay)}</span></div>
+                  <div class="pve-vm-state-meta">
+                    <span class="badge badge-${st.badge} pve-vm-status-badge">
+                      <span class="pulse-dot ${st.dot}"></span><span>${esc(st.label)}</span>
+                    </span>
+                    <span class="pve-vm-uptime mono">${esc(uptimeDisplay)}</span>
+                  </div>
                 </div>
 
                 <div class="tonal-panel pve-vm-telemetry">
@@ -1888,12 +2108,11 @@ export async function renderView(containerEl, ctx = {}) {
                   </div>
 
                   <div class="pve-spec-grid">
-
                     <div class="pve-spec-cell is-full">
                       <span class="pve-spec-label">IP 地址</span>
                       ${
                         vm.ipHint
-                          ? `<button type="button" class="pve-ip-chip mono" data-pve-copy-ip="${esc(vm.ipHint)}" title="点击复制 IP 地址"><span class="pve-ip-full">${esc(vm.ipHint)}</span> ${ICONS.copy}</button>`
+                          ? `<button type="button" class="pve-ip-chip mono" data-pve-copy-ip="${esc(vm.ipHint)}" data-rich-tip-title="复制 IP 地址" data-rich-tip="点击复制 ${esc(vm.ipHint)} 到剪贴板"><span class="pve-ip-full">${esc(vm.ipHint)}</span> ${ICONS.copy}</button>`
                           : '<span class="pve-spec-val is-muted mono">未配置</span>'
                       }
                     </div>
@@ -1911,39 +2130,14 @@ export async function renderView(containerEl, ctx = {}) {
                   }
                 </div>
 
-                <div class="pve-card-footer">
+                <div class="pve-card-footer" style="flex-wrap:wrap;gap:6px;">
                   <div class="pve-card-actions-left">
-                    <button
-                      type="button"
-                      class="btn btn-primary btn-sm"
-                      data-pve-vnc="${esc(key)}"
-                      ${!caps.canConsole ? 'disabled title="需要 VM.Console 权限"' : !isRunning ? 'disabled title="未运行"' : ''}
-                    >
-                      ${ICONS.console}<span>VNC</span>
-                    </button>
-                    ${
-                      isLxc && isRunning
-                        ? `
-                          <button
-                            type="button"
-                            class="btn btn-accent-outline btn-sm"
-                            data-pve-term-lxc="${esc(key)}"
-                            ${!caps.canConsole ? 'disabled title="需要 VM.Console 权限"' : ''}
-                            title="打开 LXC 容器 Web Shell 终端"
-                          >
-                            ${ICONS.terminal}<span>Shell</span>
-                          </button>
-                        `
-                        : ''
-                    }
+                    ${actions.consoleHtml}
+                    ${actions.powerHtml}
                   </div>
-
                   <div class="pve-card-actions-right">
-                    ${!isRunning ? (isPaused && isQemu
-                      ? `<button type="button" class="btn btn-accent-outline btn-sm" data-pve-power="resume" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''}>${isBusy ? ICONS.spinner : ICONS.play}<span>恢复</span></button>`
-                      : `<button type="button" class="btn btn-accent-outline btn-sm" data-pve-power="start" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''}>${isBusy ? ICONS.spinner : ICONS.play}<span>开机</span></button>`) : ''}
-                    <button type="button" class="btn btn-ghost btn-sm" data-pve-open-detail="${esc(key)}">详情</button>
-                    ${renderGuestPopoverHtml(vm, caps, publicHref)}
+                    ${actions.protectHtml}
+                    ${actions.detailHtml}
                   </div>
                 </div>
               </article>
@@ -1959,7 +2153,7 @@ export async function renderView(containerEl, ctx = {}) {
     const publicHref = '/native/pve/';
 
     stageEl.innerHTML = `
-      <section class="band-flush pve-table-band">
+      <section class="bento-card pve-table-band" style="padding:0;overflow:hidden;">
         <div class="table-wrap">
           <table class="data-table">
             <thead>
@@ -1967,8 +2161,24 @@ export async function renderView(containerEl, ctx = {}) {
                 <th>VMID / 名称</th>
                 <th>状态</th>
                 <th>CPU</th>
-                <th title="系统已用 / 当前分配；动态范围与上限见悬浮说明和详情。">内存</th>
-                <th title="磁盘已用 / 分配容量；映射前缀表示宿主存储映射量，详细口径见详情。">磁盘占用 / 分配</th>
+                <th>
+                  <span
+                    tabindex="0"
+                    style="cursor:help;border-bottom:1px dashed var(--ios-outline-variant);"
+                    data-rich-tip-title="内存口径说明"
+                    data-rich-tip="优先显示客户机系统内已用 / 当前分配内存；未上报时仅展示分配容量。悬浮具体数值条可查看动态范围、上限与宿主侧占用明细。"
+                    aria-label="内存口径说明：系统已用与当前分配"
+                  >内存</span>
+                </th>
+                <th>
+                  <span
+                    tabindex="0"
+                    style="cursor:help;border-bottom:1px dashed var(--ios-outline-variant);"
+                    data-rich-tip-title="磁盘口径说明"
+                    data-rich-tip="优先展示客户机系统盘文件已用 / 虚拟盘分配容量；带有「映射」前缀表示宿主存储映射块估算，不含客户机文件细粒度计数。"
+                    aria-label="磁盘口径说明：文件已用或宿主存储映射与虚拟盘分配"
+                  >磁盘占用 / 分配</span>
+                </th>
                 <th>IP 地址</th>
                 <th style="text-align:right;">操作</th>
               </tr>
@@ -1978,16 +2188,14 @@ export async function renderView(containerEl, ctx = {}) {
                 .map((vm) => {
                   const key = `${vm.node}:${vm.type}:${vm.vmid}`;
                   const isQemu = String(vm.type || 'qemu').toLowerCase() === 'qemu';
-                  const isLxc = !isQemu;
                   const isRunning = String(vm.status || '').toLowerCase() === 'running';
                   const st = guestStatusMeta(vm.status);
                   const cpuPct = Math.max(0, Math.min(100, Number(vm.cpuPct) || 0));
-                  const memPct = Math.max(0, Math.min(100, Number(vm.memPct) || (vm.maxmem ? (vm.mem / vm.maxmem) * 100 : 0)));
-                  const isBusy = state.busyGuests.has(key);
                   const uptimeVal = vm.uptimeSec ?? vm.uptime ?? 0;
+                  const actions = renderGuestSymmetricalActionsHtml(vm, caps, publicHref, { compact: true });
 
                   return `
-                    <tr>
+                    <tr data-row-id="${esc(key)}">
                       <td>
                         <div class="pve-vm-clickable" data-pve-open-detail="${esc(key)}" style="display:flex;align-items:center;gap:9px;min-width:160px;">
                           <span class="pve-vmid-tag mono">#${esc(vm.vmid)}</span>
@@ -1995,7 +2203,7 @@ export async function renderView(containerEl, ctx = {}) {
                             <div style="font-weight:650;color:var(--text-primary);display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                               <span>${esc(vm.name || `VM ${vm.vmid}`)}</span>
                               <span class="badge ${isQemu ? 'badge-accent' : 'badge-teal'}" style="padding:1px 6px;font-size:10px;">${isQemu ? 'QEMU' : 'LXC'}</span>
-                              ${vm.protected ? `<span class="pve-protection-status" role="img" aria-label="已启用核心保护" title="已启用核心保护">${ICONS.shield}</span>` : ''}
+                              ${vm.protected ? `<span class="pve-protection-status" role="img" aria-label="已启用核心保护" data-rich-tip-title="核心保护" data-rich-tip="高危操作前需准确输入实例名称二次验证。">${ICONS.shield}</span>` : ''}
                             </div>
                             <div class="muted mono pve-table-identity-meta" style="font-size:11px;">${esc(vm.node)} · ${esc(isRunning ? fmtUptime(uptimeVal) : '—')}</div>
                           </div>
@@ -2022,34 +2230,16 @@ export async function renderView(containerEl, ctx = {}) {
                       <td>
                         ${
                           vm.ipHint
-                            ? `<button type="button" class="pve-ip-chip mono" data-pve-copy-ip="${esc(vm.ipHint)}">${esc(vm.ipHint)} ${ICONS.copy}</button>`
+                            ? `<button type="button" class="pve-ip-chip mono" data-pve-copy-ip="${esc(vm.ipHint)}" data-rich-tip-title="复制 IP 地址" data-rich-tip="点击复制 ${esc(vm.ipHint)} 到剪贴板">${esc(vm.ipHint)} ${ICONS.copy}</button>`
                             : '<span class="muted">—</span>'
                         }
                       </td>
                       <td style="text-align:right;">
                         <div class="table-actions">
-                          <button
-                            type="button"
-                            class="btn btn-primary btn-sm"
-                            data-pve-vnc="${esc(key)}"
-                            ${!caps.canConsole ? 'disabled title="需要 VM.Console 权限"' : !isRunning ? 'disabled title="未运行"' : ''}
-                          >VNC</button>
-                          ${
-                            isLxc && isRunning
-                              ? `<button type="button" class="btn btn-accent-outline btn-sm" data-pve-term-lxc="${esc(key)}" ${!caps.canConsole ? 'disabled' : ''}>Shell</button>`
-                              : ''
-                          }
-                          ${!isRunning ? `<button type="button" class="btn btn-accent-outline btn-sm" data-pve-power="start" data-guest-key="${esc(key)}" ${!caps.canPower || isBusy ? 'disabled' : ''}>开机</button>` : ''}
-                          <button
-                            type="button"
-                            class="btn btn-tonal btn-sm pve-protection-toggle ${vm.protected ? 'is-protected' : ''}"
-                            aria-pressed="${Boolean(vm.protected)}"
-                            aria-label="${vm.protected ? '已保护，取消核心保护' : '未保护，启用核心保护'}"
-                            data-pve-toggle-protect="${esc(key)}"
-                            title="${vm.protected ? '已保护 · 点击取消核心保护' : '未保护 · 点击启用核心保护'}"
-                          >${ICONS.shield}</button>
-                          <button type="button" class="btn btn-ghost btn-sm" data-pve-open-detail="${esc(key)}">详情</button>
-                          ${renderGuestPopoverHtml(vm, caps, publicHref)}
+                          ${actions.consoleHtml}
+                          ${actions.powerHtml}
+                          ${actions.protectHtml}
+                          ${actions.detailHtml}
                         </div>
                       </td>
                     </tr>
@@ -3117,7 +3307,7 @@ export async function renderView(containerEl, ctx = {}) {
               <span>CPU & 内存趋势</span>
               <div class="pve-rrd-legend">
                 <span class="pve-leg-item"><i style="background:var(--accent);"></i>CPU</span>
-                <span class="pve-leg-item" title="PVE 历史原始上报，包含缓存与虚拟机开销，与上方系统已用不同。"><i style="background:var(--indigo);"></i>PVE 内存</span>
+                <span class="pve-leg-item" tabindex="0" style="cursor:help;" data-rich-tip-title="PVE 历史内存曲线说明" data-rich-tip="PVE 历史原始上报，包含缓存与虚拟机开销，与上方客户机系统内已用统计口径不同。" aria-label="PVE 历史内存曲线说明：包含缓存与虚拟机开销"><i style="background:var(--indigo);"></i>PVE 内存</span>
               </div>
             </div>
             <div id="pve-guest-rrd-cm"></div>
@@ -3134,6 +3324,8 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
         </div>
       `;
+
+      bindRichTooltips(wrap);
 
       renderDualRrdChart(
         wrap.querySelector('#pve-guest-rrd-cm'),
@@ -3327,10 +3519,14 @@ export async function renderView(containerEl, ctx = {}) {
 
         stage.innerHTML = `
           <div style="display:flex;flex-direction:column;gap:16px;">
-            <form id="pve-detail-name-form" class="pve-detail-name-form">
+            <form id="pve-detail-name-form" class="pve-detail-name-form" novalidate>
               <label for="pve-detail-name-input">${isQemu ? '虚拟机名称' : '容器主机名'}</label>
-              <div class="pve-detail-name-row"><input id="pve-detail-name-input" type="text" value="${esc(detailData.name || vm.name || '')}" maxlength="255" required autocomplete="off" spellcheck="false" ${effectiveCaps.canRename ? '' : 'disabled'} /><button type="submit" class="btn btn-primary btn-sm" ${effectiveCaps.canRename ? '' : 'disabled'}>保存名称</button></div>
-              <p class="pve-detail-name-feedback" role="status">${effectiveCaps.canRename ? (isQemu ? '仅修改显示名称，保存不会重启。' : '修改容器主机名配置，保存不会重启。') : '需要 VM.Config.Options 权限才能修改名称。'}</p>
+              <div class="pve-detail-name-row">
+                <input id="pve-detail-name-input" type="text" value="${esc(detailData.name || vm.name || '')}" maxlength="255" required autocomplete="off" spellcheck="false" ${effectiveCaps.canRename ? '' : 'disabled'} />
+                <button type="button" class="btn btn-tonal btn-sm" id="btnPveDetailNameCancel" disabled>取消</button>
+                <button type="submit" class="btn btn-primary btn-sm" id="btnPveDetailNameSave" disabled>保存名称</button>
+              </div>
+              <p class="pve-detail-name-feedback" role="status" aria-live="polite">${effectiveCaps.canRename ? (isQemu ? '仅修改显示名称，保存不会重启。支持英文字母、数字、连字符与点。' : '修改容器主机名配置，保存不会重启。支持英文字母、数字、连字符与点。') : '需要 VM.Config.Options 权限才能修改名称。'}</p>
             </form>
             ${guestResourceDetailHtml(info.guest)}
             <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;">
@@ -3399,11 +3595,11 @@ export async function renderView(containerEl, ctx = {}) {
             <div class="mesh-inset-group">
               <div class="mesh-inset-header" style="margin-bottom:8px;">
                 <span class="mesh-inset-title">单机性能监控趋势 (RRD)</span>
-                <div class="seg-control pve-mini-seg" id="pve-guest-rrd-tf">
+                <div class="ios-segmented" id="pve-guest-rrd-tf" role="tablist" aria-label="单机监控时间窗口">
                   ${Object.entries(TIMEFRAME_LABELS)
                     .map(
                       ([tf, lbl]) =>
-                        `<button type="button" class="${guestRrdTimeframe === tf ? 'active' : ''}" data-guest-rrd-tf="${tf}">${esc(lbl)}</button>`
+                        `<button type="button" class="ios-seg-btn ${guestRrdTimeframe === tf ? 'active' : ''}" data-guest-rrd-tf="${tf}" aria-selected="${guestRrdTimeframe === tf}">${esc(lbl)}</button>`
                     )
                     .join('')}
                 </div>
@@ -3474,43 +3670,125 @@ export async function renderView(containerEl, ctx = {}) {
         `;
 
         const nameForm = stage.querySelector('#pve-detail-name-form');
-        nameForm.addEventListener('submit', async (event) => {
-          event.preventDefault();
-          const input = nameForm.querySelector('input');
-          const save = nameForm.querySelector('button');
-          const feedback = nameForm.querySelector('.pve-detail-name-feedback');
-          if (save.disabled) return;
-          const name = input.value.trim();
-          if (!name || name.length > 255 || !/^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(name)) {
-            feedback.textContent = '使用英文字母、数字、连字符或点，每段以字母或数字开头和结尾。';
-            feedback.classList.add('is-error'); input.focus(); return;
+        const nameInput = nameForm?.querySelector('#pve-detail-name-input');
+        const nameSaveBtn = nameForm?.querySelector('#btnPveDetailNameSave');
+        const nameCancelBtn = nameForm?.querySelector('#btnPveDetailNameCancel');
+        const nameFeedback = nameForm?.querySelector('.pve-detail-name-feedback');
+        let savedGuestName = String(detailData.name || vm.name || '').trim();
+        const defaultNameHint = effectiveCaps.canRename
+          ? isQemu
+            ? '仅修改显示名称，保存不会重启。支持英文字母、数字、连字符与点。'
+            : '修改容器主机名配置，保存不会重启。支持英文字母、数字、连字符与点。'
+          : '需要 VM.Config.Options 权限才能修改名称。';
+
+        const validateGuestNameField = () => {
+          if (!nameInput || !nameSaveBtn || !nameCancelBtn || !nameFeedback) return false;
+          if (!effectiveCaps.canRename) {
+            nameSaveBtn.disabled = true;
+            nameCancelBtn.disabled = true;
+            return false;
           }
-          save.disabled = true; input.disabled = true; save.textContent = '保存中…';
-          feedback.classList.remove('is-error'); feedback.textContent = '';
+          const raw = nameInput.value;
+          const trimmed = raw.trim();
+          const dirty = trimmed !== savedGuestName || raw !== savedGuestName;
+          nameCancelBtn.disabled = !dirty;
+
+          if (!trimmed) {
+            nameFeedback.textContent = '名称不能为空，请输入有效的 DNS 主机名格式。';
+            nameFeedback.classList.add('is-error');
+            nameSaveBtn.disabled = true;
+            return false;
+          }
+          if (trimmed.length > 255) {
+            nameFeedback.textContent = `名称长度超出 255 个字符上限（当前 ${trimmed.length}）。`;
+            nameFeedback.classList.add('is-error');
+            nameSaveBtn.disabled = true;
+            return false;
+          }
+          if (!GUEST_NAME_REGEX.test(trimmed)) {
+            nameFeedback.textContent = '仅允许英文字母、数字、连字符 (-) 或点 (.)，每段需以字母或数字开头和结尾（不支持空格、下划线或中文）。';
+            nameFeedback.classList.add('is-error');
+            nameSaveBtn.disabled = true;
+            return false;
+          }
+          if (trimmed === savedGuestName) {
+            nameFeedback.textContent = defaultNameHint;
+            nameFeedback.classList.remove('is-error');
+            nameSaveBtn.disabled = true;
+            return false;
+          }
+          nameFeedback.textContent = `名称格式有效，点击「保存名称」将更名为 ${trimmed}`;
+          nameFeedback.classList.remove('is-error');
+          nameSaveBtn.disabled = false;
+          return true;
+        };
+
+        nameInput?.addEventListener('input', validateGuestNameField);
+        nameCancelBtn?.addEventListener('click', () => {
+          if (!nameInput) return;
+          nameInput.value = savedGuestName;
+          validateGuestNameField();
+          nameInput.focus();
+        });
+
+        nameForm?.addEventListener('submit', async (event) => {
+          event.preventDefault();
+          if (!validateGuestNameField()) {
+            nameInput?.focus();
+            return;
+          }
+          const name = nameInput.value.trim();
+          nameSaveBtn.disabled = true;
+          nameCancelBtn.disabled = true;
+          nameInput.disabled = true;
+          nameSaveBtn.textContent = '保存中…';
+          nameFeedback.classList.remove('is-error');
+          nameFeedback.textContent = '正在更新实例名称…';
           try {
-            const result = await apiPatch(`/api/pve/nodes/${encodeURIComponent(vm.node)}/${encodeURIComponent(vm.type)}/${encodeURIComponent(vm.vmid)}/name`, {name, hostId});
-            vm.name = result.name; detailData.name = result.name;
+            const result = await apiPatch(
+              `/api/pve/nodes/${encodeURIComponent(vm.node)}/${encodeURIComponent(vm.type)}/${encodeURIComponent(vm.vmid)}/name`,
+              { name, hostId }
+            );
+            savedGuestName = result.name;
+            vm.name = result.name;
+            detailData.name = result.name;
             if (detailData.guest) detailData.guest.name = result.name;
             if (detailData.config) detailData.config[isQemu ? 'name' : 'hostname'] = result.name;
             const title = el.closest('.drawer')?.querySelector('.drawer-title');
             if (title) title.textContent = result.name;
-            for (const item of state.data?.vms || []) if (item.node === vm.node && item.type === vm.type && Number(item.vmid) === Number(vm.vmid)) item.name = result.name;
-            input.value = result.name; feedback.textContent = '名称已保存';
+            for (const item of state.data?.vms || []) {
+              if (item.node === vm.node && item.type === vm.type && Number(item.vmid) === Number(vm.vmid)) {
+                item.name = result.name;
+              }
+            }
+            nameInput.value = result.name;
+            nameFeedback.textContent = '名称已保存';
+            toast(`已将 #${vm.vmid} 重命名为 ${result.name}`, 'ok');
             if (!destroyed && state.mainTab === 'guests') renderGuestsStage();
           } catch (error) {
-            feedback.classList.add('is-error'); feedback.textContent = error?.message || '名称保存失败';
+            nameFeedback.classList.add('is-error');
+            nameFeedback.textContent = error?.message || '名称保存失败';
           } finally {
-            input.disabled = false; save.disabled = false; save.textContent = '保存名称';
+            nameInput.disabled = false;
+            nameSaveBtn.textContent = '保存名称';
+            if (nameInput.value.trim() !== savedGuestName) {
+              validateGuestNameField();
+            } else {
+              nameSaveBtn.disabled = true;
+              nameCancelBtn.disabled = true;
+            }
           }
         });
-        bindSegmentedIndicators(stage);
+
+        upgradeRichTooltips(stage);
         stage.querySelectorAll('[data-guest-rrd-tf]').forEach((btn) => {
           btn.addEventListener('click', () => {
             const tf = btn.getAttribute('data-guest-rrd-tf') || 'hour';
             stage.querySelectorAll('[data-guest-rrd-tf]').forEach((b) => {
-              b.classList.toggle('active', b.getAttribute('data-guest-rrd-tf') === tf);
+              const active = b.getAttribute('data-guest-rrd-tf') === tf;
+              b.classList.toggle('active', active);
+              b.setAttribute('aria-selected', String(active));
             });
-            bindSegmentedIndicators(stage);
             loadGuestRrd(el, tf);
           });
         });
@@ -4603,7 +4881,7 @@ export async function renderView(containerEl, ctx = {}) {
     };
 
     host.innerHTML = `
-      <section class="band-flush">
+      <section class="bento-card" id="pve-storage-content-card" style="padding:0;overflow:hidden;">
         <div class="toolbar">
           <div class="toolbar-group" style="flex:1;min-width:220px;">
             <span style="font-weight:700;font-size:14px;">存储内容浏览 · <span class="mono text-accent">${esc(curSt.storage)}</span></span>
@@ -4664,7 +4942,7 @@ export async function renderView(containerEl, ctx = {}) {
                                     ? 'indigo'
                                     : 'neutral';
                             return `
-                              <tr>
+                              <tr data-row-id="${esc(it.volid || `vol-${idx}`)}">
                                 <td>
                                   <div class="mono" style="font-size:12.5px;font-weight:600;color:var(--text-primary);word-break:break-all;">${esc(shortVolName(it.volid))}</div>
                                   <div class="muted mono" style="font-size:10.5px;margin-top:2px;word-break:break-all;">${esc(it.volid)}</div>
@@ -4703,7 +4981,8 @@ export async function renderView(containerEl, ctx = {}) {
       </section>
     `;
 
-    paginateElements(host,'tbody > tr','storage-'+curSt.storage+'-'+state.storageContentFilter,pageMemory,'存储文件分页');
+    const contentCard = host.querySelector('#pve-storage-content-card') || host;
+    paginateElements(contentCard, 'tbody > tr', 'storage-' + curSt.storage + '-' + state.storageContentFilter, pageMemory, '存储文件分页');
     host.querySelectorAll('[data-st-content-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.storageContentFilter = btn.getAttribute('data-st-content-filter') || 'all';
@@ -4719,15 +4998,156 @@ export async function renderView(containerEl, ctx = {}) {
       openDownloadIsoModal(curSt);
     });
 
-    host.querySelectorAll('[data-st-iso-rename]').forEach(btn=>btn.addEventListener('click',()=>{
-      const item=filtered[Number(btn.dataset.stIsoRename)];if(!item)return;
-      openModal({title:'重命名 ISO',contentHtml:`<form id="isoRenameForm"><label class="muted">新文件名（保留 .iso）</label><input class="iso-rename-input" name="filename" aria-label="ISO 新文件名" value="${esc(shortVolName(item.volid))}" required maxlength="180" style="width:100%;margin:12px 0;"><p class="muted">已挂载或被快照引用的镜像不能改名；目标文件存在时不会覆盖。</p><div role="alert" id="isoRenameError" class="text-danger"></div><button type="submit" class="btn btn-primary">保存名称</button></form>`,onMount:(el)=>{
-        el.querySelector('form').addEventListener('submit',async e=>{e.preventDefault();const b=el.querySelector('[type=submit]');b.disabled=true;
-          try{await apiPost(`/api/pve/nodes/${encodeURIComponent(curSt.node||getPrimaryNodeName())}/storage/${encodeURIComponent(curSt.storage)}/rename-iso`,{hostId:state.activeHostId,volid:item.volid,filename:el.querySelector('[name=filename]').value});closeModal();toast('ISO 已重命名','ok');await loadStorageContent(curSt.storage,curSt.node||getPrimaryNodeName());}
-          catch(err){el.querySelector('#isoRenameError').textContent=err.message;b.disabled=false;}
+    host.querySelectorAll('[data-st-iso-rename]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const item = filtered[Number(btn.dataset.stIsoRename)];
+        if (!item) return;
+        const originalName = shortVolName(item.volid);
+        openModal({
+          title: '重命名 ISO 镜像',
+          subtitle: `当前文件：${originalName} · 存储池 ${curSt.storage}`,
+          width: 480,
+          contentHtml: `
+            <form id="isoRenameForm" novalidate style="display:flex;flex-direction:column;gap:14px;">
+              <div class="field">
+                <label for="isoRenameInput">
+                  <span>新文件名（须保留 .iso 后缀）</span>
+                  <span class="hint mono">最长 180 字符</span>
+                </label>
+                <input
+                  id="isoRenameInput"
+                  class="iso-rename-input mono"
+                  name="filename"
+                  type="text"
+                  aria-label="ISO 新文件名"
+                  value="${esc(originalName)}"
+                  required
+                  maxlength="180"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <div id="isoRenameRuleHint" class="mesh-rename-rule-hint" style="display:none;" aria-live="polite"></div>
+              </div>
+              <p class="muted" style="font-size:12px;line-height:1.55;margin:0;">
+                已挂载或被快照引用的 ISO 镜像不能改名；目标文件名若已存在不会覆盖。仅支持英文字母、数字及 <span class="mono">._() +-</span>。
+              </p>
+              <div role="alert" id="isoRenameError" class="text-danger" style="font-size:12.5px;min-height:18px;"></div>
+              <div style="display:flex;justify-content:flex-end;gap:10px;">
+                <button type="button" class="btn btn-tonal" id="btnIsoRenameCancel">取消</button>
+                <button type="submit" class="btn btn-primary" id="btnIsoRenameSubmit" disabled>保存名称</button>
+              </div>
+            </form>
+          `,
+          onMount: (el) => {
+            const form = el.querySelector('#isoRenameForm');
+            const input = el.querySelector('#isoRenameInput');
+            const hintEl = el.querySelector('#isoRenameRuleHint');
+            const errEl = el.querySelector('#isoRenameError');
+            const submitBtn = el.querySelector('#btnIsoRenameSubmit');
+            const cancelBtn = el.querySelector('#btnIsoRenameCancel');
+
+            const validateIsoName = () => {
+              const val = String(input?.value || '').trim();
+              if (errEl) errEl.textContent = '';
+
+              if (!val) {
+                if (hintEl) {
+                  hintEl.style.display = 'flex';
+                  hintEl.className = 'mesh-rename-rule-hint is-invalid';
+                  hintEl.textContent = '文件名不能为空，请输入以 .iso 结尾的新文件名。';
+                }
+                if (submitBtn) submitBtn.disabled = true;
+                return false;
+              }
+              if (val.includes('..') || val.includes('/') || val.includes('\\')) {
+                if (hintEl) {
+                  hintEl.style.display = 'flex';
+                  hintEl.className = 'mesh-rename-rule-hint is-invalid';
+                  hintEl.textContent = '文件名不允许包含路径分隔符（/、\\）或连续点（..）。';
+                }
+                if (submitBtn) submitBtn.disabled = true;
+                return false;
+              }
+              if (!/\.iso$/i.test(val)) {
+                if (hintEl) {
+                  hintEl.style.display = 'flex';
+                  hintEl.className = 'mesh-rename-rule-hint is-invalid';
+                  hintEl.textContent = '文件名必须保留 .iso 后缀（例如 ubuntu-24.04.iso）。';
+                }
+                if (submitBtn) submitBtn.disabled = true;
+                return false;
+              }
+              if (!ISO_FILENAME_REGEX.test(val)) {
+                if (hintEl) {
+                  hintEl.style.display = 'flex';
+                  hintEl.className = 'mesh-rename-rule-hint is-invalid';
+                  hintEl.textContent = '需以英文字母或数字开头，仅允许英文字母、数字、._() +- 且不超过 180 字符。';
+                }
+                if (submitBtn) submitBtn.disabled = true;
+                return false;
+              }
+              if (val === originalName) {
+                if (hintEl) {
+                  hintEl.style.display = 'flex';
+                  hintEl.className = 'mesh-rename-rule-hint';
+                  hintEl.textContent = '新文件名与当前文件名一致，请修改后再保存。';
+                }
+                if (submitBtn) submitBtn.disabled = true;
+                return false;
+              }
+              if (hintEl) {
+                hintEl.style.display = 'flex';
+                hintEl.className = 'mesh-rename-rule-hint is-valid';
+                hintEl.textContent = `文件名校验通过，将重命名为 ${val}`;
+              }
+              if (submitBtn) submitBtn.disabled = false;
+              return true;
+            };
+
+            input?.addEventListener('input', validateIsoName);
+            cancelBtn?.addEventListener('click', () => closeModal(false));
+
+            // Focus and select basename before .iso for effortless renaming
+            setTimeout(() => {
+              if (!input) return;
+              input.focus();
+              const dotIdx = input.value.toLowerCase().lastIndexOf('.iso');
+              if (dotIdx > 0) input.setSelectionRange(0, dotIdx);
+              else input.select();
+            }, 50);
+
+            form?.addEventListener('submit', async (e) => {
+              e.preventDefault();
+              if (!validateIsoName()) {
+                input?.focus();
+                return;
+              }
+              const filename = input.value.trim();
+              submitBtn.disabled = true;
+              if (cancelBtn) cancelBtn.disabled = true;
+              input.disabled = true;
+              submitBtn.innerHTML = `${ICONS.spinner}<span>保存中…</span>`;
+              if (errEl) errEl.textContent = '';
+              try {
+                await apiPost(
+                  `/api/pve/nodes/${encodeURIComponent(curSt.node || getPrimaryNodeName())}/storage/${encodeURIComponent(curSt.storage)}/rename-iso`,
+                  { hostId: state.activeHostId, volid: item.volid, filename }
+                );
+                closeModal(false);
+                toast(`ISO 已重命名为 ${filename}`, 'ok');
+                await loadStorageContent(curSt.storage, curSt.node || getPrimaryNodeName());
+              } catch (err) {
+                if (errEl) errEl.textContent = err?.message || 'ISO 重命名失败';
+                input.disabled = false;
+                if (cancelBtn) cancelBtn.disabled = false;
+                submitBtn.innerHTML = '保存名称';
+                validateIsoName();
+              }
+            });
+          },
         });
-      }});
-    }));
+      });
+    });
 
     host.querySelectorAll('[data-st-vol-restore]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -5475,7 +5895,7 @@ export async function renderView(containerEl, ctx = {}) {
         </section>
 
         <!-- Section B: Global Backup Archives -->
-        <section class="band-flush">
+        <section class="bento-card" id="pve-backup-archives-card" style="padding:0;overflow:hidden;">
           <div class="toolbar">
             <div class="toolbar-group" style="flex:1;min-width:220px;">
               <span style="font-weight:700;font-size:14px;">全局备份归档列表</span>
@@ -5518,7 +5938,7 @@ export async function renderView(containerEl, ctx = {}) {
                           .map((b, idx) => {
                             const matchedVm = b.vmid !== null ? vmMap.get(b.vmid) : null;
                             return `
-                              <tr>
+                              <tr data-row-id="${esc(b.volid || `bak-${idx}`)}">
                                 <td>
                                   <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                                     ${b.vmid !== null ? `<span class="pve-vmid-tag mono">#${esc(b.vmid)}</span>` : ''}
@@ -6153,7 +6573,7 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   /* ==========================================================================
-   * 10. Tab 4 — Host System Ops, Multi-Timeframe RRD, SMART, Services, APT & Live Task Logs
+   * 10. Tab 4 — Host System Ops, Multi-Timeframe RRD, SMART & Core Services
    * ========================================================================== */
   async function ensureSystemTabLoaded(forceReload = false) {
     renderSystemPane();
@@ -6190,7 +6610,7 @@ export async function renderView(containerEl, ctx = {}) {
     if (loads.length) {
       renderSystemPane();
       await Promise.all(loads);
-      if (!destroyed && ['system','tasks'].includes(state.mainTab)) {
+      if (!destroyed && state.mainTab === 'system') {
         renderSystemPane();
       }
     }
@@ -6201,7 +6621,7 @@ export async function renderView(containerEl, ctx = {}) {
     state.hostRrdTimeframe = timeframe;
     if (!nodeName) return;
     state.hostRrdLoading = true;
-    if (rerender && ['system','tasks'].includes(state.mainTab)) renderSystemPane();
+    if (rerender && state.mainTab === 'system') renderSystemPane();
 
     try {
       const url = withHostQuery(
@@ -6237,26 +6657,6 @@ export async function renderView(containerEl, ctx = {}) {
         : [];
     const tfLabel = TIMEFRAME_LABELS[state.hostRrdTimeframe] || '1小时';
 
-    // Tasks filter
-    const allTasks = Array.isArray(state.data?.tasks) ? state.data.tasks : [];
-    const isTaskRunning = (t) => !t.endtime && (!t.status || String(t.status).toLowerCase() === 'running');
-    const isTaskOk = (t) => !isTaskRunning(t) && (t.ok === true || String(t.status || '').toUpperCase() === 'OK');
-    const isTaskFailed = (t) => !isTaskRunning(t) && !isTaskOk(t);
-
-    const taskCounts = {
-      all: allTasks.length,
-      ok: allTasks.filter(isTaskOk).length,
-      failed: allTasks.filter(isTaskFailed).length,
-      running: allTasks.filter(isTaskRunning).length,
-    };
-
-    const filteredTasks = allTasks.filter((t) => {
-      if (state.taskFilter === 'ok') return isTaskOk(t);
-      if (state.taskFilter === 'failed') return isTaskFailed(t);
-      if (state.taskFilter === 'running') return isTaskRunning(t);
-      return true;
-    });
-
     pane.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:20px;">
         <!-- Hero Host Operations Bar -->
@@ -6291,18 +6691,18 @@ export async function renderView(containerEl, ctx = {}) {
               </div>
               <div class="section-sub">移动鼠标至曲线上方查看精确水位，支持切换 1 小时至 30 天时间窗口</div>
             </div>
-            <div class="seg-control" id="pve-host-rrd-tf">
+            <div class="ios-segmented" id="pve-host-rrd-tf" role="tablist" aria-label="宿主机性能时间窗口">
               ${Object.entries(TIMEFRAME_LABELS)
                 .map(
                   ([tf, lbl]) =>
-                    `<button type="button" class="${state.hostRrdTimeframe === tf ? 'active' : ''}" data-host-rrd-tf="${tf}">${esc(lbl)}</button>`
+                    `<button type="button" class="ios-seg-btn ${state.hostRrdTimeframe === tf ? 'active' : ''}" data-host-rrd-tf="${tf}" aria-selected="${state.hostRrdTimeframe === tf}">${esc(lbl)}</button>`
                 )
                 .join('')}
             </div>
           </div>
 
           <div class="split-grid">
-            <div class="split-pane">
+            <div class="bento-card" style="padding:18px 20px;">
               <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
                 <span style="font-weight:700;font-size:14px;">CPU 使用率趋势</span>
                 <span class="badge badge-accent mono">近 ${esc(tfLabel)}</span>
@@ -6310,7 +6710,7 @@ export async function renderView(containerEl, ctx = {}) {
               <div id="pve-sys-rrd-cpu"></div>
             </div>
 
-            <div class="split-pane">
+            <div class="bento-card" style="padding:18px 20px;">
               <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
                 <span style="font-weight:700;font-size:14px;">内存水位趋势</span>
                 <span class="badge badge-indigo mono">近 ${esc(tfLabel)}</span>
@@ -6361,7 +6761,7 @@ export async function renderView(containerEl, ctx = {}) {
                                 <span class="icon-tile sm tone-${isWarn ? 'danger' : isPassed ? 'ok' : 'neutral'}">${ICONS.disk}</span>
                                 <div style="min-width:0;">
                                   <div class="mono truncate" style="font-size:13.5px;font-weight:700;color:var(--text-primary);">${esc(devPath || dk.name || 'disk')}</div>
-                                  <div class="muted truncate" style="font-size:11.5px;margin-top:2px;" title="${esc(dk.model || '')}">${esc(dk.model || '物理硬盘')}</div>
+                                  <div class="muted truncate" style="font-size:11.5px;margin-top:2px;" ${dk.model ? `data-rich-tip-title="磁盘型号" data-rich-tip="${esc(dk.model)}"` : ''}>${esc(dk.model || '物理硬盘')}</div>
                                 </div>
                               </div>
                               ${badgeHtml(isPassed ? 'PASSED' : healthStr, isPassed ? 'ok' : isWarn ? 'danger' : 'neutral')}
@@ -6400,7 +6800,7 @@ export async function renderView(containerEl, ctx = {}) {
 
         <!-- Core Services -->
         <section class="pve-core-services">
-          <div class="split-pane">
+          <div class="bento-card" style="padding:18px 20px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
               <div>
                 <div style="font-weight:700;font-size:14.5px;">核心服务状态</div>
@@ -6438,116 +6838,9 @@ export async function renderView(containerEl, ctx = {}) {
                 : `<div class="empty-state" style="padding:28px 12px;"><div class="empty-state-desc">暂无服务状态数据</div></div>`
             }
           </div>
-
-        </section>
-
-        <!-- Clickable Live Task Log Stream Table -->
-        <section class="band-flush">
-          <div class="toolbar">
-            <div class="toolbar-group">
-              <span style="font-weight:700;font-size:14px;">实时任务日志</span>
-              <div class="filter-pills">
-                ${[
-                  ['all', '全部'],
-                  ['ok', '成功'],
-                  ['failed', '失败'],
-                  ['running', '进行中'],
-                ]
-                  .map(
-                    ([k, lbl]) =>
-                      `<button type="button" class="pill ${state.taskFilter === k ? 'active' : ''}" data-pve-task-filter="${k}">${esc(lbl)} <span class="count">${taskCounts[k]}</span></button>`
-                  )
-                  .join('')}
-              </div>
-            </div>
-            <span class="muted mono" style="font-size:11.5px;">点击任意任务查看实时日志流</span>
-          </div>
-
-          ${
-            filteredTasks.length
-              ? `
-                <div class="table-wrap">
-                  <table class="data-table">
-                    <thead>
-                      <tr>
-                        <th>开始时间 / 耗时</th>
-                        <th>任务类型</th>
-                        <th>目标节点 / VMID</th>
-                        <th>操作者</th>
-                        <th>执行状态</th>
-                        <th style="text-align:right;">日志</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      ${filteredTasks
-                        .map((t, idx) => {
-                          const running = isTaskRunning(t);
-                          const ok = isTaskOk(t);
-                          const failed = isTaskFailed(t);
-                          const typeCode = String(t.type || 'task');
-                          const typeLabel = TASK_TYPE_LABELS[typeCode] || typeCode;
-                          const statusText = running ? '进行中' : ok ? 'OK' : String(t.status || 'ERROR');
-
-                          return `
-                            <tr class="${failed ? 'row-danger' : ''} pve-task-row-clickable" data-task-row-idx="${idx}">
-                              <td>
-                                <div class="mono" style="font-size:12px;">${esc(fmtEpoch(t.starttime))}</div>
-                                <div class="muted mono" style="font-size:11px;">耗时 ${esc(fmtDuration(t.starttime, t.endtime))}</div>
-                              </td>
-                              <td>
-                                <div style="font-weight:600;color:var(--text-primary);">${esc(typeLabel)}</div>
-                                <div class="muted mono" style="font-size:11px;">${esc(typeCode)}</div>
-                              </td>
-                              <td>
-                                <div class="mono" style="font-size:12px;">
-                                  ${t.id ? `<span class="pve-vmid-tag">#${esc(t.id)}</span>` : '<span class="muted">宿主机</span>'}
-                                  <span class="muted" style="margin-left:5px;">${esc(t.node || '')}</span>
-                                </div>
-                              </td>
-                              <td class="mono" style="font-size:12px;color:var(--text-secondary);">${esc(t.user || '—')}</td>
-                              <td>
-                                ${
-                                  running
-                                    ? `<span class="badge badge-accent"><span class="pulse-dot ping"></span><span>进行中</span></span>`
-                                    : ok
-                                      ? badgeHtml('成功 · OK', 'ok')
-                                      : `
-                                        <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-start;">
-                                          ${badgeHtml('执行失败', 'danger')}
-                                          <span class="mono text-danger" style="font-size:11px;word-break:break-word;max-width:240px;">${esc(statusText)}</span>
-                                        </div>
-                                      `
-                                }
-                              </td>
-                              <td style="text-align:right;">
-                                <button type="button" class="btn btn-tonal btn-sm" data-task-open-log="${idx}">
-                                  ${ICONS.doc}<span>查看日志</span>
-                                </button>
-                              </td>
-                            </tr>
-                          `;
-                        })
-                        .join('')}
-                    </tbody>
-                  </table>
-                </div>
-              `
-              : emptyStateHtml({
-                  title: '暂无匹配的任务日志',
-                  desc: '宿主机与虚拟机电源、快照、备份与更新任务将实时汇总于此',
-                })
-          }
         </section>
       </div>
     `;
-
-    if(['system','tasks'].includes(state.mainTab)) {
-      const sections=[...pane.querySelectorAll(':scope > div > section')];
-      const tasks=sections.find(el=>el.textContent.includes('实时任务日志'));
-      sections.forEach(el=>el.hidden=state.mainTab==='tasks'?el!==tasks:el===tasks);
-      if(tasks) paginateElements(tasks,'tbody > tr','tasks-'+state.taskFilter,pageMemory,'任务日志分页');
-    }
-    bindSegmentedIndicators(pane);
 
     // Render Host RRD Charts
     renderRrdChart(pane.querySelector('#pve-sys-rrd-cpu'), rrd, 'cpuPct', {
@@ -6583,7 +6876,7 @@ export async function renderView(containerEl, ctx = {}) {
           openTaskLogDrawer({ node: nodeName, upid: res.upid, type: 'aptupdate', hostId: state.activeHostId });
         }
         setTimeout(() => {
-          if (!destroyed && ['system','tasks'].includes(state.mainTab)) ensureSystemTabLoaded(true);
+          if (!destroyed && state.mainTab === 'system') ensureSystemTabLoaded(true);
         }, 2500);
       } catch (err) {
         toast(err?.message || '检查系统更新失败', 'danger');
@@ -6591,7 +6884,6 @@ export async function renderView(containerEl, ctx = {}) {
     };
 
     pane.querySelector('#btnPveAptRefresh')?.addEventListener('click', triggerAptRefresh);
-    pane.querySelector('#btnPveAptRefreshInline')?.addEventListener('click', triggerAptRefresh);
 
     // Bind RRD Timeframe Switcher
     pane.querySelectorAll('[data-host-rrd-tf]').forEach((btn) => {
@@ -6630,7 +6922,7 @@ export async function renderView(containerEl, ctx = {}) {
             openTaskLogDrawer({ node: nodeName, upid: res.upid, type: 'srvrestart', id: svc, hostId: state.activeHostId });
           }
           setTimeout(() => {
-            if (!destroyed && ['system','tasks'].includes(state.mainTab)) ensureSystemTabLoaded(true);
+            if (!destroyed && state.mainTab === 'system') ensureSystemTabLoaded(true);
           }, 1500);
         } catch (err) {
           toast(err?.message || `重启服务 ${svc} 失败`, 'danger');
@@ -6638,11 +6930,174 @@ export async function renderView(containerEl, ctx = {}) {
       });
     });
 
-    // Bind Task Filter & Clickable Task Rows
+    bindRichTooltips(pane);
+  }
+
+  /* ==========================================================================
+   * 10B. Tab 5 — Dedicated Independent Live Task Log Stream Pane
+   * ========================================================================== */
+  function renderTasksPane() {
+    const pane = containerEl.querySelector('#pve-tasks-pane');
+    if (!pane) return;
+
+    const nodeName = getPrimaryNodeName();
+    const allTasks = Array.isArray(state.data?.tasks) ? state.data.tasks : [];
+    const isTaskRunning = (t) => !t.endtime && (!t.status || String(t.status).toLowerCase() === 'running');
+    const isTaskOk = (t) => !isTaskRunning(t) && (t.ok === true || String(t.status || '').toUpperCase() === 'OK');
+    const isTaskFailed = (t) => !isTaskRunning(t) && !isTaskOk(t);
+
+    const taskCounts = {
+      all: allTasks.length,
+      ok: allTasks.filter(isTaskOk).length,
+      failed: allTasks.filter(isTaskFailed).length,
+      running: allTasks.filter(isTaskRunning).length,
+    };
+
+    const q = state.taskSearch.trim().toLowerCase();
+    const filteredTasks = allTasks.filter((t) => {
+      if (state.taskFilter === 'ok' && !isTaskOk(t)) return false;
+      if (state.taskFilter === 'failed' && !isTaskFailed(t)) return false;
+      if (state.taskFilter === 'running' && !isTaskRunning(t)) return false;
+      if (!q) return true;
+      const typeCode = String(t.type || '');
+      const typeLabel = TASK_TYPE_LABELS[typeCode] || '';
+      const hay = `${typeCode} ${typeLabel} ${t.id || ''} #${t.id || ''} ${t.node || ''} ${t.user || ''} ${t.status || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+
+    pane.innerHTML = `
+      <section class="bento-card" id="pve-tasks-card" style="padding:0;overflow:hidden;">
+        <div class="toolbar">
+          <div class="toolbar-group" style="flex:1;min-width:240px;">
+            <span style="font-weight:700;font-size:14px;">实时任务日志</span>
+            <div class="search-box" style="max-width:220px;">
+              ${ICONS.search}
+              <input id="pve-task-search" type="search" autocomplete="off" placeholder="筛选任务类型、VMID 或操作者…" value="${esc(state.taskSearch)}" />
+            </div>
+            <div class="filter-pills">
+              ${[
+                ['all', '全部'],
+                ['ok', '成功'],
+                ['failed', '失败'],
+                ['running', '进行中'],
+              ]
+                .map(
+                  ([k, lbl]) =>
+                    `<button type="button" class="pill ${state.taskFilter === k ? 'active' : ''}" data-pve-task-filter="${k}">${esc(lbl)} <span class="count">${taskCounts[k]}</span></button>`
+                )
+                .join('')}
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="muted mono" style="font-size:11.5px;">点击任意任务查看实时日志流</span>
+            <button type="button" class="btn btn-tonal btn-sm" id="btnPveTasksRefresh">
+              ${ICONS.refresh}<span>刷新任务</span>
+            </button>
+          </div>
+        </div>
+
+        ${
+          filteredTasks.length
+            ? `
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>开始时间 / 耗时</th>
+                      <th>任务类型</th>
+                      <th>目标节点 / VMID</th>
+                      <th>操作者</th>
+                      <th>执行状态</th>
+                      <th style="text-align:right;">日志</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${filteredTasks
+                      .map((t, idx) => {
+                        const running = isTaskRunning(t);
+                        const ok = isTaskOk(t);
+                        const failed = isTaskFailed(t);
+                        const typeCode = String(t.type || 'task');
+                        const typeLabel = TASK_TYPE_LABELS[typeCode] || typeCode;
+                        const statusText = running ? '进行中' : ok ? 'OK' : String(t.status || 'ERROR');
+                        const rowId = String(t.upid || `${t.node || ''}-${t.starttime || ''}-${idx}`);
+
+                        return `
+                          <tr class="${failed ? 'row-danger' : ''} pve-task-row-clickable" data-row-id="${esc(rowId)}" data-task-row-idx="${idx}">
+                            <td>
+                              <div class="mono" style="font-size:12px;">${esc(fmtEpoch(t.starttime))}</div>
+                              <div class="muted mono" style="font-size:11px;">耗时 ${esc(fmtDuration(t.starttime, t.endtime))}</div>
+                            </td>
+                            <td>
+                              <div style="font-weight:600;color:var(--text-primary);">${esc(typeLabel)}</div>
+                              <div class="muted mono" style="font-size:11px;">${esc(typeCode)}</div>
+                            </td>
+                            <td>
+                              <div class="mono" style="font-size:12px;">
+                                ${t.id ? `<span class="pve-vmid-tag">#${esc(t.id)}</span>` : '<span class="muted">宿主机</span>'}
+                                <span class="muted" style="margin-left:5px;">${esc(t.node || '')}</span>
+                              </div>
+                            </td>
+                            <td class="mono" style="font-size:12px;color:var(--text-secondary);">${esc(t.user || '—')}</td>
+                            <td>
+                              ${
+                                running
+                                  ? `<span class="badge badge-accent"><span class="pulse-dot ping"></span><span>进行中</span></span>`
+                                  : ok
+                                    ? badgeHtml('成功 · OK', 'ok')
+                                    : `
+                                      <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-start;">
+                                        ${badgeHtml('执行失败', 'danger')}
+                                        <span class="mono text-danger" style="font-size:11px;word-break:break-word;max-width:240px;">${esc(statusText)}</span>
+                                      </div>
+                                    `
+                              }
+                            </td>
+                            <td style="text-align:right;">
+                              <button type="button" class="btn btn-tonal btn-sm" data-task-open-log="${idx}">
+                                ${ICONS.doc}<span>查看日志</span>
+                              </button>
+                            </td>
+                          </tr>
+                        `;
+                      })
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>
+            `
+            : emptyStateHtml({
+                title: '暂无匹配的任务日志',
+                desc: '宿主机与虚拟机电源、快照、备份与更新任务将实时汇总于此',
+              })
+        }
+      </section>
+    `;
+
+    const tasksCard = pane.querySelector('#pve-tasks-card');
+    if (tasksCard && filteredTasks.length > 0) {
+      paginateElements(tasksCard, 'tbody > tr', 'tasks-' + state.taskFilter + '-' + state.taskSearch, pageMemory, '任务日志分页');
+    }
+
+    const searchInp = pane.querySelector('#pve-task-search');
+    searchInp?.addEventListener('input', (e) => {
+      state.taskSearch = e.target.value;
+      renderTasksPane();
+      const restored = containerEl.querySelector('#pve-task-search');
+      if (restored) {
+        restored.focus();
+        restored.setSelectionRange(restored.value.length, restored.value.length);
+      }
+    });
+
+    pane.querySelector('#btnPveTasksRefresh')?.addEventListener('click', () => {
+      fetchOverview({ silent: true, showToast: true });
+    });
+
     pane.querySelectorAll('[data-pve-task-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.taskFilter = btn.getAttribute('data-pve-task-filter') || 'all';
-        renderSystemPane();
+        renderTasksPane();
       });
     });
 
@@ -7204,6 +7659,7 @@ export async function renderView(containerEl, ctx = {}) {
     stopTaskLogPolling();
     closeActiveVnc();
     closeActiveTerm();
+    hideRichTooltip();
     window.removeEventListener('homenet:theme-change', onThemeChange);
     window.removeEventListener('homenet:pve-open-hosts', onOpenHostsEvent);
     if (typeof segCleanup === 'function') {

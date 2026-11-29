@@ -1,4 +1,6 @@
 import { readJsonBody, safeDecodeURIComponent, sendError, sendJson } from '../http-utils.mjs';
+import { describeSite } from '../site-access.mjs';
+const savingSites = new Set();
 
 function enrichRuleWithWaf(rule, waf, wafRoutes) {
   if (!rule) return rule;
@@ -17,6 +19,20 @@ export async function handleOpenLuckyRoutes(ctx) {
   const { req, res, pathname, db, openlucky, waf, user } = ctx;
   const method = req.method;
   if (!user) return false;
+
+  const siteMatch = pathname.match(/^\/api\/openlucky\/sites\/([^/]+)$/);
+  if ((method === 'PATCH' && siteMatch) || (method === 'POST' && pathname === '/api/openlucky/sites')) {
+    const body = await readJsonBody(req);
+    const domain = siteMatch ? safeDecodeURIComponent(siteMatch[1]) : String(body.domain || '');
+    if (savingSites.has(domain.toLowerCase())) return sendError(res, 409, '该站点正在保存，请稍后重试');
+    savingSites.add(domain.toLowerCase());
+    try {
+      const result = await openlucky.saveSite(domain, body, method === 'POST');
+      db.addAudit({ actor: user.username, module: 'openlucky', action: 'save_site_access', target: domain,
+        detail: `站点访问：公网 ${result.site.publicEnabled ? '开启' : '关闭'}；内网 ${result.site.lanEnabled ? '开启' : '关闭'}；备份 ${result.backupFile}`, status: 'ok' });
+      return sendJson(res, method === 'POST' ? 201 : 200, result);
+    } finally { savingSites.delete(domain.toLowerCase()); }
+  }
 
   // GET /api/openlucky/overview
   if (method === 'GET' && pathname === '/api/openlucky/overview') {
@@ -46,6 +62,7 @@ export async function handleOpenLuckyRoutes(ctx) {
       ...overview,
       webRules: enrichedWebRules,
       pairedDomains: enrichedPairedDomains,
+      sites: enrichedPairedDomains.map((p) => describeSite([p.defaultRule, p.homeRule].filter(Boolean))),
       waf: wafStatus,
       certPolicy: {
         certAutoRenewEnabled: Boolean(settings.certAutoRenewEnabled ?? true),

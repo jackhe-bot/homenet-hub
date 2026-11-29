@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isValidHttpUrl } from '../http-utils.mjs';
+import { describeSite, siteError, validateSitePatch } from '../site-access.mjs';
 
 const MAX_BACKUPS_RETAINED = 30;
 const AUTO_RENEW_COOLDOWN_MS = 12 * 3600 * 1000;
@@ -900,6 +901,92 @@ export class OpenLuckyAdapter {
     }
 
     return { ok: true, backupFile: backup.filename, created };
+  }
+
+  async saveSite(domain, payload = {}, create = false) {
+    domain = String(domain || '').trim().toLowerCase();
+    if (!isValidRuleDomain(domain)) throw siteError('请输入有效域名');
+    const patch = validateSitePatch(payload, create);
+    const rawResponse = this.isDemo ? this._demoWebRules : await this._api('/api/v1/resources/web');
+    const all = Array.isArray(rawResponse) ? rawResponse : rawResponse.items || rawResponse.data || [];
+    const raw = all.filter((r) => String(r.domain).toLowerCase() === domain);
+    if (create && raw.length) throw siteError('该域名已有站点规则，请编辑现有站点', 409);
+    if (!create && !raw.length) throw siteError('站点不存在', 404);
+    if (raw.some((r) => !['default', 'home'].includes(r.listener || 'default')) || ['default', 'home'].some((side) => raw.filter((r) => (r.listener || 'default') === side).length > 1)) throw siteError('同一域名存在重复入口规则，请先核实配置', 409);
+    const existing = raw.map((r) => this._normalizeWebRule(r));
+    const before = describeSite(existing);
+    if (!create && payload.revision !== before.revision) throw siteError('站点配置已变化，请刷新后重试', 409);
+    const defaults = raw.find((r) => r.listener === 'default') || raw[0];
+    if (!defaults && !patch.target) throw siteError('新建站点需填写服务地址');
+    // Resolve references before any mutation; retain all unmodified per-entry options/headers.
+    if (patch.certificateId || patch.groupId) {
+      const overview = await this.getOverview();
+      if (overview.status === 'error') throw siteError('无法读取证书或分组，请稍后重试', 503);
+      if (patch.certificateId && !overview.certificates.some((c) => c.id === patch.certificateId)) throw siteError('所选证书不存在');
+      if (patch.groupId && !overview.groups.some((g) => g.id === patch.groupId)) throw siteError('所选分组不存在');
+    }
+    const backup = await this.exportBackup(`site-access-${domain}`);
+    const changes = [];
+    try {
+      for (const side of ['default', 'home']) {
+        const previous = raw.find((r) => (r.listener || 'default') === side);
+        const flag = side === 'home' ? 'lanEnabled' : 'publicEnabled';
+        const enabled = patch[flag] ?? (previous ? previous.enabled !== false : false);
+        if (!previous && !enabled && !create) continue;
+        const base = structuredClone(previous || defaults || {});
+        const options = { ...(base.options || {}) };
+        if (!options.request_headers && (base.request_headers || base.requestHeaders)) options.request_headers = { ...(base.request_headers || base.requestHeaders) };
+        if (side === 'default' && !previous) {
+          const headers = { ...(options.request_headers || base.request_headers || {}) };
+          for (const key of Object.keys(headers)) if (/auth|token|cookie|remote-user|secret/i.test(key)) headers[key] = '';
+          headers[this.lanAuthHeader] = '';
+          options.request_headers = headers;
+        }
+        const next = {
+          name: patch.name ?? base.name ?? domain, domain, listener: side, target: patch.target ?? base.target,
+          certificate_id: patch.certificateId ?? base.certificate_id ?? base.certificateId ?? '',
+          group_id: patch.groupId ?? base.group_id ?? base.groupId ?? '', enabled,
+          https_redirect: base.https_redirect ?? base.httpsRedirect ?? true,
+          preserve_host: base.preserve_host ?? base.preserveHost ?? true, options,
+        };
+        if (!isValidHttpUrl(next.target, { allowEmpty: false })) throw siteError('无法确认入口的有效服务地址');
+        if (previous && this.isDemo) {
+          const item = this._demoWebRules.find((r) => r.id === previous.id);
+          changes.push({ previous: structuredClone(item) }); Object.assign(item, next, { certificateId: next.certificate_id, groupId: next.group_id });
+        } else if (!previous && this.isDemo) {
+          const item = { ...next, id: `web_${++this._demoSeq}`, certificateId: next.certificate_id, groupId: next.group_id };
+          this._demoWebRules.push(item); changes.push({ created: item.id });
+        } else if (previous) {
+          const previousBody = { ...next, ...previous };
+          if (JSON.stringify(next) === JSON.stringify(Object.fromEntries(Object.keys(next).map((key) => [key, previous[key]])))) continue;
+          await this._api(`/api/v1/resources/web/${encodeURIComponent(previous.id)}`, { method: 'PUT', body: JSON.stringify({ ...next, ...(previous.revision !== undefined ? { revision: previous.revision } : {}) }) });
+          changes.push({ previous: previousBody });
+        } else {
+          const response = await this._api('/api/v1/resources/web', { method: 'POST', body: JSON.stringify(next) });
+          const created = response.item || response.data || response;
+          if (!created.id) throw siteError('入口创建结果未确认，请刷新检查', 502);
+          changes.push({ created: created.id });
+        }
+      }
+    } catch (err) {
+      let failed = false;
+      for (const change of changes.reverse()) {
+        try {
+          if (this.isDemo) {
+            if (change.created) this._demoWebRules = this._demoWebRules.filter((r) => r.id !== change.created);
+            else Object.assign(this._demoWebRules.find((r) => r.id === change.previous.id), change.previous);
+          } else if (change.created) await this._api(`/api/v1/resources/web/${encodeURIComponent(change.created)}`, { method: 'DELETE' });
+          else {
+            const { id, revision, status, ...body } = change.previous;
+            await this._api(`/api/v1/resources/web/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) });
+          }
+        } catch { failed = true; }
+      }
+      if (failed) throw siteError(`站点保存未完成，部分恢复未确认；请使用备份 ${backup.filename} 核实`, 502);
+      throw err;
+    }
+    const latest = await this.getOverview();
+    return { ok: true, backupFile: backup.filename, site: describeSite(latest.webRules.filter((r) => r.domain === domain)) };
   }
 
   async updateWebRule(id, payload = {}) {

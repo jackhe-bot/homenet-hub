@@ -1,0 +1,683 @@
+/**
+ * HomeNet Hub — 首页 (Approved Scheme B v2 Zero-Stretch iPadOS Bento)
+ * Left Column (328px): 3 independent natural-height cards (Mascot Clock + Health KPI/Sparkline + Alerts/Activity)
+ * Right Column: Compact Services Card (iOS segmented group filter) + Larger 6-card 3x2 PVE Live Grid
+ */
+
+import { apiGet } from '../api.js';
+import { esc, safeUrl, fmtBytes, fmtRelative, toast } from '../components.js';
+import { auditPresentation } from '../audit-format.js';
+import { createPollingLoop } from '../pve-refresh-loop.mjs';
+
+const HOME_SVC_PAGE_SIZE = 12;
+const HOME_PVE_PAGE_SIZE = 6;
+
+function ringColor(pct) {
+  if (pct === null || pct === undefined || Number.isNaN(pct)) return 'var(--ios-ring-missing)';
+  if (pct >= 85) return 'var(--danger)';
+  if (pct >= 70) return 'var(--warn)';
+  return 'var(--accent)';
+}
+
+function renderMiniRing(pct, label, sublabel, toneColor = null, title = '') {
+  const missing = pct === null || pct === undefined || !Number.isFinite(Number(pct));
+  const clamped = missing ? 0 : Math.max(0, Math.min(100, Number(pct)));
+  const sz = 52;
+  const sw = 5;
+  const r = (sz - sw) / 2;
+  const cx = sz / 2;
+  const cy = sz / 2;
+  const circ = 2 * Math.PI * r;
+  const offset = circ * (1 - clamped / 100);
+  const stroke = missing ? 'var(--ios-ring-missing)' : toneColor || ringColor(clamped);
+
+  return `
+    <div class="bring"${title ? ` title="${esc(title)}"` : ''}>
+      <div class="bring-ring" style="position:relative;width:${sz}px;height:${sz}px;display:grid;place-items:center;">
+        <svg width="${sz}" height="${sz}" viewBox="0 0 ${sz} ${sz}" fill="none" aria-hidden="true">
+          <circle
+            cx="${cx}" cy="${cy}" r="${r.toFixed(1)}"
+            stroke="${missing ? 'var(--ios-ring-missing)' : 'var(--ios-ring-track)'}"
+            stroke-width="${sw}"
+            ${missing ? 'stroke-dasharray="3 3" opacity="0.65"' : ''}
+          />
+          ${
+            missing
+              ? ''
+              : `<circle
+                  cx="${cx}" cy="${cy}" r="${r.toFixed(1)}"
+                  stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round"
+                  stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
+                  transform="rotate(-90 ${cx} ${cy})"
+                />`
+          }
+        </svg>
+        <span class="mono" style="position:absolute;font-size:${missing ? '10px' : '11.5px'};font-weight:700;color:${missing ? 'var(--text-muted)' : 'var(--text-primary)'};">
+          ${missing ? '—' : `${Math.round(clamped)}%`}
+        </span>
+      </div>
+      <span class="bring-lbl">${esc(label)}</span>
+      <span class="bring-sub mono">${esc(sublabel)}</span>
+    </div>
+  `;
+}
+
+function renderDualSparkline(points) {
+  const w = 132;
+  const h = 34;
+  const list = Array.isArray(points) ? points : [];
+  const downs = list.map((p) => Number(p.downloadBytes || p.downBytes || p.rxBytes || p.bytes || 0));
+  const ups = list.map((p) => Number(p.uploadBytes || p.upBytes || p.txBytes || 0));
+  const maxV = Math.max(0, ...downs, ...ups);
+
+  if (list.length < 2 || maxV <= 0) {
+    const y = (h - 6).toFixed(1);
+    return `
+      <svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none" aria-hidden="true">
+        <line x1="3" y1="${y}" x2="${w - 3}" y2="${y}" stroke="var(--text-muted)" stroke-width="1.5" stroke-dasharray="3 3" opacity="0.55"/>
+      </svg>
+    `;
+  }
+
+  const toPath = (arr) =>
+    arr
+      .map((v, i) => {
+        const x = 3 + (i / (arr.length - 1)) * (w - 6);
+        const y = h - 4 - (v / maxV) * (h - 8);
+        return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(' ');
+  const downPath = toPath(downs);
+  const upPath = toPath(ups);
+  return `
+    <svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" fill="none" aria-hidden="true">
+      <path d="${upPath}" stroke="var(--indigo)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity="0.72"/>
+      <path d="${downPath}" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+  `;
+}
+
+function formatClock() {
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const weeks = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  const dateStr = `${now.getMonth() + 1}月${now.getDate()}日 · ${weeks[now.getDay()]}`;
+  return { time: `${hh}:${mm}`, date: dateStr };
+}
+
+function fmtShortGiB(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return '0G';
+  const g = n / (1024 ** 3);
+  if (g >= 100) return `${Math.round(g)}G`;
+  if (g >= 1) return `${g.toFixed(1)}G`;
+  return `${Math.round(n / (1024 ** 2))}M`;
+}
+
+function fmtUptimeCompact(sec) {
+  const s = Number(sec || 0);
+  if (!Number.isFinite(s) || s <= 0) return '已关机';
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  if (d > 0) return `${d}d ${h}h`;
+  const m = Math.floor((s % 3600) / 60);
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+function finiteNum(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function extractVmMetrics(vm) {
+  const running = vm.status === 'running';
+  const rawCpuPct = finiteNum(vm.cpuPct);
+  const rawCpu = finiteNum(vm.cpu);
+  const cpuPct = running ? (rawCpuPct !== null ? rawCpuPct : rawCpu !== null ? rawCpu * 100 : null) : null;
+  const cpuSub = vm.cpus ? `${vm.cpus} vCPU` : running ? '运行中' : '未运行';
+
+  // Balloon-aware memory accounting matching server/adapters/pve-metrics.mjs (vm.memoryUsage)
+  const m = vm.memoryUsage || null;
+  let memPct = null;
+  let memSub = '未上报';
+  let memTitle = '';
+  const maxMem = finiteNum(m?.allocatedBytes) ?? finiteNum(vm.maxmem);
+  const allocMem = finiteNum(m?.currentBytes) ?? maxMem;
+  const rawMem = finiteNum(vm.mem);
+  if (running) {
+    const usedMem = finiteNum(m?.usedBytes);
+    const totalMem = finiteNum(m?.totalBytes);
+    const directMemPct = finiteNum(vm.memUsagePct) ?? finiteNum(vm.memPct);
+    if (m && m.status === 'reported' && usedMem !== null) {
+      const denom = allocMem !== null && allocMem > 0 ? allocMem : totalMem;
+      memPct = denom !== null && denom > 0 ? Math.min(100, Math.max(0, (usedMem / denom) * 100)) : finiteNum(m.usedPct);
+      memSub = denom !== null && denom > 0 ? `${fmtShortGiB(usedMem)}/${fmtShortGiB(denom)}` : fmtShortGiB(usedMem);
+      memTitle = `系统已用 ${fmtBytes(usedMem)}${m.availableBytes != null ? ` · 可用 ${fmtBytes(m.availableBytes)}` : ''}${denom ? ` · 当前分配 ${fmtBytes(denom)}` : ''}`;
+    } else if (m && m.status === 'unavailable') {
+      memPct = null;
+      memSub = '未上报';
+      memTitle = `客户机未上报内部内存；分配 ${fmtBytes(allocMem ?? 0)}，宿主占用 ${fmtBytes(m.hostBytes ?? rawMem ?? 0)}（含缓存与虚拟机开销）`;
+    } else if (directMemPct !== null && maxMem !== null && maxMem > 0) {
+      memPct = directMemPct;
+      memSub = `${fmtShortGiB(rawMem ?? (directMemPct / 100) * maxMem)}/${fmtShortGiB(maxMem)}`;
+    } else if (maxMem !== null && maxMem > 0 && rawMem !== null) {
+      memPct = (rawMem / maxMem) * 100;
+      memSub = `${fmtShortGiB(rawMem)}/${fmtShortGiB(maxMem)}`;
+    }
+  } else {
+    memSub = maxMem !== null && maxMem > 0 ? `配额 ${fmtShortGiB(maxMem)}` : '已关机';
+  }
+
+  // Real guest filesystem / host thin-mapping disk accounting matching pve-metrics.mjs (vm.diskUsage)
+  const d = vm.diskUsage || null;
+  const fs = d?.filesystem || null;
+  let diskPct = null;
+  let diskLabel = '磁盘';
+  let diskSub = '未上报';
+  let diskTitle = '';
+  const allocatedDisk = finiteNum(d?.allocatedBytes) ?? finiteNum(vm.maxdisk);
+  const fsUsed = finiteNum(fs?.usedBytes);
+  const fsTotal = finiteNum(fs?.totalBytes);
+  const mappedDisk = finiteNum(d?.mappedBytes);
+  const rawDisk = finiteNum(vm.disk);
+
+  if (fs && fsUsed !== null) {
+    const cap = allocatedDisk !== null && allocatedDisk > 0 ? allocatedDisk : fsTotal;
+    diskPct = cap !== null && cap > 0 ? Math.min(100, Math.max(0, (fsUsed / cap) * 100)) : null;
+    diskLabel = '磁盘';
+    diskSub = cap !== null && cap > 0 ? `${fmtShortGiB(fsUsed)}/${fmtShortGiB(cap)}` : fmtShortGiB(fsUsed);
+    diskTitle = `系统盘 ${fs.mountpoint || '/'} 已用 ${fmtBytes(fsUsed)}${cap ? ` / 分配 ${fmtBytes(cap)}` : ''}${fsTotal ? `（文件系统总量 ${fmtBytes(fsTotal)}）` : ''}`;
+  } else if (d?.status === 'reported' && mappedDisk !== null && allocatedDisk !== null && allocatedDisk > 0) {
+    diskPct = finiteNum(d.mappedPct) ?? Math.min(100, Math.max(0, (mappedDisk / allocatedDisk) * 100));
+    diskLabel = '磁盘映射';
+    diskSub = `${fmtShortGiB(mappedDisk)}/${fmtShortGiB(allocatedDisk)}`;
+    diskTitle = `宿主存储已映射 ${fmtBytes(mappedDisk)} / 虚拟盘分配 ${fmtBytes(allocatedDisk)}（按存储映射估算，非客户机文件大小）`;
+  } else if (!d && rawDisk !== null && rawDisk > 0 && allocatedDisk !== null && allocatedDisk > 0) {
+    diskPct = Math.min(100, Math.max(0, (rawDisk / allocatedDisk) * 100));
+    diskLabel = '磁盘';
+    diskSub = `${fmtShortGiB(rawDisk)}/${fmtShortGiB(allocatedDisk)}`;
+  } else if (allocatedDisk !== null && allocatedDisk > 0) {
+    diskSub = running ? '未上报' : `盘 ${fmtShortGiB(allocatedDisk)}`;
+    diskTitle = `实际磁盘用量未上报；虚拟磁盘分配容量 ${fmtBytes(allocatedDisk)}`;
+  }
+
+  return { running, cpuPct, cpuSub, memPct, memSub, memTitle, diskPct, diskLabel, diskSub, diskTitle };
+}
+
+function extractHostLabel(href) {
+  try {
+    return new URL(href).host;
+  } catch {
+    return href || '';
+  }
+}
+
+export async function renderView(hostEl, ctx) {
+  let destroyed = false;
+  let overview = ctx.store.get().overview || null;
+  let portal = null;
+  let pveData = null;
+
+  let activeGroupId = 'all';
+  let svcPage = 1;
+  let pvePage = 1;
+  let pveFilter = 'all'; // all | running | stopped
+
+  async function loadAll() {
+    const [ovRes, portalRes, pveRes] = await Promise.allSettled([
+      ctx.refreshOverview(),
+      apiGet('/api/portal'),
+      apiGet('/api/pve/overview'),
+    ]);
+    if (destroyed) return;
+    if (ovRes.status === 'fulfilled' && ovRes.value) overview = ovRes.value;
+    if (portalRes.status === 'fulfilled' && portalRes.value) {
+      portal = portalRes.value;
+      ctx.store.set({ portalSummary: { total: portal.services?.length || 0 } });
+    }
+    if (pveRes.status === 'fulfilled' && pveRes.value) {
+      pveData = pveRes.value;
+      const summary = pveData.summary || null;
+      if (summary) ctx.store.set({ pveSummary: summary });
+    }
+    render();
+  }
+
+  function getAllVms() {
+    const vms = [];
+    if (Array.isArray(pveData?.vms) && pveData.vms.length) {
+      for (const vm of pveData.vms) {
+        vms.push({ ...vm, _hostId: vm.hostId || pveData.activeHostId, _hostName: vm.hostName || vm.node || 'pve' });
+      }
+    } else if (Array.isArray(pveData?.hosts)) {
+      for (const h of pveData.hosts) {
+        const list = Array.isArray(h.vms) ? h.vms : Array.isArray(h.guests) ? h.guests : [];
+        for (const vm of list) {
+          vms.push({ ...vm, _hostId: h.id, _hostName: h.name || h.id });
+        }
+      }
+    }
+    // Sort running first, then by vmid ascending
+    vms.sort((a, b) => {
+      const ra = a.status === 'running' ? 0 : 1;
+      const rb = b.status === 'running' ? 0 : 1;
+      if (ra !== rb) return ra - rb;
+      return Number(a.vmid || 0) - Number(b.vmid || 0);
+    });
+    return vms;
+  }
+
+  function render() {
+    if (destroyed) return;
+    const clk = formatClock();
+    const s = overview?.summary || {};
+    const alerts = Array.isArray(overview?.alerts) ? overview.alerts.slice(0, 3) : [];
+    const audits = Array.isArray(overview?.recentAudits) ? overview.recentAudits.slice(0, 2) : [];
+    const traffic24h = Array.isArray(overview?.trafficSeries?.h24)
+      ? overview.trafficSeries.h24
+      : Array.isArray(overview?.trafficSeries?.hours24)
+        ? overview.trafficSeries.hours24
+        : Array.isArray(overview?.traffic24h)
+          ? overview.traffic24h
+          : [];
+    const total24hDown = traffic24h.reduce((acc, p) => acc + Number(p.downloadBytes || p.downBytes || p.rxBytes || p.bytes || 0), 0);
+    const total24hUp = traffic24h.reduce((acc, p) => acc + Number(p.uploadBytes || p.upBytes || p.txBytes || 0), 0);
+
+    // Portal services (pinned only on Homepage)
+    const groups = Array.isArray(portal?.groups) ? portal.groups : [];
+    const allPinned = (Array.isArray(portal?.services) ? portal.services : []).filter((item) => item.pinned !== false);
+    const filteredSvcs =
+      activeGroupId === 'all' ? allPinned : allPinned.filter((item) => item.groupId === activeGroupId);
+    const svcPages = Math.max(1, Math.ceil(filteredSvcs.length / HOME_SVC_PAGE_SIZE));
+    svcPage = Math.max(1, Math.min(svcPages, svcPage));
+    const pageSvcs = filteredSvcs.slice((svcPage - 1) * HOME_SVC_PAGE_SIZE, svcPage * HOME_SVC_PAGE_SIZE);
+
+    // PVE guests
+    const allVms = getAllVms();
+    const runningCount = allVms.filter((v) => v.status === 'running').length;
+    const filteredVms =
+      pveFilter === 'running'
+        ? allVms.filter((v) => v.status === 'running')
+        : pveFilter === 'stopped'
+          ? allVms.filter((v) => v.status !== 'running')
+          : allVms;
+    const pvePages = Math.max(1, Math.ceil(filteredVms.length / HOME_PVE_PAGE_SIZE));
+    pvePage = Math.max(1, Math.min(pvePages, pvePage));
+    const pageVms = filteredVms.slice((pvePage - 1) * HOME_PVE_PAGE_SIZE, pvePage * HOME_PVE_PAGE_SIZE);
+
+    const anomalyHits = Number(s.anomalyHits24h || 0);
+    const attackHits = Number(s.attackHits24h || 0);
+    const vpsOfflineCount =
+      Number.isFinite(Number(s.vpsTotal)) && Number.isFinite(Number(s.vpsOnline))
+        ? Math.max(0, Number(s.vpsTotal) - Number(s.vpsOnline))
+        : 0;
+    const hasDangerAlert = (Array.isArray(overview?.alerts) ? overview.alerts : []).some(
+      (a) => (a.severity || a.level) === 'danger' || (a.severity || a.level) === 'error'
+    );
+    const overallStatus =
+      vpsOfflineCount > 0 || hasDangerAlert
+        ? { label: vpsOfflineCount > 0 ? `离线 ${vpsOfflineCount} 节点` : '部分异常', dot: 'danger' }
+        : { label: '全网在线', dot: 'ok ping' };
+
+    hostEl.innerHTML = `
+      <div class="home-bento">
+        <!-- LEFT COLUMN (328px): 3 Independent Natural-Height Cards -->
+        <div class="home-col-left">
+          <!-- Card 1: Mascot Artwork + Frosted Clock Bar -->
+          <section class="home-art-card" aria-label="欢迎与时钟">
+            <img src="/portal-icons/mascot.webp" alt="HomeNet Hub" />
+            <div class="home-art-bar">
+              <div>
+                <div class="home-art-clock" id="homeLiveClock">${esc(clk.time)}</div>
+                <div class="home-art-date" id="homeLiveDate">${esc(clk.date)}</div>
+              </div>
+              <div class="home-art-status">
+                <div style="display:inline-flex;align-items:center;gap:5px;font-weight:600;">
+                  <span class="pulse-dot ${overallStatus.dot}"></span>
+                  <span>${esc(overallStatus.label)}</span>
+                </div>
+                <div class="mono" style="opacity:0.84;font-size:10.5px;">
+                  PVE ${runningCount}/${allVms.length} · 服务 ${allPinned.length}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Card 2: Network & Security Health (2x2 Pastel KPIs + 24h Sparkline) -->
+          <section class="bento-card home-health-card">
+            <div class="home-card-head">
+              <h2 class="home-card-title">网络与安全健康</h2>
+              <button type="button" class="btn btn-ghost btn-sm" data-home-nav="overview">总览 ›</button>
+            </div>
+            <div class="hw-grid">
+              <button type="button" class="hw-cell blue" data-home-nav="vps-sub">
+                <div class="hw-k">VPS 代理节点</div>
+                <div class="hw-v mono">${s.vpsOnline ?? '—'}/${s.vpsTotal ?? '—'}</div>
+                <div class="hw-s">在线探针 / 订阅</div>
+              </button>
+              <button type="button" class="hw-cell purple" data-home-nav="mesh">
+                <div class="hw-k">私有组网 Mesh</div>
+                <div class="hw-v mono">${s.meshOnline ?? '—'}/${s.meshTotal ?? '—'}</div>
+                <div class="hw-s">${Number(s.meshPendingRoutes ?? s.pendingRoutes ?? 0) > 0 ? `${s.meshPendingRoutes ?? s.pendingRoutes} 条待审批` : '路由已同步'}</div>
+              </button>
+              <button type="button" class="hw-cell green" data-home-nav="openlucky">
+                <div class="hw-k">反代与证书</div>
+                <div class="hw-v mono">${s.proxyTotal ?? '—'}</div>
+                <div class="hw-s">TLS ${s.certTotal ?? s.certsTotal ?? 0} 张 · WAF 联动</div>
+              </button>
+              <button type="button" class="hw-cell amber" data-home-nav="logs">
+                <div class="hw-k">24h 安全与异常</div>
+                <div class="hw-v mono">${anomalyHits}</div>
+                <div class="hw-s">${attackHits > 0 ? `拦截攻击 ${attackHits} 次` : '运行平稳'}</div>
+              </button>
+            </div>
+            <div class="spark-strip">
+              <div>
+                <div style="font-size:11px;font-weight:600;color:var(--text-secondary);">24h 代理流量趋势</div>
+                <div class="mono muted" style="font-size:11px;margin-top:2px;">
+                  ↓ ${esc(fmtBytes(total24hDown))} · ↑ ${esc(fmtBytes(total24hUp))}
+                </div>
+              </div>
+              ${renderDualSparkline(traffic24h)}
+            </div>
+          </section>
+
+          <!-- Card 3: Pending Alerts & Recent Activity -->
+          <section class="bento-card home-alerts-card">
+            <div class="home-card-head">
+              <h2 class="home-card-title">待处理与动态</h2>
+              <button type="button" class="btn btn-ghost btn-sm" data-home-nav="logs">全部 ›</button>
+            </div>
+            ${
+              alerts.length
+                ? alerts
+                    .map((al) => {
+                      const sev = al.severity || al.level || 'info';
+                      const tone = sev === 'danger' || sev === 'error' ? 'danger' : sev === 'warn' ? 'warn' : 'info';
+                      const targetView =
+                        al.targetView ||
+                        (al.module === 'vps' || al.module === 'vps-sub' || al.module === 'sub'
+                          ? 'vps-sub'
+                          : al.module === 'mesh'
+                            ? 'mesh'
+                            : al.module === 'openlucky'
+                              ? 'openlucky'
+                              : al.module === 'pve'
+                                ? 'pve'
+                                : 'logs');
+                      return `
+                        <button type="button" class="home-al-row" data-home-nav="${targetView}">
+                          <span class="pulse-dot ${tone}" style="margin-top:5px;"></span>
+                          <div style="min-width:0;flex:1;">
+                            <div style="font-size:12.5px;font-weight:600;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(al.title || al.message || '系统告警')}</div>
+                            <div class="muted" style="font-size:11px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(al.detail || al.source || '')}</div>
+                          </div>
+                        </button>
+                      `;
+                    })
+                    .join('')
+                : `<div class="tonal-panel" style="padding:11px 12px;border-radius:13px;background:var(--ios-surface-low);border:1px solid var(--ios-divider);font-size:12px;color:var(--ok-text);display:flex;align-items:center;gap:8px;">
+                     <span class="pulse-dot ok"></span>
+                     <span>当前暂无待处理告警，各链路运行正常</span>
+                   </div>`
+            }
+            ${
+              audits.length
+                ? `<div style="margin-top:2px;display:flex;flex-direction:column;gap:6px;">
+                    ${audits
+                      .map((row) => {
+                        const pres = auditPresentation(row);
+                        return `
+                          <button type="button" class="home-al-row" data-home-nav="logs">
+                            <span class="badge badge-neutral" style="font-size:10px;padding:1px 7px;">动态</span>
+                            <div style="min-width:0;flex:1;">
+                              <div style="font-size:12px;font-weight:550;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(pres.action)} · ${esc(pres.target)}</div>
+                              <div class="muted" style="font-size:10.5px;">${esc(fmtRelative(row.createdAt))}</div>
+                            </div>
+                          </button>
+                        `;
+                      })
+                      .join('')}
+                  </div>`
+                : ''
+            }
+          </section>
+        </div>
+
+        <!-- RIGHT COLUMN: Compact Services Card + Larger 6-Card PVE Monitor -->
+        <div class="home-col-right">
+          <!-- Top Card: Pinned Services Grid -->
+          <section class="bento-card home-svc-card">
+            <div class="home-card-head">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <h2 class="home-card-title">常用服务</h2>
+                <div class="ios-segmented" role="tablist" aria-label="服务分组筛选">
+                  <button type="button" class="ios-seg-btn ${activeGroupId === 'all' ? 'active' : ''}" data-svc-group="all">全部 (${allPinned.length})</button>
+                  ${groups
+                    .map((g) => {
+                      const cnt = allPinned.filter((item) => item.groupId === g.id).length;
+                      return `<button type="button" class="ios-seg-btn ${activeGroupId === g.id ? 'active' : ''}" data-svc-group="${esc(g.id)}">${esc(g.name)} (${cnt})</button>`;
+                    })
+                    .join('')}
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                ${
+                  svcPages > 1
+                    ? `<div class="list-page-btns">
+                        <button type="button" class="list-page-btn" data-svc-page="${svcPage - 1}" ${svcPage <= 1 ? 'disabled' : ''}>‹</button>
+                        <span class="mono muted" style="font-size:11px;padding:0 4px;">${svcPage}/${svcPages}</span>
+                        <button type="button" class="list-page-btn" data-svc-page="${svcPage + 1}" ${svcPage >= svcPages ? 'disabled' : ''}>›</button>
+                      </div>`
+                    : ''
+                }
+                <button type="button" class="btn btn-tonal btn-sm" data-home-nav="homepage">管理服务</button>
+              </div>
+            </div>
+
+            ${
+              pageSvcs.length
+                ? `<div class="home-svc-grid">
+                    ${pageSvcs
+                      .map((svc) => {
+                        const href = safeUrl(svc.href);
+                        const icon = safeUrl(svc.icon, { allowRelative: true });
+                        return `
+                          <a class="home-svc-tile" href="${esc(href || '#')}" target="_blank" rel="noopener noreferrer" title="${esc(svc.name)} · ${esc(svc.href)}">
+                            ${
+                              icon
+                                ? `<img src="${esc(icon)}" alt="${esc(svc.name)}" loading="lazy" />`
+                                : `<span class="home-svc-fallback">${esc((svc.name || '?').slice(0, 2))}</span>`
+                            }
+                            <div class="home-svc-meta">
+                              <div class="home-svc-name">${esc(svc.name)}</div>
+                              <div class="home-svc-host mono">${esc(svc.description || extractHostLabel(svc.href))}</div>
+                            </div>
+                          </a>
+                        `;
+                      })
+                      .join('')}
+                  </div>`
+                : `<div class="empty-state" style="padding:20px 12px;">
+                    <div class="empty-state-title">当前分组暂无首页服务</div>
+                    <div class="empty-state-desc">前往「Homepage 管理」添加或从 OpenLucky 一键导入服务入口</div>
+                    <button type="button" class="btn btn-primary btn-sm" style="margin-top:8px;" data-home-nav="homepage">前往管理</button>
+                  </div>`
+            }
+          </section>
+
+          <!-- Bottom Larger Card: PVE VMs & Containers (3x2 Spacious Ring Cards) -->
+          <section class="bento-card home-pve-card">
+            <div class="home-card-head">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <h2 class="home-card-title">PVE 虚拟机与容器</h2>
+                <span class="badge badge-ok mono">运行中 ${runningCount} / ${allVms.length}</span>
+                <div class="ios-segmented" role="tablist" aria-label="PVE 状态筛选">
+                  <button type="button" class="ios-seg-btn ${pveFilter === 'all' ? 'active' : ''}" data-pve-filter="all">全部 (${allVms.length})</button>
+                  <button type="button" class="ios-seg-btn ${pveFilter === 'running' ? 'active' : ''}" data-pve-filter="running">运行中 (${runningCount})</button>
+                  <button type="button" class="ios-seg-btn ${pveFilter === 'stopped' ? 'active' : ''}" data-pve-filter="stopped">已关机 (${allVms.length - runningCount})</button>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                ${
+                  pvePages > 1
+                    ? `<div class="list-page-btns">
+                        <button type="button" class="list-page-btn" data-pve-page="${pvePage - 1}" ${pvePage <= 1 ? 'disabled' : ''} aria-label="上一页">‹</button>
+                        <span class="mono muted" style="font-size:11.5px;padding:0 5px;">${pvePage} / ${pvePages}</span>
+                        <button type="button" class="list-page-btn" data-pve-page="${pvePage + 1}" ${pvePage >= pvePages ? 'disabled' : ''} aria-label="下一页">›</button>
+                      </div>`
+                    : ''
+                }
+                <button type="button" class="btn btn-tonal btn-sm" data-home-nav="pve">全部控制 ›</button>
+              </div>
+            </div>
+
+            ${
+              pageVms.length
+                ? `<div class="home-pve-grid">
+                    ${pageVms
+                      .map((vm) => {
+                        const m = extractVmMetrics(vm);
+                        const isLxc = String(vm.type || '').toLowerCase() === 'lxc';
+                        const ip = (Array.isArray(vm.ips) && vm.ips.length ? vm.ips[0] : '') || vm.ipHint || vm.ip || '—';
+                        const uptimeSec = vm.uptimeSec ?? vm.uptime ?? 0;
+                        return `
+                          <article class="home-vm-box" data-open-pve-vm="${esc(vm.vmid)}">
+                            <div class="home-vm-head">
+                              <div class="home-vm-ident">
+                                <span class="vm-os-pill ${isLxc ? 'lxc' : 'qemu'} mono">${isLxc ? 'LXC' : 'VM'}</span>
+                                <div style="min-width:0;">
+                                  <div style="font-size:13px;font-weight:650;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(vm.name || `VM ${vm.vmid}`)}</div>
+                                  <div class="mono muted" style="font-size:10.5px;">#${esc(vm.vmid)} · ${esc(vm.node || vm._hostName || 'pve')}</div>
+                                </div>
+                              </div>
+                              <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+                                ${vm.protected ? `<span class="vm-prot-tag">保护</span>` : ''}
+                                <span class="pulse-dot ${m.running ? 'ok' : ''}" title="${m.running ? '运行中' : '已关机'}"></span>
+                              </div>
+                            </div>
+
+                            <div class="vm-rings-3">
+                              ${renderMiniRing(m.cpuPct, 'CPU', m.cpuSub)}
+                              ${renderMiniRing(m.memPct, '内存', m.memSub, m.memPct !== null && m.memPct >= 80 ? 'var(--warn)' : 'var(--indigo)', m.memTitle)}
+                              ${renderMiniRing(m.diskPct, m.diskLabel, m.diskSub, m.diskPct !== null && m.diskPct >= 85 ? 'var(--danger)' : 'var(--ok)', m.diskTitle)}
+                            </div>
+
+                            <div class="home-vm-foot">
+                              <span class="mono muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ip)} · ${esc(fmtUptimeCompact(uptimeSec))}</span>
+                              <button type="button" class="vm-quick-btn" data-pve-console="${esc(vm.vmid)}">${isLxc ? 'Shell' : 'VNC'}</button>
+                            </div>
+                          </article>
+                        `;
+                      })
+                      .join('')}
+                  </div>`
+                : `<div class="empty-state" style="padding:36px 16px;">
+                    <div class="empty-state-title">暂无匹配的 PVE 实例</div>
+                    <div class="empty-state-desc">前往「虚拟机 PVE」配置主机连接或切换筛选条件</div>
+                  </div>`
+            }
+          </section>
+        </div>
+      </div>
+    `;
+
+    // Bind all interactions strictly via addEventListener (CSP-safe)
+    hostEl.querySelectorAll('[data-home-nav]').forEach((el) => {
+      el.addEventListener('click', () => {
+        ctx.navigate(el.getAttribute('data-home-nav'));
+      });
+    });
+
+    hostEl.querySelectorAll('[data-svc-group]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeGroupId = btn.getAttribute('data-svc-group') || 'all';
+        svcPage = 1;
+        render();
+      });
+    });
+
+    hostEl.querySelectorAll('[data-svc-page]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        svcPage = Number(btn.getAttribute('data-svc-page')) || 1;
+        render();
+      });
+    });
+
+    hostEl.querySelectorAll('[data-pve-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        pveFilter = btn.getAttribute('data-pve-filter') || 'all';
+        pvePage = 1;
+        render();
+      });
+    });
+
+    hostEl.querySelectorAll('[data-pve-page]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        pvePage = Number(btn.getAttribute('data-pve-page')) || 1;
+        render();
+      });
+    });
+
+    hostEl.querySelectorAll('[data-pve-console]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const vmid = btn.getAttribute('data-pve-console');
+        ctx.navigate('pve', { vmid, openConsole: true });
+      });
+    });
+
+    hostEl.querySelectorAll('.home-svc-tile img').forEach((img) => {
+      img.addEventListener('error', () => {
+        const fb = document.createElement('span');
+        fb.className = 'home-svc-fallback';
+        fb.textContent = (img.alt || '?').slice(0, 2);
+        img.replaceWith(fb);
+      });
+    });
+
+    hostEl.querySelectorAll('[data-open-pve-vm]').forEach((card) => {
+      card.addEventListener('click', () => {
+        const vmid = card.getAttribute('data-open-pve-vm');
+        ctx.navigate('pve', { vmid });
+      });
+    });
+  }
+
+  await loadAll();
+
+  // Live clock tick (15s)
+  const clockTimer = setInterval(() => {
+    if (destroyed) return;
+    const clk = formatClock();
+    const cEl = document.getElementById('homeLiveClock');
+    const dEl = document.getElementById('homeLiveDate');
+    if (cEl) cEl.textContent = clk.time;
+    if (dEl) dEl.textContent = clk.date;
+  }, 15000);
+
+  // Foreground 8s / background 30s PVE telemetry polling
+  const poller = createPollingLoop({
+    foregroundMs: 8000,
+    backgroundMs: 30000,
+    request: async () => {
+      const next = await apiGet('/api/pve/overview');
+      if (destroyed || !next) return;
+      pveData = next;
+      if (next.summary) ctx.store.set({ pveSummary: next.summary });
+      render();
+    },
+    onError: () => {
+      // silent background refresh error
+    },
+  });
+  poller.start({ immediate: false });
+
+  return () => {
+    destroyed = true;
+    clearInterval(clockTimer);
+    poller.stop();
+  };
+}

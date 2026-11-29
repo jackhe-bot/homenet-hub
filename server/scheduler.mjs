@@ -1,4 +1,5 @@
 import { probeNodeTcp } from './adapters/vps-providers.mjs';
+import { isExpectedMissingFavicon } from './access-log-classification.mjs';
 
 const CERT_AUTO_RENEW_INTERVAL_MS = 6 * 3600 * 1000;
 const ANOMALY_INGEST_INTERVAL_MS = 5 * 60 * 1000;
@@ -126,6 +127,8 @@ export class HubScheduler {
               if (resolved.viaWaf) viaWaf = true;
             }
           }
+
+          if (isExpectedMissingFavicon({ ...item, viaWaf })) continue;
 
           const isWafAttack = statusCode === 403 && viaWaf;
           const saved = this.db.recordSecurityEvent({

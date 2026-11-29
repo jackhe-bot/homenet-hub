@@ -1,0 +1,134 @@
+[
+  {
+    "name": "Emby",
+    "icon": "/portal-icons/icon-01.png"
+  },
+  {
+    "name": "飞牛影视",
+    "icon": "/portal-icons/icon-02.png"
+  },
+  {
+    "name": "飞牛相册",
+    "icon": "/portal-icons/icon-03.png"
+  },
+  {
+    "name": "飞牛音乐",
+    "icon": "/portal-icons/icon-04.png"
+  },
+  {
+    "name": "Blinko",
+    "icon": "/portal-icons/icon-05.png"
+  },
+  {
+    "name": "Vaultwarden",
+    "icon": "/portal-icons/icon-06.png"
+  },
+  {
+    "name": "OpenList",
+    "icon": "/portal-icons/icon-07.svg"
+  },
+  {
+    "name": "MoviePilot",
+    "icon": "/portal-icons/icon-08.png"
+  },
+  {
+    "name": "GitLab",
+    "icon": "/portal-icons/icon-09.svg"
+  },
+  {
+    "name": "Gitea",
+    "icon": "/portal-icons/icon-10.png"
+  },
+  {
+    "name": "模型网关",
+    "icon": "/portal-icons/icon-11.svg"
+  },
+  {
+    "name": "模型额度",
+    "icon": "/portal-icons/icon-11.svg"
+  },
+  {
+    "name": "Halo",
+    "icon": "/portal-icons/icon-12.png"
+  },
+  {
+    "name": "Hermes Agent",
+    "icon": "/portal-icons/icon-13.svg"
+  },
+  {
+    "name": "IconHub",
+    "icon": "/portal-icons/icon-14.svg"
+  },
+  {
+    "name": "SpeedTest",
+    "icon": "/portal-icons/icon-15.png"
+  },
+  {
+    "name": "code-server",
+    "icon": "/portal-icons/icon-16.svg"
+  },
+  {
+    "name": "网络管理中心",
+    "icon": "/portal-icons/icon-17.svg"
+  },
+  {
+    "name": "私有组网",
+    "icon": "/portal-icons/icon-18.svg"
+  },
+  {
+    "name": "PVE",
+    "icon": "/portal-icons/icon-19.png"
+  },
+  {
+    "name": "OpenLucky",
+    "icon": "/portal-icons/icon-20.png"
+  },
+  {
+    "name": "网站防护",
+    "icon": "/portal-icons/icon-21.svg"
+  },
+  {
+    "name": "飞牛 NAS",
+    "icon": "/portal-icons/icon-02.png"
+  },
+  {
+    "name": "iStoreOS",
+    "icon": "/portal-icons/icon-22.png"
+  },
+  {
+    "name": "ASUS 路由器",
+    "icon": "/portal-icons/icon-23.svg"
+  },
+  {
+    "name": "Authentik",
+    "icon": "/portal-icons/icon-24.svg"
+  },
+  {
+    "name": "AdGuard Home",
+    "icon": "/portal-icons/icon-25.png"
+  },
+  {
+    "name": "VPS 监控",
+    "icon": "/portal-icons/icon-26.svg"
+  },
+  {
+    "name": "Duplicati",
+    "icon": "/portal-icons/icon-27.svg"
+  },
+  {
+    "name": "qBittorrent",
+    "icon": "/portal-icons/icon-28.png"
+  },
+  {
+    "name": "PT-Accelerator",
+    "icon": "/portal-icons/icon-29.png"
+  },
+  {
+    "name": "MinIO",
+    "icon": "/portal-icons/icon-30.svg"
+  },
+  {
+    "name": "Zerotier",
+    "icon": "/portal-icons/icon-31.png"
+  }
+]

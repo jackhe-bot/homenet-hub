@@ -1,3 +1,4 @@
+import { bindAnomalyPreviews } from '../anomaly-preview.js';
 import {paginateElements,pageInfo,pagerHtml,bindPager} from '../pagination.js';
 import { apiGet, apiPost, apiPatch, apiPut, apiDelete } from '../api.js';
 import { store } from '../state.js';
@@ -29,7 +30,7 @@ import { animateCountUps, staggerReveal } from '../effects.js';
  * ============================================================================ */
 const STORAGE_VIEW_KEY = 'homenet.openlucky.viewMode';
 const STORAGE_GROUPBY_KEY = 'homenet.openlucky.groupBy';
-const VALID_VIEW_MODES = ['dual-tables', 'wan-only', 'lan-only', 'paired', 'cards'];
+const VALID_VIEW_MODES = ['sites', 'cards'];
 const VALID_GROUP_BYS = ['flat', 'group', 'host'];
 
 function loadPref(key, allowed, fallback) {
@@ -337,6 +338,116 @@ function renderFormattedDomainHtml(domain) {
   return `<span class="ol-dom-sub">${esc(d)}</span>`;
 }
 
+const SUBDOMAIN_ICON_ALIASES = {
+  auth: ['authentik'],
+  bitwarden: ['vaultwarden', 'bitwarden'],
+  code: ['vscode', 'code-server'],
+  fn: ['fnos'],
+  git: ['folder-gitea', 'gitea'],
+  homenet: ['homenet-hub'],
+  istore: ['istoreos'],
+  lucky: ['lucky', 'openlucky'],
+  monitor: ['vps-monitor'],
+  pt: ['pt-accelerator', 'cloudflare'],
+  qb: ['qbittorrent'],
+  router: ['asus', 'asus-路由器'],
+  adguard: ['adguardhome', 'adguard'],
+};
+
+const iconIndex = {
+  byHost: new Map(),
+  bySlug: new Map(),
+  byName: new Map(),
+};
+
+function updateIconIndex(portalRes, iconhubRes) {
+  iconIndex.byHost.clear();
+  iconIndex.bySlug.clear();
+  iconIndex.byName.clear();
+
+  // Tier 1: Homepage /api/portal (authoritative domain -> icon mapping; prefer root-path service when host repeats)
+  const services = Array.isArray(portalRes?.services) ? portalRes.services : [];
+  const hostPriority = new Map();
+  for (const svc of services) {
+    const iconUrl = safeUrl(svc?.icon, { allowRelative: true });
+    if (!iconUrl) continue;
+    let host = '';
+    let pathLen = 999;
+    try {
+      const u = new URL(svc.href);
+      host = u.hostname.toLowerCase();
+      pathLen = (u.pathname === '/' || !u.pathname) && !u.search && !u.hash ? 0 : u.pathname.length + 1;
+    } catch {
+      continue;
+    }
+    if (!host) continue;
+    const prevPrio = hostPriority.has(host) ? hostPriority.get(host) : Infinity;
+    if (pathLen < prevPrio) {
+      hostPriority.set(host, pathLen);
+      iconIndex.byHost.set(host, iconUrl);
+    }
+  }
+
+  // Tier 2: IconHub /api/iconhub/icons (151+ real icons + built-in aliases)
+  const icons = Array.isArray(iconhubRes?.icons) ? iconhubRes.icons : [];
+  for (const ic of icons) {
+    const iconUrl = safeUrl(ic?.url, { allowRelative: true });
+    if (!iconUrl) continue;
+    const slug = String(ic.slug || '').trim().toLowerCase();
+    const name = String(ic.name || '').trim().toLowerCase();
+    if (slug && !iconIndex.bySlug.has(slug)) iconIndex.bySlug.set(slug, iconUrl);
+    if (name && !iconIndex.byName.has(name)) iconIndex.byName.set(name, iconUrl);
+  }
+}
+
+function resolveServiceIconUrl(title, domain) {
+  const host = String(domain || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .split('/')[0]
+    .split(':')[0];
+
+  // Tier 1: Exact Homepage host match
+  if (host && iconIndex.byHost.has(host)) {
+    return iconIndex.byHost.get(host);
+  }
+
+  // Tier 2: IconHub slug / alias / name match
+  const candidates = [];
+  if (host) {
+    const parts = host.split('.').filter(Boolean);
+    const sub = parts[0] || '';
+    if (sub) {
+      candidates.push(sub);
+      if (SUBDOMAIN_ICON_ALIASES[sub]) candidates.push(...SUBDOMAIN_ICON_ALIASES[sub]);
+    }
+    if (parts.length >= 3 && parts[1] && parts[1] !== 'jackhe') {
+      candidates.push(parts[1]);
+    }
+  }
+  const cleanTitle = String(title || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:cn|home|内网|外网)\s*[/\-·]\s*/i, '')
+    .trim();
+  if (cleanTitle) {
+    candidates.push(cleanTitle);
+    const firstWord = cleanTitle.split(/[\s/·-]+/)[0];
+    if (firstWord) {
+      candidates.push(firstWord);
+      if (SUBDOMAIN_ICON_ALIASES[firstWord]) candidates.push(...SUBDOMAIN_ICON_ALIASES[firstWord]);
+    }
+  }
+
+  for (const key of candidates) {
+    if (!key) continue;
+    if (iconIndex.bySlug.has(key)) return iconIndex.bySlug.get(key);
+    if (iconIndex.byName.has(key)) return iconIndex.byName.get(key);
+  }
+  return '';
+}
+
 function renderServiceIdentityHtml({
   title,
   rawName = '',
@@ -349,12 +460,20 @@ function renderServiceIdentityHtml({
   showDomain = true,
 }) {
   const av = getServiceAvatarSpec(title, domain);
+  const iconUrl = resolveServiceIconUrl(title, domain);
+  const fallbackMarkup = av.icon
+    ? `<span class="ol-svc-glyph">${av.icon}</span>`
+    : `<span class="ol-svc-mono">${esc(av.label)}</span>`;
   const href = safeHttpsDomainUrl(domain);
   const copyVal = href || `https://${domain}`;
   return `
     <div class="ol-cell-service">
-      <div class="ol-svc-avatar ol-svc-tone-${av.tone}" aria-hidden="true">
-        ${av.icon ? `<span class="ol-svc-glyph">${av.icon}</span>` : `<span class="ol-svc-mono">${esc(av.label)}</span>`}
+      <div class="ol-svc-avatar ${iconUrl ? 'ol-svc-avatar-has-img ' : ''}ol-svc-tone-${av.tone}" aria-hidden="true">
+        ${
+          iconUrl
+            ? `<img class="ol-svc-img" src="${esc(iconUrl)}" alt="" loading="lazy" data-ol-avatar-img="1" /><span class="ol-svc-fallback" hidden>${fallbackMarkup}</span>`
+            : fallbackMarkup
+        }
         <span class="pulse-dot ${esc(dotTone)}" ${dotAttr}></span>
       </div>
       <div class="ol-service-lines">
@@ -670,12 +789,14 @@ export async function renderView(containerEl, ctx = {}) {
   let isComposing = false;
   let segCleanup = null;
   const togglingRuleIds = new Set();
+  const togglingAccessDomains = new Set();
+  let anomalyPreviewCleanup = null;
   const togglingWafRuleIds = new Set();
   const togglingCertIds = new Set();
 
   const state = {
     activeTab: ['rules', 'waf', 'certs', 'ddns'].includes(ctx?.tab) ? ctx.tab : 'rules',
-    viewMode: loadPref(STORAGE_VIEW_KEY, VALID_VIEW_MODES, 'dual-tables'),
+    viewMode: loadPref(STORAGE_VIEW_KEY, VALID_VIEW_MODES, 'sites'),
     groupBy: loadPref(STORAGE_GROUPBY_KEY, VALID_GROUP_BYS, 'flat'),
     sortKey: 'domain', // domain | target | status | certDays
     sortDir: 'asc', // asc | desc
@@ -898,7 +1019,7 @@ export async function renderView(containerEl, ctx = {}) {
 
     return {
       servicesTotal: pairs.length,
-      rulesTotal: rules.length,
+      rulesTotal: pairs.length,
       wanTotal,
       wanEnabled,
       lanTotal,
@@ -907,11 +1028,11 @@ export async function renderView(containerEl, ctx = {}) {
       lanOnlyCount,
       wanOnlyCount,
       splitPairsCount,
-      enabledRulesCount,
-      disabledRulesCount,
-      protectedRulesCount,
-      singleSideRulesCount,
-      splitRulesCount,
+      enabledRulesCount: pairs.filter(p => p.defaultRule?.enabled || p.homeRule?.enabled).length,
+      disabledRulesCount: pairs.filter(p => !p.defaultRule?.enabled && !p.homeRule?.enabled).length,
+      protectedRulesCount: pairs.filter(isPairProtected).length,
+      singleSideRulesCount: pairs.filter(p => !p.defaultRule || !p.homeRule).length,
+      splitRulesCount: splitPairsCount,
       wanProtected,
       sanitizeCount,
       wafCount,
@@ -1247,8 +1368,18 @@ export async function renderView(containerEl, ctx = {}) {
       state.error = null;
     }
     try {
-      const res = await apiGet('/api/openlucky/overview');
+      const [overviewResult, portalResult, iconhubResult] = await Promise.allSettled([
+        apiGet('/api/openlucky/overview'),
+        apiGet('/api/portal'),
+        apiGet('/api/iconhub/icons'),
+      ]);
       if (destroyed) return;
+      if (overviewResult.status !== 'fulfilled') throw overviewResult.reason;
+      const res = overviewResult.value;
+      updateIconIndex(
+        portalResult.status === 'fulfilled' ? portalResult.value : null,
+        iconhubResult.status === 'fulfilled' ? iconhubResult.value : null
+      );
       state.data = res || {
         mode: 'demo',
         status: 'demo',
@@ -1328,7 +1459,7 @@ export async function renderView(containerEl, ctx = {}) {
             <span>
               公网 <strong class="mono" style="color:var(--ok-text);">${m.wanTotal}</strong> ·
               内网 <strong class="mono" style="color:var(--accent-text);">${m.lanTotal}</strong> ·
-              共 <strong class="mono" style="color:var(--text-secondary);">${m.servicesTotal}</strong> 个域名 / <strong class="mono" style="color:var(--text-secondary);">${m.rulesTotal}</strong> 条规则
+              共 <strong class="mono" style="color:var(--text-secondary);">${m.servicesTotal}</strong> 个站点
             </span>
             ${d.message ? `<span class="text-danger">· ${esc(d.message)}</span>` : ''}
           </div>
@@ -1370,7 +1501,7 @@ export async function renderView(containerEl, ctx = {}) {
         <!-- KPI 1: 公/内网规则概览 -->
         <div class="bento-card bento-kpi ol-kpi-card interactive reveal-item ${isAllActive ? 'is-active' : ''}" role="button" tabindex="0" data-kpi-action="reset-all" title="点击查看全部反代规则">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <span class="muted" style="font-size:12px;font-weight:500;">公网 / 内网规则</span>
+            <span class="muted" style="font-size:12px;font-weight:500;">站点访问规则</span>
             <span class="badge badge-neutral mono">${m.servicesTotal} 域名</span>
           </div>
           <div style="display:flex;align-items:baseline;gap:6px;">
@@ -1470,7 +1601,7 @@ export async function renderView(containerEl, ctx = {}) {
   function buildGroupChipsHtml() {
     const groups = getSortedGroups();
     const groupMap = getGroupMap();
-    const rules = getWebRules();
+    const rules = computePairedDomains().map(p => p.defaultRule || p.homeRule);
     const countByGroup = new Map();
     let ungroupedCount = 0;
 
@@ -1573,6 +1704,10 @@ export async function renderView(containerEl, ctx = {}) {
     const keys = [];
     if (state.groupBy !== 'group' && state.groupBy !== 'host') return keys;
 
+    if (state.viewMode === 'sites') {
+      for (const b of bucketRules(filterPairs(computePairedDomains()).map(p => p.defaultRule || p.homeRule), state.groupBy, certMap)) keys.push(`default:${state.groupBy}:${b.key}`);
+      return keys;
+    }
     if (state.viewMode === 'dual-tables' || state.viewMode === 'wan-only') {
       const wanRules = filterRulesByListener('default');
       for (const b of bucketRules(wanRules, state.groupBy, certMap)) {
@@ -1625,19 +1760,7 @@ export async function renderView(containerEl, ctx = {}) {
           <!-- Row 1: Primary View Mode Switcher + Organization Mode + Collapse All -->
           <div class="ol-toolbar-row">
             <div class="seg-control ol-seg-compact" id="ol-view-mode-seg" aria-label="规则视图模式">
-              <button type="button" class="${state.viewMode === 'dual-tables' ? 'active' : ''}" data-ol-view="dual-tables" style="display:inline-flex;align-items:center;gap:5px;">
-                <span style="width:13px;height:13px;display:inline-flex;">${ICONS.layers}</span>
-                <span>公网 / 内网双表</span>
-              </button>
-              <button type="button" class="${state.viewMode === 'wan-only' ? 'active' : ''}" data-ol-view="wan-only">
-                <span>仅公网 (default)</span>
-              </button>
-              <button type="button" class="${state.viewMode === 'lan-only' ? 'active' : ''}" data-ol-view="lan-only">
-                <span>仅内网 (home)</span>
-              </button>
-              <button type="button" class="${state.viewMode === 'paired' ? 'active' : ''}" data-ol-view="paired">
-                <span>双端对照</span>
-              </button>
+              <button type="button" class="${state.viewMode === 'sites' ? 'active' : ''}" data-ol-view="sites"><span>站点列表</span></button>
               <button type="button" class="${state.viewMode === 'cards' ? 'active' : ''}" data-ol-view="cards" style="display:inline-flex;align-items:center;gap:5px;">
                 <span style="width:12px;height:12px;display:inline-flex;">${ICONS.grid}</span>
                 <span>卡片</span>
@@ -2002,7 +2125,7 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   function renderWafToggleBtnHtml(rule, { compact = false } = {}) {
-    if (!rule?.id) return '';
+    if (!rule?.id || normalizeListener(rule) === 'home') return '';
     const isOn = Boolean(rule.viaWaf);
     const busy = togglingWafRuleIds.has(String(rule.id));
     const title = isOn
@@ -2010,12 +2133,12 @@ export async function renderView(containerEl, ctx = {}) {
       : 'WAF 未开启，点击一键零中断接入 WAF 防护（写前自动备份）';
     return `
       <button type="button"
-        class="ol-waf-pill ${isOn ? 'is-on' : 'is-off'} ${compact ? 'compact' : ''} ${busy ? 'is-busy' : ''}"
+        class="ol-waf-pill ol-waf-switch ${isOn ? 'is-on' : 'is-off'} ${compact ? 'compact' : ''} ${busy ? 'is-busy' : ''}"
         data-toggle-waf-rule="${esc(rule.id)}"
         data-waf-next="${isOn ? '0' : '1'}"
         ${busy ? 'disabled' : ''}
         aria-label="${isOn ? 'WAF已开启，点击关闭' : 'WAF未开启，点击开启'}" aria-pressed="${isOn}" title="${esc(title)}">
-        ${ICONS.shield}
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 4.5 5.2 7.5 8 9 2.8-1.5 8-4.5 8-9V6z"/>${isOn ? '<path d="m8.5 12 2.3 2.3 4.7-4.7"/>' : '<path d="M12 8v5m0 3h.01"/>'}</svg>
       </button>
     `;
   }
@@ -2136,10 +2259,22 @@ export async function renderView(containerEl, ctx = {}) {
   /* --------------------------------------------------------------------------
    * Multi-Table Renderer (Public default Table & LAN home Table)
    * -------------------------------------------------------------------------- */
+  // Independent access controls share the original table icon style.
+  function renderAccessPermissionsHtml(pair) {
+    const indicator = (rule, label, icon, side) => {
+      const enabled = Boolean(rule?.enabled);
+      const busy = togglingAccessDomains.has(pair.domain);
+      const description = `${label}${enabled ? '已允许，点击关闭' : '已关闭，点击开启'}`;
+      return `<button type="button" data-toggle-access-domain="${esc(pair.domain)}" data-access-side="${side}" ${busy ? 'disabled' : ''} aria-busy="${busy}" aria-pressed="${enabled}" class="ol-waf-pill ol-access-indicator ${enabled ? 'is-on' : 'is-off'}" aria-label="${description}" title="${description}">${icon}</button>`;
+    };
+    return `<div class="ol-cell-access" aria-label="访问权限">${indicator(pair?.defaultRule, '公网访问', ICONS.globe, 'default')}${indicator(pair?.homeRule, '内网访问', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="6" rx="1.5"/><path d="M12 9v5M5 17v-3h14v3"/><rect x="2" y="17" width="6" height="4" rx="1"/><rect x="16" y="17" width="6" height="4" rx="1"/></svg>', 'home')}</div>`;
+  }
+
   function renderSingleRuleRowHtml(rule, side, pairMap, groupMap, certMap) {
     const isHome = side === 'home';
     const domain = String(rule.domain || rule.host || '').trim().toLowerCase();
     const pair = pairMap.get(domain);
+    const siteEnabled = state.viewMode === 'sites' ? Boolean(pair?.defaultRule?.enabled || pair?.homeRule?.enabled) : rule.enabled;
     const { prefix, title } = parseDisplayName(rule.name, domain);
     const grp = resolveRuleGroup(rule, groupMap);
     const gStyle = getGroupStyle(grp.ungrouped ? '' : grp.name);
@@ -2158,7 +2293,7 @@ export async function renderView(containerEl, ctx = {}) {
     const gridCls = isHome ? 'ol-rule-grid-lan' : 'ol-rule-grid-wan';
 
     return `
-      <div class="ol-row ${gridCls} ${selected ? 'is-selected' : ''} ${rule.enabled ? '' : 'is-disabled'}"
+      <div class="ol-row ${gridCls} ${selected ? 'is-selected' : ''} ${siteEnabled ? '' : 'is-disabled'}"
         data-rule-row-id="${esc(rule.id)}" data-rule-side="${side}">
         <!-- Checkbox -->
         <label class="ol-chk-wrap" title="勾选以批量启停">
@@ -2166,7 +2301,7 @@ export async function renderView(containerEl, ctx = {}) {
         </label>
 
         <!-- Service Name & Domain -->
-        ${renderServiceIdentityHtml({title,rawName:rule.name||title,prefix,domain,dotTone:rule.enabled?'ok':'muted',dotAttr:'data-row-dot',showDomain:false})}
+        ${renderServiceIdentityHtml({title,rawName:rule.name||title,prefix,domain,dotTone:siteEnabled?'ok':'muted',dotAttr:'data-row-dot',showDomain:false})}
         <div class="ol-cell-domain ol-domain-row">
           <button type="button" class="ol-domain-copy truncate" data-copy-url="${esc(safeHttpsDomainUrl(domain)||domain)}" title="点击复制 ${esc(domain)}">${renderFormattedDomainHtml(domain)}</button>
           ${safeHttpsDomainUrl(domain)?`<a class="ol-domain-ext" href="${esc(safeHttpsDomainUrl(domain))}" target="_blank" rel="noopener noreferrer" title="打开 ${esc(domain)}">${ICONS.extLink}</a>`:''}
@@ -2195,6 +2330,8 @@ export async function renderView(containerEl, ctx = {}) {
               </div>`
         }
 
+        ${renderAccessPermissionsHtml(pair)}
+
         <!-- Service Group -->
         <div class="ol-cell-group" title="${esc(grp.name)}">
           <span style="width:7px;height:7px;border-radius:50%;background:${gStyle.color};flex-shrink:0;"></span>
@@ -2209,8 +2346,8 @@ export async function renderView(containerEl, ctx = {}) {
         <div class="ol-col-center ol-cell-hits"><button type="button" class="btn btn-ghost btn-sm" data-anomaly-host="${esc(domain)}" title="近24小时该域名已采集的异常事件，包含所有入口"><span class="ol-hits-mobile-label">近24h 异常：</span>${Number(rule.anomalyHits24h||0)} 次 ↗</button></div>
         <!-- Toggle Switch -->
         <div class="ol-cell-switch">
-          <label class="switch switch-sm" title="${rule.enabled ? '已启用，点击停用' : '已停用，点击启用'}">
-            <input type="checkbox" data-toggle-rule="${esc(rule.id)}" ${rule.enabled ? 'checked' : ''} />
+          <label class="switch switch-sm" title="${siteEnabled ? '停用此站点的公网和内网入口' : '启用此站点的公网和内网入口'}">
+            <input type="checkbox" ${state.viewMode === 'sites' ? `data-toggle-site-domain="${esc(domain)}" ${togglingAccessDomains.has(domain) ? 'disabled' : ''}` : `data-toggle-rule="${esc(rule.id)}"`} ${siteEnabled ? 'checked' : ''} />
             <span class="switch-thumb"></span>
           </label>
         </div>
@@ -2218,7 +2355,7 @@ export async function renderView(containerEl, ctx = {}) {
         <!-- Actions -->
         <div class="ol-cell-actions">
           <button type="button" class="btn btn-tonal btn-sm ol-cfg-btn"
-            data-edit-rule-domain="${esc(domain)}" data-edit-rule-side="${side}">
+            data-edit-rule-domain="${esc(domain)}" data-edit-rule-side="${normalizeListener(rule)}">
             编辑
           </button>
           ${renderRulePopoverHtml(rule, pair, side)}
@@ -2230,7 +2367,7 @@ export async function renderView(containerEl, ctx = {}) {
   function renderListenerTableCardHtml(side, allSideRules, filteredSideRules, pairMap, groupMap, certMap, collapsible = true) {
     const isHome = side === 'home';
     const isCollapsed = collapsible && state.collapsedTables.has(side);
-    const enabledCount = allSideRules.filter((r) => r.enabled).length;
+    const enabledCount = allSideRules.filter(r => state.viewMode === 'sites' ? Boolean(pairMap.get(r.domain)?.defaultRule?.enabled || pairMap.get(r.domain)?.homeRule?.enabled) : r.enabled).length;
     const isFiltered = filteredSideRules.length !== allSideRules.length;
     const gridCls = isHome ? 'ol-rule-grid-lan' : 'ol-rule-grid-wan';
 
@@ -2257,6 +2394,7 @@ export async function renderView(containerEl, ctx = {}) {
         <div>服务名称</div><div>${renderSortButtonHtml('domain', '域名')}</div>
         <div>${renderSortButtonHtml('target', '服务地址')}</div>
         <div>${isHome ? 'WAF 防护' : '安全与 WAF'}</div>
+        <div>访问权限</div>
         <div>服务分组</div>
         <div>${renderSortButtonHtml('certDays', 'SSL 证书')}</div>
         <div title="按域名聚合，包含所有入口已采集事件">异常 · 24h</div>
@@ -2289,7 +2427,7 @@ export async function renderView(containerEl, ctx = {}) {
           const secSel = secIds.filter((id) => state.selectedRuleIds.has(id)).length;
           const secAll = secIds.length > 0 && secSel === secIds.length;
           const secSome = secSel > 0 && secSel < secIds.length;
-          const secOn = b.items.filter((r) => r.enabled).length;
+          const secOn = b.items.filter(r => state.viewMode === 'sites' ? Boolean(pairMap.get(r.domain)?.defaultRule?.enabled || pairMap.get(r.domain)?.homeRule?.enabled) : r.enabled).length;
 
           return `
             <div class="ol-subsec ${secCollapsed ? 'is-collapsed' : ''}" data-subsec-key="${esc(secKey)}">
@@ -2328,8 +2466,8 @@ export async function renderView(containerEl, ctx = {}) {
           <div class="ol-table-head-left">
             <span class="ol-table-badge ${isHome ? 'lan' : 'wan'}">
               <span style="width:14px;height:14px;display:inline-flex;">${isHome ? ICONS.home : ICONS.globe}</span>
-              <span>${isHome ? '内网反代规则' : '公网反代规则'}</span>
-              <span class="ol-table-listener-pill">${isHome ? 'home' : 'default'}</span>
+              <span>${state.viewMode === 'sites' ? '站点访问规则' : isHome ? '内网反代规则' : '公网反代规则'}</span>
+              ${state.viewMode === 'sites' ? '' : `<span class="ol-table-listener-pill">${isHome ? 'home' : 'default'}</span>`}
             </span>
             <span class="ol-table-stats">
               ${
@@ -2343,7 +2481,7 @@ export async function renderView(containerEl, ctx = {}) {
           <div class="ol-table-head-right" data-stop-toggle>
             <button type="button" class="btn btn-tonal btn-sm" data-add-side-rule="${side}" style="height:28px;padding:0 10px;font-size:12px;">
               ${ICONS.plus}
-              <span>新增${isHome ? '内网' : '公网'}规则</span>
+              <span>${state.viewMode === 'sites' ? '新增站点' : `新增${isHome ? '内网' : '公网'}规则`}</span>
             </button>
             ${collapsible ? `<button type="button" class="btn btn-ghost btn-icon btn-sm" data-toggle-table="${side}" title="${isCollapsed ? '展开表格' : '折叠表格'}" style="width:28px;height:28px;"><span class="ol-chevron">${ICONS.chevronDown}</span></button>` : ''}
           </div>
@@ -2452,12 +2590,14 @@ export async function renderView(containerEl, ctx = {}) {
                           : renderRuleTargetHtml(home)
                   }
                   <div class="ol-entry-meta-row">
-                    ${renderWafToggleBtnHtml(home, { compact: true })}
+                    ${home ? '<span class="muted" style="font-size:11px;">内网直连</span>' : ''}
                   </div>
                 </div>`
               : `<button type="button" class="ol-add-side-btn" data-quick-complete-domain="${esc(pair.domain)}" data-quick-complete-side="home">+ 补内网</button>`
           }
         </div>
+
+        ${renderAccessPermissionsHtml(pair)}
 
         <!-- Cert -->
         <div class="ol-cell-cert">
@@ -2492,6 +2632,7 @@ export async function renderView(containerEl, ctx = {}) {
             <div>${renderSortButtonHtml('domain', '服务与域名')}</div>
             <div>公网 default</div>
             <div>内网 home</div>
+            <div>访问权限</div>
             <div>${renderSortButtonHtml('certDays', 'SSL 证书')}</div>
             <div class="ol-col-right">${renderSortButtonHtml('status', '操作')}</div>
           </div>
@@ -2517,6 +2658,7 @@ export async function renderView(containerEl, ctx = {}) {
           <div>服务与域名</div>
           <div>公网 default</div>
           <div>内网 home</div>
+          <div>访问权限</div>
           <div>SSL 证书</div>
           <div class="ol-col-right">操作</div>
         </div>
@@ -2640,6 +2782,7 @@ export async function renderView(containerEl, ctx = {}) {
   function renderServiceCardHtml(pair) {
     const { prefix, title } = parseDisplayName(pair.defaultRule?.name || pair.homeRule?.name || '', pair.domain);
     const gStyle = getGroupStyle(pair.ungrouped ? '' : pair.groupName, pair.domain || title);
+    const cardIconUrl = resolveServiceIconUrl(title, pair.domain);
     const rulesPresent = [pair.defaultRule, pair.homeRule].filter(Boolean);
     const enabledCount = rulesPresent.filter((r) => r.enabled).length;
     const allOff = rulesPresent.length > 0 && enabledCount === 0;
@@ -2651,8 +2794,12 @@ export async function renderView(containerEl, ctx = {}) {
         style="display:flex;flex-direction:column;gap:11px;padding:15px;${allOff ? 'opacity:0.74;' : ''}">
         <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
           <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
-            <div class="icon-tile" style="width:38px;height:38px;border-radius:11px;display:grid;place-items:center;flex-shrink:0;background:${gStyle.bg};color:${gStyle.color};border:1px solid ${gStyle.border};">
-              <span style="width:18px;height:18px;display:inline-flex;">${gStyle.icon}</span>
+            <div class="icon-tile ol-svc-avatar ${cardIconUrl ? 'ol-svc-avatar-has-img' : ''}" style="width:38px;height:38px;border-radius:11px;display:grid;place-items:center;flex-shrink:0;background:${gStyle.bg};color:${gStyle.color};border:1px solid ${gStyle.border};">
+              ${
+                cardIconUrl
+                  ? `<img class="ol-svc-img" src="${esc(cardIconUrl)}" alt="" loading="lazy" data-ol-avatar-img="1" /><span class="ol-svc-fallback" hidden><span style="width:18px;height:18px;display:inline-flex;">${gStyle.icon}</span></span>`
+                  : `<span style="width:18px;height:18px;display:inline-flex;">${gStyle.icon}</span>`
+              }
             </div>
             <div style="min-width:0;flex:1;">
               <div style="display:flex;align-items:center;gap:6px;min-width:0;">
@@ -2719,6 +2866,12 @@ export async function renderView(containerEl, ctx = {}) {
       state.groupFilter !== 'all' ||
       state.scenarioFilter !== 'all' ||
       Boolean(state.certFilter);
+
+    if (state.viewMode === 'sites') {
+      const all = allPairs.map(p => p.defaultRule || p.homeRule);
+      const filtered = filterPairs(allPairs).map(p => p.defaultRule || p.homeRule);
+      return renderListenerTableCardHtml('default', all, filtered, pairMap, groupMap, certMap, false);
+    }
 
     if (state.viewMode === 'dual-tables' || state.viewMode === 'wan-only' || state.viewMode === 'lan-only') {
       const allWan = allRules.filter((r) => normalizeListener(r) === 'default');
@@ -3105,7 +3258,7 @@ export async function renderView(containerEl, ctx = {}) {
                   }
                 </div>
                 <div class="muted" style="font-size:12.5px;">
-                  按每条反代规则独立开关 WAF 防护：开启时先同步 WAF 路由再切换 OpenLucky 目标，关闭时先切回直连再移除 WAF 路由，全程写前自动快照零中断。
+                  仅公网规则支持独立开关 WAF 防护，内网保持直连：开启时先同步 WAF 路由再切换 OpenLucky 目标，关闭时先切回直连再移除 WAF 路由，全程写前自动快照零中断。
                 </div>
                 ${waf.message ? `<div class="text-danger" style="font-size:12px;">⚠ ${esc(waf.message)}</div>` : ''}
               </div>
@@ -3150,8 +3303,8 @@ export async function renderView(containerEl, ctx = {}) {
             </div>
             <div class="ol-waf-stat-tile">
               <span class="muted" style="font-size:11.5px;">WAF 监听入口</span>
-              <div class="mono truncate" style="font-size:11.5px;color:var(--text-secondary);margin-top:3px;" title="公网：${esc(waf.defaultUpstream || '—')} / 内网：${esc(waf.homeUpstream || '—')}">
-                ${esc(shortTarget(waf.defaultUpstream))} / ${esc(shortTarget(waf.homeUpstream))}
+              <div class="mono truncate" style="font-size:11.5px;color:var(--text-secondary);margin-top:3px;" title="公网：${esc(waf.defaultUpstream || '—')}">
+                ${esc(shortTarget(waf.defaultUpstream))}
               </div>
             </div>
           </div>
@@ -3160,7 +3313,7 @@ export async function renderView(containerEl, ctx = {}) {
         <!-- Dual Listener Protected Route Lists -->
         <div class="ol-tables-stack">
           ${renderWafListenerCard('default', wanEntries)}
-          ${renderWafListenerCard('home', lanEntries)}
+
         </div>
       </div>
     `;
@@ -3527,8 +3680,32 @@ export async function renderView(containerEl, ctx = {}) {
    * Stage Event Bindings
    * -------------------------------------------------------------------------- */
   function bindStageEvents(stageEl) {
+    anomalyPreviewCleanup?.();
+    anomalyPreviewCleanup = bindAnomalyPreviews(stageEl);
+    stageEl.querySelectorAll('[data-toggle-access-domain]').forEach(button => button.addEventListener('click', async event => {
+      event.stopPropagation();
+      const domain = button.dataset.toggleAccessDomain;
+      const side = button.dataset.accessSide;
+      if (togglingAccessDomains.has(domain)) return;
+      const pair = computePairedDomains().find(p => p.domain === domain);
+      const rule = side === 'home' ? pair?.homeRule : pair?.defaultRule;
+      if (!rule) { openRouteDrawer({pair, completeSide:side, focusSide:side}); return; }
+      await saveSiteAccess(pair, { [side === 'home' ? 'lanEnabled' : 'publicEnabled']: !rule.enabled });
+    }));
+
     stageEl.querySelectorAll('[data-anomaly-host]').forEach(b=>b.addEventListener('click',()=>{
       sessionStorage.setItem('homenet.logHost',b.dataset.anomalyHost);location.hash='/logs';
+    }));
+    stageEl.querySelectorAll('[data-toggle-site-domain]').forEach(input => input.addEventListener('change', () => {
+      const pair = computePairedDomains().find(p => p.domain === input.dataset.toggleSiteDomain);
+      if (!pair) return;
+      const current = Boolean(pair.defaultRule?.enabled || pair.homeRule?.enabled);
+      const next = input.checked;
+      input.checked = current;
+      saveSiteAccess(pair, {
+        ...(pair.defaultRule ? {publicEnabled:next} : {}),
+        ...(pair.homeRule ? {lanEnabled:next} : {}),
+      });
     }));
     bindPopoverMenus(stageEl);
 
@@ -4045,6 +4222,25 @@ export async function renderView(containerEl, ctx = {}) {
   /* --------------------------------------------------------------------------
    * Write Operations: WAF Toggle, Cert Policy/Auto-Renew, Backup & Delete
    * -------------------------------------------------------------------------- */
+  async function saveSiteAccess(pair, changes) {
+    const domain = pair.domain;
+    if (togglingAccessDomains.has(domain)) return;
+    const site = state.data?.sites?.find(s => s.domain === domain);
+    togglingAccessDomains.add(domain);
+    renderStage();
+    try {
+      await apiPatch(`/api/openlucky/sites/${encodeURIComponent(domain)}`, { ...changes, ...(site?.revision ? {revision:site.revision} : {}) });
+      toast(`${domain} 访问权限已保存`, 'ok');
+      await fetchOverview(true);
+    } catch (error) {
+      toast(error?.message || '保存失败，访问状态未修改', 'danger');
+      await fetchOverview(true);
+    } finally {
+      togglingAccessDomains.delete(domain);
+      if (!destroyed) renderStage();
+    }
+  }
+
   async function toggleRuleWaf(ruleId, enableWaf, { onAfterSuccess } = {}) {
     const id = String(ruleId || '');
     if (!id || togglingWafRuleIds.has(id)) return null;
@@ -4302,7 +4498,7 @@ export async function renderView(containerEl, ctx = {}) {
     const initPreset = initHasDefault && initHasHome ? 'both' : initHasHome ? 'home' : 'default';
 
     const renderDrawerWafBarHtml = (rule, side) => {
-      if (!rule?.id) return '';
+      if (!rule?.id || side === 'home') return '';
       const isOn = Boolean(rule.viaWaf);
       const busy = togglingWafRuleIds.has(String(rule.id));
       const realUp = rule.wafRealUpstream || '';
@@ -4322,12 +4518,13 @@ export async function renderView(containerEl, ctx = {}) {
             </div>
           </div>
           <button type="button"
-            class="ol-waf-pill ${isOn ? 'is-on' : 'is-off'} ${busy ? 'is-busy' : ''}"
+            class="ol-waf-pill ol-waf-switch ${isOn ? 'is-on' : 'is-off'} ${busy ? 'is-busy' : ''}"
+            aria-pressed="${isOn}" aria-label="${isOn ? '关闭 WAF 防护' : '开启 WAF 防护'}" title="${isOn ? '关闭 WAF 防护' : '开启 WAF 防护'}"
             data-drawer-toggle-waf="${esc(rule.id)}"
             data-drawer-waf-side="${side}"
             data-drawer-waf-next="${isOn ? '0' : '1'}"
             ${busy ? 'disabled' : ''}>
-            ${busy ? '切换中…' : isOn ? '🛡 关闭 WAF' : '🛡 开启 WAF'}
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 4.5 5.2 7.5 8 9 2.8-1.5 8-4.5 8-9V6z"/>${isOn ? '<path d="m8.5 12 2.3 2.3 4.7-4.7"/>' : '<path d="M12 8v5m0 3h.01"/>'}</svg>
           </button>
         </div>
       `;
@@ -4405,7 +4602,7 @@ export async function renderView(containerEl, ctx = {}) {
         </div>
 
         <div id="ol-home-fields" style="display:flex;flex-direction:column;gap:8px;">
-          <div id="ol-drawer-waf-slot-home">${renderDrawerWafBarHtml(existingHome, 'home')}</div>
+          <div class="muted" style="font-size:11.5px;">内网直接连接服务，不经过 WAF</div>
 
           <div class="field" id="ol-home-target-wrap">
             <label>内网目标地址 *</label>
@@ -4782,15 +4979,14 @@ export async function renderView(containerEl, ctx = {}) {
               : homeTarget;
 
           const renderLane = (icon, label, active, exists, midText, targetUrl) => `
-            <div style="display:flex;align-items:center;gap:7px;font-size:11.5px;flex-wrap:wrap;${active ? '' : 'opacity:0.45;'}">
-              <span style="min-width:56px;font-weight:600;color:${active ? 'var(--text-primary)' : 'var(--text-muted)'};">${icon} ${label}</span>
-              <span class="mono" style="color:var(--text-primary);">https://${esc(dom)}</span>
-              <span class="muted">→</span>
-              <span style="padding:2px 8px;border-radius:999px;font-size:10.5px;border:1px ${active ? 'solid var(--border-strong)' : 'dashed var(--border-strong)'};background:var(--bg-card);color:var(--text-secondary);">
-                ${esc(active ? midText : exists ? '已停用' : '未配置')}
-              </span>
-              <span class="muted">→</span>
-              <span class="mono" style="color:${active ? 'var(--accent)' : 'var(--text-muted)'};">🎯 ${esc(active ? shortTarget(targetUrl) || '待填服务地址' : '—')}</span>
+            <div class="ol-flow-lane ${active ? '' : 'is-off'}">
+              <span class="ol-flow-label">${icon} ${label}</span>
+              <span class="ol-flow-domain mono" title="https://${esc(dom)}">https://${esc(dom)}</span>
+              <div class="ol-flow-chain">
+                <span class="ol-flow-via" title="${esc(active ? midText : exists ? '已停用' : '未配置')}">${esc(active ? midText : exists ? '已停用' : '未配置')}</span>
+                <span class="ol-flow-arrow" aria-hidden="true">→</span>
+                <span class="ol-flow-target mono" title="${esc(targetUrl || '')}">${esc(active ? shortTarget(targetUrl) || '待填服务地址' : '—')}</span>
+              </div>
             </div>
           `;
 
@@ -5047,10 +5243,23 @@ export async function renderView(containerEl, ctx = {}) {
   void openModal;
   void closeModal;
 
+  const onAvatarError = (ev) => {
+    const img = ev.target;
+    if (!(img instanceof HTMLImageElement) || img.dataset.olAvatarImg !== '1') return;
+    img.hidden = true;
+    const box = img.closest('.ol-svc-avatar');
+    box?.classList.remove('ol-svc-avatar-has-img');
+    const fb = box?.querySelector('.ol-svc-fallback');
+    if (fb) fb.hidden = false;
+  };
+  containerEl.addEventListener('error', onAvatarError, true);
+
   await fetchOverview(false);
 
   return () => {
     destroyed = true;
+    containerEl.removeEventListener('error', onAvatarError, true);
+    anomalyPreviewCleanup?.();
     if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
     if (typeof segCleanup === 'function') {
       try {

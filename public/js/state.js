@@ -4,11 +4,35 @@
 
 import { apiGet } from './api.js';
 
-const VALID_VIEWS = new Set(['overview', 'vps-sub', 'mesh', 'openlucky', 'pve', 'logs', 'settings']);
+const VIEW_ALIASES = {
+  services: 'homepage',
+  portal: 'home',
+  icons: 'iconhub',
+};
+
+const VALID_VIEWS = new Set([
+  'home',
+  'homepage',
+  'iconhub',
+  'overview',
+  'pve',
+  'vps-sub',
+  'mesh',
+  'openlucky',
+  'logs',
+  'settings',
+]);
+
+export function normalizeViewName(raw) {
+  const key = String(raw || '').replace(/^#\/?/, '').split('?')[0].trim().toLowerCase();
+  const mapped = VIEW_ALIASES[key] || key;
+  return VALID_VIEWS.has(mapped) ? mapped : 'home';
+}
 
 function readInitialView() {
-  const hash = (window.location.hash || '').replace(/^#\/?/, '').split('?')[0].trim();
-  return VALID_VIEWS.has(hash) ? hash : 'overview';
+  const hash = (window.location.hash || '').trim();
+  if (!hash) return 'home';
+  return normalizeViewName(hash);
 }
 
 let state = {
@@ -17,11 +41,22 @@ let state = {
   setupRequired: false,
   user: null,
   oidc: { enabled: false, providerName: 'SSO', loginUrl: '/auth/oidc/login' },
-  app: { name: 'HomeNet Hub', version: '1.0.0', baseUrl: '', openluckyPublicUrl: '', headplanePublicUrl: '', pvePublicUrl: '', demoMode: false },
+  app: {
+    name: 'HomeNet Hub',
+    version: '1.0.0',
+    baseUrl: '',
+    openluckyPublicUrl: '',
+    headplanePublicUrl: '',
+    pvePublicUrl: '',
+    demoMode: false,
+  },
   currentView: readInitialView(),
+  routeParams: null,
   overview: null,
   overviewLoading: false,
   pveSummary: null,
+  portalSummary: null,
+  iconhubSummary: null,
   sidebarCollapsed: localStorage.getItem('homenet.sidebarCollapsed') === '1',
 };
 
@@ -52,17 +87,22 @@ export const store = {
     return () => listeners.delete(fn);
   },
 
-  navigate(view) {
-    const target = VALID_VIEWS.has(view) ? view : 'overview';
-    if (window.location.hash !== `#/${target}`) {
-      window.location.hash = `#/${target}`;
+  consumeRouteParams() {
+    const p = state.routeParams;
+    if (p !== null) {
+      state = { ...state, routeParams: null };
     }
-    if (state.currentView !== target) {
-      state = { ...state, currentView: target };
-      emit();
-    } else {
-      emit();
+    return p;
+  },
+
+  navigate(view, params = null) {
+    const target = normalizeViewName(view);
+    const nextHash = `#/${target}`;
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
     }
+    state = { ...state, currentView: target, routeParams: params || null };
+    emit();
   },
 };
 

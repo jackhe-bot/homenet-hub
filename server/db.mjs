@@ -2068,6 +2068,7 @@ export class HubDatabase {
     retentionTier = 'all',
     search = '',
     host = '',
+    statusCode = '',
     limit = 200,
     page = 1,
   } = {}) {
@@ -2185,6 +2186,11 @@ export class HubDatabase {
     }
 
     if(host){where.push('lower(host) = ?');params.push(String(host).toLowerCase());}
+    const parsedStatusCode = statusCode !== '' && statusCode !== null && statusCode !== undefined ? Number(statusCode) : NaN;
+    if (Number.isInteger(parsedStatusCode) && parsedStatusCode > 0) {
+      where.push('status_code = ?');
+      params.push(parsedStatusCode);
+    }
     const q = String(search || '').trim();
     if (q) {
       const like = `%${q.toLowerCase()}%`;

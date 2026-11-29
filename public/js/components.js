@@ -715,3 +715,60 @@ export function bindPopoverMenus(rootEl = document) {
     });
   });
 }
+
+/* ============================================================================
+ * iOS Rich Tooltip Binder (Replaces plain native title attributes)
+ * ============================================================================ */
+let richTooltipEl = null;
+
+function ensureRichTooltip() {
+  if (!richTooltipEl) {
+    richTooltipEl = document.createElement('div');
+    richTooltipEl.id = 'iosRichTooltip';
+    richTooltipEl.className = 'ios-rich-tooltip';
+    richTooltipEl.setAttribute('role', 'tooltip');
+    document.body.appendChild(richTooltipEl);
+  }
+  return richTooltipEl;
+}
+
+export function hideRichTooltip() {
+  if (richTooltipEl) richTooltipEl.classList.remove('visible');
+}
+
+export function showRichTooltip(anchor, { title = '', body = '', badge = '' } = {}) {
+  if (!anchor || (!title && !body)) return;
+  const tip = ensureRichTooltip();
+  tip.innerHTML = `
+    ${title ? `<div class="ios-rich-tooltip-title"><span>${esc(title)}</span>${badge ? `<span class="badge badge-info">${esc(badge)}</span>` : ''}</div>` : ''}
+    ${body ? `<div class="ios-rich-tooltip-body">${esc(body)}</div>` : ''}
+  `;
+  const r = anchor.getBoundingClientRect();
+  tip.style.left = '-9999px';
+  tip.style.top = '-9999px';
+  tip.classList.add('visible');
+  const tw = tip.offsetWidth || 260;
+  const th = tip.offsetHeight || 72;
+  const left = Math.max(12, Math.min(window.innerWidth - tw - 12, r.left + r.width / 2 - tw / 2));
+  const top = r.top - th - 10 > 12 ? r.top - th - 10 : Math.min(window.innerHeight - th - 12, r.bottom + 10);
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+}
+
+export function bindRichTooltips(rootEl = document) {
+  if (!rootEl) return;
+  rootEl.querySelectorAll('[data-rich-tip]').forEach((el) => {
+    if (el.dataset.richTipBound === '1') return;
+    el.dataset.richTipBound = '1';
+    const open = () =>
+      showRichTooltip(el, {
+        title: el.dataset.richTipTitle || '',
+        body: el.dataset.richTip || '',
+        badge: el.dataset.richTipBadge || '',
+      });
+    el.addEventListener('mouseenter', open);
+    el.addEventListener('mouseleave', hideRichTooltip);
+    el.addEventListener('focus', open);
+    el.addEventListener('blur', hideRichTooltip);
+  });
+}

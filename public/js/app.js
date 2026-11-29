@@ -1,14 +1,23 @@
-import {installUnifiedSelects} from './unified-select.js';
 /**
- * HomeNet Hub — Main Application Shell, Router, Theme Manager, Spotlight & Lifecycle
+ * HomeNet Hub — Apple iOS / macOS Sequoia Floating Liquid Glass Shell, Router,
+ * 2-Level Grouped Sidebar, Theme Manager, Spotlight & View Lifecycle
  */
 
+import { installUnifiedSelects } from './unified-select.js';
 import { apiPost } from './api.js';
-import { store, refreshAuth, refreshOverview } from './state.js';
-import { esc, safeUrl, toast, closeDrawer, closeModal, skeletonCardsHtml } from './components.js';
+import { store, normalizeViewName, refreshAuth, refreshOverview } from './state.js';
+import {
+  esc,
+  toast,
+  closeDrawer,
+  closeModal,
+  hideRichTooltip,
+  skeletonCardsHtml,
+} from './components.js';
 import { renderAuthView } from './views/auth.js';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
+const GROUP_COLLAPSE_KEY = 'homenet.navGroupCollapsed';
 
 export function getTheme() {
   const cur = document.documentElement.dataset.theme;
@@ -35,62 +44,141 @@ export function toggleTheme() {
 
 const SUN_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
 const MOON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
+const CHEVRON_SVG = `<svg class="nav-group-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
 
-const NAV_ITEMS = [
+const HOME_NAV_ITEM = {
+  id: 'home',
+  groupTitle: '主面板',
+  label: '首页',
+  desc: '常用服务快捷入口、PVE 虚拟机实时监控与全网健康摘要',
+  icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>`,
+};
+
+const NAV_GROUPS = [
   {
-    id: 'overview',
-    label: '总览大盘',
-    desc: '全链路拓扑、流量趋势与统一告警',
-    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/></svg>`,
+    id: 'portal-assets',
+    title: '导航与图标',
+    tone: 'teal',
+    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/><circle cx="17.5" cy="17.5" r="3.5"/></svg>`,
+    items: [
+      {
+        id: 'homepage',
+        label: 'Homepage 管理',
+        desc: '卡片化管理门户分组、快捷服务入口、首页槽位与反代导入',
+        icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><line x1="9" y1="4" x2="9" y2="20"/><line x1="13" y1="9" x2="17" y2="9"/><line x1="13" y1="13" x2="17" y2="13"/></svg>`,
+      },
+      {
+        id: 'iconhub',
+        label: 'IconHub 图标库',
+        desc: '自托管图标资产库、上传与远程导入、/i/:slug 直链分发与绑定',
+        icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5l2.5-3 2 2.5 2.5-3.5 2 4H8.5z"/><circle cx="9.5" cy="9" r="1.2"/></svg>`,
+      },
+    ],
   },
   {
-    id: 'vps-sub',
-    label: '节点与订阅',
-    desc: 'VPS 代理节点探针、配额与 Clash 订阅分发',
-    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>`,
+    id: 'net-compute',
+    title: '网络与计算',
+    tone: 'purple',
+    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><circle cx="6" cy="7" r="1"/><circle cx="6" cy="17" r="1"/></svg>`,
+    items: [
+      {
+        id: 'overview',
+        label: '网络总览',
+        desc: '全链路双平面拓扑、24h/7d 流量趋势、告警与审计时间线',
+        icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/></svg>`,
+      },
+      {
+        id: 'pve',
+        label: '虚拟机 PVE',
+        desc: 'Proxmox VE 多主机管理、VM/LXC 电源、存储、备份、运维与原生控制台',
+        icon: `<svg class="pve-brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="m5 4 14 16M19 4 5 20M3 4l8 8-8 8M21 4l-8 8 8 8"/></svg>`,
+      },
+      {
+        id: 'vps-sub',
+        label: '订阅与规则',
+        desc: 'VPS 节点探针、配额、Clash 订阅分发与 35 类分流规则工坊',
+        icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>`,
+      },
+      {
+        id: 'mesh',
+        label: '组网 Mesh',
+        desc: 'Headscale / Tailscale 设备拓扑、路由审批、Split DNS 与密钥',
+        icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg>`,
+      },
+    ],
   },
   {
-    id: 'mesh',
-    label: '私有组网 Mesh',
-    desc: 'Headscale / Tailscale 设备、路由审批与 Pre-Auth Key',
-    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg>`,
+    id: 'gateway-sec',
+    title: '网关与安全',
+    tone: 'green',
+    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>`,
+    items: [
+      {
+        id: 'openlucky',
+        label: '反代与证书',
+        desc: 'OpenLucky 公网/内网配对规则、WAF 零中断联动、SSL 与快照',
+        icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M2 12h20"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>`,
+      },
+      {
+        id: 'logs',
+        label: '异常与日志',
+        desc: 'WAF 攻击永久存档、反代 4xx/5xx 异常、主机洞察与操作审计',
+        icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M7.5 12h2.2l1.3-2.6 2 5.2 1.3-2.6h2.2"/></svg>`,
+      },
+    ],
   },
   {
-    id: 'openlucky',
-    label: '反代与证书',
-    desc: 'OpenLucky 双监听配对规则、TLS 证书与自动快照',
-    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>`,
-  },
-  {
-    id: 'pve',
-    label: '虚拟机 PVE',
-    desc: 'Proxmox VE 多主机管理、VM/LXC 电源、快照与原生 VNC 控制台',
-    icon: `<svg class="pve-brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="m5 4 14 16M19 4 5 20M3 4l8 8-8 8M21 4l-8 8 8 8"/></svg>`,
-  },
-  {
-    id: 'logs',
-    label: '异常与安全日志',
-    desc: 'WAF 攻击永久存档、反代 4xx/5xx 异常、节点掉线与 7 天滚动日志中心',
-    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M7.5 12h2.2l1.3-2.6 2 5.2 1.3-2.6h2.2"/></svg>`,
-  },
-  {
-    id: 'settings',
-    label: '系统设置',
-    desc: '外观主题、管理员安全、OIDC、Webhook 与审计日志',
-    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+    id: 'system-cfg',
+    title: '系统设置',
+    tone: 'amber',
+    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+    items: [
+      {
+        id: 'settings',
+        label: '账号与集成',
+        desc: '外观主题、管理员安全、OIDC、Webhook 与脱敏导出',
+        icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12a4 4 0 1 0-4-4 4 4 0 0 0 4 4z"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>`,
+      },
+    ],
   },
 ];
 
+const ALL_NAV_ITEMS = [
+  HOME_NAV_ITEM,
+  ...NAV_GROUPS.flatMap((g) => g.items.map((item) => ({ ...item, groupId: g.id, groupTitle: g.title }))),
+];
+
 const VIEW_LOADERS = {
+  home: () => import('./views/home.js'),
+  homepage: () => import('./views/homepage.js'),
+  iconhub: () => import('./views/iconhub.js'),
   overview: () => import('./views/overview.js'),
+  pve: () => import('./views/pve.js'),
   'vps-sub': () => import('./views/vps-sub.js'),
   mesh: () => import('./views/mesh.js'),
   openlucky: () => import('./views/openlucky.js'),
-  pve: () => import('./views/pve.js'),
   logs: () => import('./views/logs.js'),
   settings: () => import('./views/settings.js'),
 };
 
+function readCollapsedGroups() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(GROUP_COLLAPSE_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveCollapsedGroups(map) {
+  try {
+    localStorage.setItem(GROUP_COLLAPSE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+let collapsedGroups = readCollapsedGroups();
 let shellMounted = false;
 let currentCleanup = null;
 let authCleanup = null;
@@ -133,15 +221,12 @@ function openCommandPalette() {
 
   const isDark = getTheme() === 'dark';
 
-  const openluckyExtUrl = '/native/openlucky/';
-  const pveExtUrl = '/native/pve/';
-
   const actions = [
-    ...NAV_ITEMS.map((item) => ({
+    ...ALL_NAV_ITEMS.map((item) => ({
       id: `nav:${item.id}`,
       title: `前往 ${item.label}`,
       sub: item.desc,
-      tag: 'VIEW',
+      tag: item.groupTitle || 'VIEW',
       run: () => store.navigate(item.id),
     })),
     {
@@ -164,24 +249,20 @@ function openCommandPalette() {
         toast(next === 'dark' ? '已切换至深色外观' : '已切换至浅色外观', 'info');
       },
     },
-    ...(openluckyExtUrl
-      ? [{
-          id: 'ext:openlucky',
-          title: '打开 OpenLucky 原生控制台',
-          sub: openluckyExtUrl,
-          tag: 'EXTERNAL ↗',
-          run: () => window.open(openluckyExtUrl, '_blank', 'noopener,noreferrer'),
-        }]
-      : []),
-    ...(pveExtUrl
-      ? [{
-          id: 'ext:pve',
-          title: '打开 PVE 原生管理面板',
-          sub: pveExtUrl,
-          tag: 'EXTERNAL ↗',
-          run: () => window.open(pveExtUrl, '_blank', 'noopener,noreferrer'),
-        }]
-      : []),
+    {
+      id: 'ext:pve',
+      title: '打开 PVE 原生管理面板',
+      sub: '/native/pve/',
+      tag: 'NATIVE ↗',
+      run: () => window.open('/native/pve/', '_blank', 'noopener,noreferrer'),
+    },
+    {
+      id: 'ext:openlucky',
+      title: '打开 OpenLucky 原生控制台',
+      sub: '/native/openlucky/',
+      tag: 'NATIVE ↗',
+      run: () => window.open('/native/openlucky/', '_blank', 'noopener,noreferrer'),
+    },
     {
       id: 'act:refresh',
       title: '刷新当前视图与遥测数据',
@@ -209,7 +290,7 @@ function openCommandPalette() {
       <div class="cmd-box" role="dialog" aria-modal="true" aria-label="Spotlight 快捷命令">
         <div class="cmd-input-row">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input id="cmdSearchInput" type="text" placeholder="搜索模块、主题或操作…" aria-label="搜索模块、主题或快捷操作" autocomplete="off" />
+          <input id="cmdSearchInput" type="text" placeholder="搜索模块、服务、图标或操作…" aria-label="搜索模块、主题或快捷操作" autocomplete="off" />
           <span class="kbd">ESC</span>
         </div>
         <div class="cmd-list" id="cmdList"></div>
@@ -226,7 +307,9 @@ function openCommandPalette() {
       listEl.innerHTML = `<div style="padding:22px;text-align:center;color:var(--text-muted);font-size:12.5px;">没有匹配的命令</div>`;
       return;
     }
-    listEl.innerHTML = filtered.map((item, idx) => `
+    listEl.innerHTML = filtered
+      .map(
+        (item, idx) => `
       <button type="button" class="cmd-item ${idx === selectedIdx ? 'selected' : ''}" data-cmd-idx="${idx}">
         <div class="cmd-item-left">
           <div>
@@ -236,7 +319,9 @@ function openCommandPalette() {
         </div>
         <span class="kbd">${esc(item.tag)}</span>
       </button>
-    `).join('');
+    `
+      )
+      .join('');
 
     listEl.querySelectorAll('[data-cmd-idx]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -251,7 +336,12 @@ function openCommandPalette() {
   input?.addEventListener('input', () => {
     const q = input.value.trim().toLowerCase();
     filtered = q
-      ? actions.filter((a) => a.title.toLowerCase().includes(q) || a.sub.toLowerCase().includes(q) || a.tag.toLowerCase().includes(q))
+      ? actions.filter(
+          (a) =>
+            a.title.toLowerCase().includes(q) ||
+            a.sub.toLowerCase().includes(q) ||
+            a.tag.toLowerCase().includes(q)
+        )
       : actions;
     selectedIdx = 0;
     renderList();
@@ -296,22 +386,23 @@ async function handleLogout() {
   closeDrawer(true);
   closeModal(true);
   closeCommandPalette();
+  hideRichTooltip();
   shellMounted = false;
   renderedViewKey = null;
   runCleanup(currentCleanup);
   currentCleanup = null;
   store.set({ authenticated: false, user: null, overview: null });
-  await installUnifiedSelects();
-bootstrap();
+  installUnifiedSelects();
+  bootstrap();
 }
 
 /* ============================================================================
- * Shell Rendering & Updates (Floating Sequoia Sidebar + Clean Floating Topbar)
+ * Shell Rendering (Floating iOS Liquid Glass 2-Level Sidebar + Floating Topbar)
  * ============================================================================ */
 function buildShellHtml(state) {
   const user = state.user || {};
   const username = user.username || 'admin';
-  const navItem = NAV_ITEMS.find((i) => i.id === state.currentView) || NAV_ITEMS[0];
+  const activeItem = ALL_NAV_ITEMS.find((i) => i.id === state.currentView) || HOME_NAV_ITEM;
   const isDark = getTheme() === 'dark';
 
   return `
@@ -337,38 +428,63 @@ function buildShellHtml(state) {
           </button>
         </div>
 
-        <nav class="sidebar-nav">
-          <div class="nav-group-label">INFRASTRUCTURE</div>
-          ${NAV_ITEMS.map((item) => `
-            <button
-              type="button"
-              class="nav-item ${item.id === state.currentView ? 'active' : ''}"
-              data-nav-view="${item.id}"
-              title="${esc(item.label)}"
-            >
-              ${item.icon}
-              <span class="nav-label">${esc(item.label)}</span>
-              <span class="nav-badge" data-nav-badge="${item.id}" style="display:none;"></span>
-            </button>
-          `).join('')}
+        <nav class="sidebar-nav" aria-label="功能分组导航">
+          <!-- Standalone Top-Level Home (No Submenu) -->
+          <button
+            type="button"
+            class="nav-home-solo ${state.currentView === 'home' ? 'active' : ''}"
+            data-nav-view="home"
+            title="首页"
+          >
+            <span class="nav-group-icon-box tone-blue">${HOME_NAV_ITEM.icon}</span>
+            <span class="nav-label">首页</span>
+            <span class="nav-badge" data-nav-badge="home" style="display:none;"></span>
+          </button>
+
+          <!-- 4 Collapsible Level-1 Domain Groups with Indented Level-2 Rail -->
+          ${NAV_GROUPS.map((group) => {
+            const hasActive = group.items.some((i) => i.id === state.currentView);
+            const isCollapsed = Boolean(collapsedGroups[group.id]) && !hasActive;
+            return `
+              <div class="nav-group ${hasActive ? 'has-active' : ''} ${isCollapsed ? 'collapsed' : ''}" data-nav-group="${group.id}">
+                <button type="button" class="nav-group-trigger" data-toggle-group="${group.id}" aria-expanded="${String(!isCollapsed)}">
+                  <span class="nav-group-icon-box tone-${group.tone}">${group.icon}</span>
+                  <span class="nav-group-title">${esc(group.title)}</span>
+                  ${CHEVRON_SVG}
+                </button>
+                <div class="nav-sublist" style="max-height:${group.items.length * 42 + 12}px;">
+                  ${group.items
+                    .map(
+                      (item) => `
+                    <button
+                      type="button"
+                      class="nav-item ${item.id === state.currentView ? 'active' : ''}"
+                      data-nav-view="${item.id}"
+                      title="${esc(item.label)}"
+                    >
+                      ${item.icon}
+                      <span class="nav-label">${esc(item.label)}</span>
+                      <span class="nav-badge" data-nav-badge="${item.id}" style="display:none;"></span>
+                    </button>
+                  `
+                    )
+                    .join('')}
+                </div>
+              </div>
+            `;
+          }).join('')}
         </nav>
 
         <div class="sidebar-foot">
-          <div class="status-capsule" id="sidebarStatusCapsule">
-            <div class="status-capsule-row">
-              <span class="status-capsule-left">
-                <span class="pulse-dot ok ping" id="dotHeadscale"></span>
-                <span class="status-capsule-text">Headscale</span>
-              </span>
-              <span class="mono status-capsule-text muted" id="lblHeadscale" style="font-size:10.5px;">SYNC</span>
-            </div>
-            <div class="status-capsule-row">
-              <span class="status-capsule-left">
-                <span class="pulse-dot ok ping" id="dotOpenlucky"></span>
-                <span class="status-capsule-text">OpenLucky</span>
-              </span>
-              <span class="mono status-capsule-text muted" id="lblOpenlucky" style="font-size:10.5px;">SYNC</span>
-            </div>
+          <div class="sidebar-native-links">
+            <a class="sidebar-native-link" href="/native/pve/" target="_blank" rel="noopener noreferrer" title="打开 PVE 原生控制台">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+              <span class="native-link-text">原生 PVE</span>
+            </a>
+            <a class="sidebar-native-link" href="/native/openlucky/" target="_blank" rel="noopener noreferrer" title="打开 OpenLucky 原生控制台">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+              <span class="native-link-text">OpenLucky</span>
+            </a>
           </div>
         </div>
       </aside>
@@ -379,18 +495,16 @@ function buildShellHtml(state) {
             <button class="mobile-menu-btn" id="btnMobileMenu" type="button" aria-label="打开导航菜单">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
             </button>
-            <div class="breadcrumb">
-              <span class="breadcrumb-root">HOMENET</span>
-              <span class="breadcrumb-sep">/</span>
-              <span class="breadcrumb-current" id="topbarBreadcrumb">${esc(navItem.label)}</span>
-              ${state.app?.demoMode ? `<span class="badge badge-indigo mono" style="margin-left:4px;">DEMO</span>` : ''}
-            </div>
+            <span class="topbar-group-pill" id="topbarGroupPill">${esc(activeItem.groupTitle || '主面板')}</span>
+            <span class="topbar-page-title" id="topbarBreadcrumb">${esc(activeItem.label)}</span>
+            <span class="topbar-page-sub" id="topbarPageSub">${esc(activeItem.desc || '')}</span>
+            ${state.app?.demoMode ? `<span class="badge badge-indigo mono">DEMO</span>` : ''}
           </div>
 
           <div class="topbar-right">
             <button class="cmd-trigger" id="btnOpenCmdPalette" type="button" title="Spotlight 快捷搜索 (Ctrl+K)">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-              <span class="cmd-trigger-label">搜索或跳转...</span>
+              <span class="cmd-trigger-label">搜索或跳转…</span>
               <span class="kbd">Ctrl K</span>
             </button>
 
@@ -401,7 +515,7 @@ function buildShellHtml(state) {
 
             <div class="user-menu-wrap">
               <button class="user-chip" id="btnUserMenu" type="button" aria-haspopup="menu" aria-expanded="false">
-                <span class="user-avatar">${esc(username.slice(0, 1))}</span>
+                <span class="user-avatar">${esc(username.slice(0, 1).toUpperCase())}</span>
                 <span class="mono" style="font-size:12px;">${esc(username)}</span>
               </button>
               <div class="user-dropdown" id="userDropdown" role="menu">
@@ -429,30 +543,51 @@ function updateShellChrome(state) {
 
   shell.classList.toggle('sidebar-collapsed', Boolean(state.sidebarCollapsed));
 
-  const activeItem = NAV_ITEMS.find((i) => i.id === state.currentView) || NAV_ITEMS[0];
+  const activeItem = ALL_NAV_ITEMS.find((i) => i.id === state.currentView) || HOME_NAV_ITEM;
+  const groupPill = document.getElementById('topbarGroupPill');
   const crumb = document.getElementById('topbarBreadcrumb');
+  const sub = document.getElementById('topbarPageSub');
+  if (groupPill) groupPill.textContent = activeItem.groupTitle || '主面板';
   if (crumb) crumb.textContent = activeItem.label;
+  if (sub) sub.textContent = activeItem.desc || '';
   document.title = `${activeItem.label} · HomeNet Hub`;
 
   shell.querySelectorAll('[data-nav-view]').forEach((btn) => {
     btn.classList.toggle('active', btn.getAttribute('data-nav-view') === state.currentView);
   });
 
+  // Ensure active item's parent group is highlighted & expanded
+  shell.querySelectorAll('[data-nav-group]').forEach((groupEl) => {
+    const gid = groupEl.getAttribute('data-nav-group');
+    const grp = NAV_GROUPS.find((g) => g.id === gid);
+    const hasActive = Boolean(grp?.items.some((i) => i.id === state.currentView));
+    groupEl.classList.toggle('has-active', hasActive);
+    if (hasActive) {
+      groupEl.classList.remove('collapsed');
+      groupEl.querySelector('[data-toggle-group]')?.setAttribute('aria-expanded', 'true');
+    }
+  });
+
+  const setBadge = (key, value) => {
+    const b = shell.querySelector(`[data-nav-badge="${key}"]`);
+    if (!b) return;
+    if (value) {
+      b.textContent = value;
+      b.style.display = '';
+    } else {
+      b.style.display = 'none';
+    }
+  };
+
+  if (state.portalSummary?.total !== undefined) {
+    setBadge('homepage', String(state.portalSummary.total));
+  }
+  if (state.iconhubSummary?.total !== undefined) {
+    setBadge('iconhub', String(state.iconhubSummary.total));
+  }
+
   const ov = state.overview;
   if (ov) {
-    const hs = ov.integrations?.headscale || {};
-    const ol = ov.integrations?.openlucky || {};
-    const dotHs = document.getElementById('dotHeadscale');
-    const lblHs = document.getElementById('lblHeadscale');
-    const dotOl = document.getElementById('dotOpenlucky');
-    const lblOl = document.getElementById('lblOpenlucky');
-
-    const mapCls = (st) => (st === 'connected' ? 'ok ping' : st === 'demo' ? 'ping' : 'danger');
-    if (dotHs) dotHs.className = `pulse-dot ${mapCls(hs.status)}`;
-    if (lblHs) lblHs.textContent = (hs.mode || hs.status || 'LIVE').toUpperCase();
-    if (dotOl) dotOl.className = `pulse-dot ${mapCls(ol.status)}`;
-    if (lblOl) lblOl.textContent = (ol.mode || ol.status || 'LIVE').toUpperCase();
-
     const s = ov.summary || {};
     const pveLive = state.pveSummary;
     const pveRunning = pveLive
@@ -470,25 +605,12 @@ function updateShellChrome(state) {
           ? Number(s.pveVmsTotal) + Number(s.pveLxcTotal || 0)
           : null;
 
-    const badgeValues = {
-      'vps-sub': s.vpsTotal !== undefined ? `${s.vpsOnline || 0}/${s.vpsTotal}` : '',
-      mesh: s.meshTotal !== undefined ? `${s.meshOnline || 0}/${s.meshTotal}` : '',
-      openlucky: s.proxyTotal !== undefined ? `${s.proxyTotal}` : '',
-      pve: pveRunning !== null && pveTotal !== null && pveTotal > 0 ? `${pveRunning}/${pveTotal}` : '',
-    };
-    for (const [k, v] of Object.entries(badgeValues)) {
-      const b = shell.querySelector(`[data-nav-badge="${k}"]`);
-      if (b) {
-        if (v) {
-          b.textContent = v;
-          b.style.display = '';
-        } else {
-          b.style.display = 'none';
-        }
-      }
-    }
+    setBadge('vps-sub', s.vpsTotal !== undefined ? `${s.vpsOnline || 0}/${s.vpsTotal}` : '');
+    setBadge('mesh', s.meshTotal !== undefined ? `${s.meshOnline || 0}/${s.meshTotal}` : '');
+    setBadge('openlucky', s.proxyTotal !== undefined ? `${s.proxyTotal}` : '');
+    setBadge('pve', pveRunning !== null && pveTotal !== null && pveTotal > 0 ? `${pveRunning}/${pveTotal}` : '');
 
-    // Security & Anomaly Logs live hit-count badge + detailed hover Tip
+    // Security & Anomaly Logs live hit-count badge + hover tip
     const logsBtn = shell.querySelector('[data-nav-view="logs"]');
     const logsBadge = shell.querySelector('[data-nav-badge="logs"]');
     if (logsBtn && logsBadge && s.anomalyHits24h !== undefined) {
@@ -501,35 +623,20 @@ function updateShellChrome(state) {
       logsBadge.textContent = totalHits > 999 ? '999+' : String(totalHits);
       logsBadge.style.display = '';
       logsBadge.classList.remove('nav-badge-danger', 'nav-badge-warn', 'nav-badge-muted');
-      if (attackHits > 0) {
-        logsBadge.classList.add('nav-badge-danger');
-      } else if (totalHits > 0) {
-        logsBadge.classList.add('nav-badge-warn');
-      } else {
-        logsBadge.classList.add('nav-badge-muted');
-      }
+      if (attackHits > 0) logsBadge.classList.add('nav-badge-danger');
+      else if (totalHits > 0) logsBadge.classList.add('nav-badge-warn');
+      else logsBadge.classList.add('nav-badge-muted');
 
-      const tipSummary = `近 24h 异常命中 ${totalHits} 次（攻击拦截 ${attackHits} · 反代异常 ${proxyHits} · 节点/登录 ${infraAuthHits}）· 点击查看详情日志`;
-      logsBtn.setAttribute('title', tipSummary);
       logsBtn.dataset.navTipTitle = `近 24h 异常命中 ${totalHits} 次`;
       logsBtn.dataset.navTipDetail = `攻击拦截 ${attackHits} · 反代异常 ${proxyHits} · 节点/登录 ${infraAuthHits}`;
-      logsBtn.dataset.navTipFoot = permTotal > 0
-        ? `已永久归档攻击事件 ${permTotal} 条 · 点击查看详情日志`
-        : '点击查看详情日志';
+      logsBtn.dataset.navTipFoot =
+        permTotal > 0 ? `已永久归档攻击事件 ${permTotal} 条 · 点击查看日志` : '点击查看异常与审计日志';
       logsBtn.dataset.navTipTone = attackHits > 0 ? 'danger' : totalHits > 0 ? 'warn' : 'muted';
     }
   } else if (state.pveSummary) {
-    const pveBadge = shell.querySelector('[data-nav-badge="pve"]');
-    if (pveBadge) {
-      const pveRunning = Number(state.pveSummary.vmsRunning || 0) + Number(state.pveSummary.lxcRunning || 0);
-      const pveTotal = Number(state.pveSummary.vmsTotal || 0) + Number(state.pveSummary.lxcTotal || 0);
-      if (pveTotal > 0) {
-        pveBadge.textContent = `${pveRunning}/${pveTotal}`;
-        pveBadge.style.display = '';
-      } else {
-        pveBadge.style.display = 'none';
-      }
-    }
+    const pveRunning = Number(state.pveSummary.vmsRunning || 0) + Number(state.pveSummary.lxcRunning || 0);
+    const pveTotal = Number(state.pveSummary.vmsTotal || 0) + Number(state.pveSummary.lxcTotal || 0);
+    setBadge('pve', pveTotal > 0 ? `${pveRunning}/${pveTotal}` : '');
   }
 }
 
@@ -587,10 +694,24 @@ function mountShell(state) {
     scrim?.classList.remove('open');
   };
 
+  shell?.querySelectorAll('[data-toggle-group]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const gid = btn.getAttribute('data-toggle-group');
+      const groupEl = shell.querySelector(`[data-nav-group="${gid}"]`);
+      if (!groupEl) return;
+      const nextCollapsed = !groupEl.classList.contains('collapsed');
+      groupEl.classList.toggle('collapsed', nextCollapsed);
+      btn.setAttribute('aria-expanded', String(!nextCollapsed));
+      collapsedGroups[gid] = nextCollapsed;
+      saveCollapsedGroups(collapsedGroups);
+    });
+  });
+
   shell?.querySelectorAll('[data-nav-view]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const target = btn.getAttribute('data-nav-view');
       hideNavFloatTip();
+      hideRichTooltip();
       closeMobileNav();
       store.navigate(target);
     });
@@ -672,7 +793,7 @@ async function mountCurrentView(force = false) {
   const state = store.get();
   if (!state.authenticated || !shellMounted) return;
 
-  const viewKey = VIEW_LOADERS[state.currentView] ? state.currentView : 'overview';
+  const viewKey = VIEW_LOADERS[state.currentView] ? state.currentView : 'home';
   if (!force && renderedViewKey === viewKey) return;
 
   const viewHost = document.getElementById('viewHost');
@@ -682,6 +803,7 @@ async function mountCurrentView(force = false) {
   renderedViewKey = viewKey;
   closeDrawer(true);
   closeModal(true);
+  hideRichTooltip();
 
   runCleanup(currentCleanup);
   currentCleanup = null;
@@ -698,7 +820,8 @@ async function mountCurrentView(force = false) {
 
     const ctx = {
       store,
-      navigate: (v) => store.navigate(v),
+      navigate: (v, params) => store.navigate(v, params),
+      consumeRouteParams: () => store.consumeRouteParams(),
       refreshAuth,
       refreshOverview,
       openCommandPalette,
@@ -762,8 +885,8 @@ async function bootstrap() {
       getTheme,
       toggleTheme,
       onAuthenticated: async () => {
-        await installUnifiedSelects();
-bootstrap();
+        installUnifiedSelects();
+        bootstrap();
       },
     });
     return;
@@ -772,7 +895,7 @@ bootstrap();
   mountShell(state);
   await mountCurrentView(true);
 
-  if (state.currentView !== 'overview') {
+  if (state.currentView !== 'overview' && state.currentView !== 'home') {
     refreshOverview().catch(() => {});
   }
 }
@@ -789,9 +912,9 @@ store.subscribe((nextState) => {
 });
 
 window.addEventListener('hashchange', () => {
-  const hash = (window.location.hash || '').replace(/^#\/?/, '').split('?')[0].trim();
-  if (VIEW_LOADERS[hash] && store.get().currentView !== hash) {
-    store.set({ currentView: hash });
+  const target = normalizeViewName(window.location.hash || '');
+  if (VIEW_LOADERS[target] && store.get().currentView !== target) {
+    store.set({ currentView: target });
   }
 });
 
@@ -814,6 +937,7 @@ window.addEventListener('homenet:unauthorized', (e) => {
   closeDrawer(true);
   closeModal(true);
   closeCommandPalette();
+  hideRichTooltip();
   shellMounted = false;
   renderedViewKey = null;
   runCleanup(currentCleanup);
