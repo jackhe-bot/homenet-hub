@@ -8,7 +8,12 @@ import path from 'node:path';
 import { loadConfig } from '../server/config.mjs';
 import { createApp } from '../server/index.mjs';
 import { DshAdapter } from '../server/adapters/dsh.mjs';
-import { ASSISTANT_ROOM_ID, extractDshAnswerText } from '../server/routes/agent-chat.mjs';
+import {
+  ASSISTANT_ROOM_ID,
+  extractDshAnswerText,
+  shouldInjectGenUiPrompt,
+  shouldUseFastGatewayStreaming,
+} from '../server/routes/agent-chat.mjs';
 import { getAgentChatSseClientCount } from '../server/lib/agent-chat-events.mjs';
 
 function sendHttp(port, { method = 'GET', path: reqPath = '/', headers = {}, body = null } = {}) {
@@ -166,6 +171,59 @@ test('extractDshAnswerText extracts nested string task.result.result from real D
     }),
     '你好！我是开发员，专注于工程代码编写。'
   );
+});
+
+test('Hermes-inspired hybrid fast-path & selective GenUI gate route capability Q&A to streaming gateway and ops to DSH 12', () => {
+  // Capability inquiry -> Fast Streaming Model Gateway, NO forced 1100-char GenUI JSON
+  assert.equal(
+    shouldUseFastGatewayStreaming({
+      liveReady: true,
+      gatewayAvailable: true,
+      content: '你可以帮我设置定时任务么',
+    }),
+    true
+  );
+  assert.equal(shouldInjectGenUiPrompt('你可以帮我设置定时任务么'), false);
+
+  // Explicit host/ops execution or team mode or attachments or vision -> DSH 12
+  assert.equal(
+    shouldUseFastGatewayStreaming({
+      liveReady: true,
+      gatewayAvailable: true,
+      content: '帮我重启 12 号机上的 docker 容器',
+    }),
+    false
+  );
+  assert.equal(
+    shouldUseFastGatewayStreaming({
+      liveReady: true,
+      gatewayAvailable: true,
+      content: '帮我创建一个每天早上9点的定时任务',
+    }),
+    false
+  );
+  assert.equal(
+    shouldUseFastGatewayStreaming({
+      liveReady: true,
+      gatewayAvailable: true,
+      useTeam: true,
+      content: '巡检全网节点',
+    }),
+    false
+  );
+  assert.equal(
+    shouldUseFastGatewayStreaming({
+      liveReady: true,
+      gatewayAvailable: true,
+      hasImages: true,
+      content: '看看这张截图',
+    }),
+    false
+  );
+
+  // Metrics/status/comparison queries DO inject GenUI prompt
+  assert.equal(shouldInjectGenUiPrompt('巡检 PVE 与全网节点健康状态'), true);
+  assert.equal(shouldInjectGenUiPrompt('帮我用表格对比这两个方案'), true);
 });
 
 test('SSE /api/agent-chat/events enforces auth, streams ready + message + room + todo events, and closes cleanly on stop()', async () => {

@@ -93,8 +93,73 @@ const VALID_USAGE_DAYS = new Set([7, 30, 90]);
 const VALID_THOUGHT_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
 const ACP_MODEL_ID_RE = /^[a-zA-Z0-9._:@/+-]{1,128}$/;
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'error', 'denied', 'cancelled', 'expired']);
+const LIFECYCLE_ONLY_TRACE_TOOLS = new Set(['queued', 'running', 'completed', 'event', 'pending']);
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,65}$/;
 const SAFE_TASK_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
+
+const GEN_UI_TRIGGER_RE =
+  /(?:指标|状态|巡检|监控|健康|对比|比较|表格|图表|趋势|统计|汇总|清单|排障|排查|步骤|方案|架构|概览|dashboard|metrics|chart|table|compare|report|pve|openlucky|waf|headscale|vps|节点|账本|流量|磁盘|内存|cpu)/i;
+
+const CAPABILITY_INQUIRY_RE =
+  /^(?:你|小黑|群管家|系统|这里|助手)?(?:可以|能不能|能否|支持|会|是否可以|是否支持|可不可以|怎么|如何).{0,56}(?:吗|么|呢|？|\?)?$/i;
+
+const EXPLICIT_DSH_OR_DEEP_RE =
+  /(?:走\s*dsh|用\s*dsh|12\s*号机|最强模型|满血|深度(?:分析|排查|审计|复核|调研)|架构设计|完整.*(?:PRD|方案|报告)|(?:use|switch\s+to)\s+(?:the\s+)?strongest)/i;
+
+const HOST_EXECUTION_OR_OPS_RE =
+  /(?:执行命令|跑一下|重启|停止服务|启动服务|部署|发布上线|卸载|安装软件|升级系统|清理磁盘|删除文件|修改代码|改一下代码|改代码|写代码并|提交代码|推送代码|拉取代码|排查日志|查日志|查一下日志|登录.*机|ssh\s+|docker\s+|kubectl|systemctl|crontab|巡检.*(?:节点|主机|集群|服务器)|扫描.*(?:端口|漏洞)|写.*脚本并|(?:创建|新建|帮我(?:设|建|配)置?).{0,24}定时|开启.*(?:waf|规则|服务)|关闭.*(?:waf|规则|服务))/i;
+
+function isLifecycleOnlyTraceEntry(tr) {
+  if (!tr || typeof tr !== 'object') return false;
+  const toolName = String(tr.tool || tr.name || '').trim().toLowerCase();
+  if (!LIFECYCLE_ONLY_TRACE_TOOLS.has(toolName)) return false;
+  const out = String(tr.output ?? tr.detail ?? tr.content ?? '').trim().toLowerCase();
+  return !tr.args && (!out || out === toolName || LIFECYCLE_ONLY_TRACE_TOOLS.has(out));
+}
+
+export function shouldInjectGenUiPrompt(query, { panelCards = [] } = {}) {
+  if (Array.isArray(panelCards) && panelCards.length > 0) return true;
+  const clean = String(query || '').trim();
+  if (!clean || isCasualGreetingOrChitchat(clean)) return false;
+  if (CAPABILITY_INQUIRY_RE.test(clean) && !GEN_UI_TRIGGER_RE.test(clean)) return false;
+  return GEN_UI_TRIGGER_RE.test(clean);
+}
+
+/**
+ * Hermes-inspired hybrid fast-path gate (modeled on WSL Hermes `aoi-prd-fast` & `task_model_routing`):
+ * When both DSH 12 and 12's Model Gateway are ready, route pure Q&A / capability inquiry / light writing /
+ * read-only panel questions directly through streaming Model Gateway (~1s TTFT, true SSE deltas),
+ * while reserving DSH 12 async executor for host execution, code/repo work, attachments, vision, and team tasks.
+ */
+export function shouldUseFastGatewayStreaming({
+  liveReady = false,
+  gatewayAvailable = false,
+  useTeam = false,
+  content = '',
+  hasTextAttachments = false,
+  hasImages = false,
+  tierPlan = null,
+} = {}) {
+  if (!gatewayAvailable) return false;
+  if (!liveReady) return true;
+  if (useTeam || hasTextAttachments || hasImages) return false;
+
+  const clean = String(content || '').trim();
+  if (!clean) return false;
+  if (EXPLICIT_DSH_OR_DEEP_RE.test(clean)) return false;
+
+  // Capability questions ("你可以帮我设置定时任务么") always take the fast streaming path
+  if (CAPABILITY_INQUIRY_RE.test(clean)) return true;
+
+  // Real host/repo/infra execution commands go to DSH 12
+  if (HOST_EXECUTION_OR_OPS_RE.test(clean)) return false;
+
+  // Very long deep-reasoning prompts stay on DSH 12
+  const tier = tierPlan?.tier || selectAcpTier(clean).tier;
+  if (tier === 'deep' && clean.length >= 160) return false;
+
+  return true;
+}
 
 // Shared local ACP warm session pool (isolated by roomId:roleId:topicOrSlot:slot-seq)
 export const acpPool = new AcpPoolManager({
@@ -2447,6 +2512,8 @@ export function assembleRoomContext({
 
     for (let tIdx = 0; tIdx < rawTraces.length; tIdx++) {
       const tr = rawTraces[tIdx] || {};
+      // Hermes persistent_session `row()` principle: drop pure transport/lifecycle noise from prompt history
+      if (isLifecycleOnlyTraceEntry(tr)) continue;
       const traceId = tr.id || `${m.id}-t${tIdx + 1}`;
       const toolName = tr.tool || tr.name || 'tool';
       const rawOutput = String(tr.output ?? tr.detail ?? tr.content ?? '');
@@ -2537,9 +2604,9 @@ export function assembleRoomContext({
 
   const skipPageContextForChitchat = isCasualGreetingOrChitchat(currentQuery);
 
-  // Layer 1g: Generative UI declarative rendering specification (auto-injected when not chitchat and budget allows)
+  // Layer 1g: Generative UI declarative rendering specification (injected ONLY when visual/structured output is warranted)
   let genUiPromptText = '';
-  if (!skipPageContextForChitchat && budgetTokens >= 800) {
+  if (!skipPageContextForChitchat && shouldInjectGenUiPrompt(currentQuery) && budgetTokens >= 800) {
     const candidateGenUi = truncateToTokens(
       GEN_UI_SYSTEM_PROMPT,
       Math.max(240, Math.floor(budgetTokens * 0.16))
@@ -4040,7 +4107,8 @@ async function dispatchRoleMessagesInRoom({
 }) {
   const agentMessages = [];
   const liveReady = dsh.isLiveReady();
-  const gatewayReady = !liveReady && Boolean(dsh.isModelGatewayChatReady?.());
+  const gatewayAvailable = Boolean(dsh.isModelGatewayChatReady?.());
+  const gatewayReady = !liveReady && gatewayAvailable;
   const isDemoMode = demoMode !== undefined ? Boolean(demoMode) : Boolean(dsh?.config?.demoMode);
   const isAssistantRoom = updatedRoom?.kind === 'assistant' || roomId === ASSISTANT_ROOM_ID;
   const isChitchat = isCasualGreetingOrChitchat(content);
@@ -4267,27 +4335,41 @@ async function dispatchRoleMessagesInRoom({
     const reviewMode = useTeam ? routing.reviewMode : '';
     const displaySenderName = resolveDisplaySenderName(roleObj, updatedRoom);
 
-    // 4-tier execution dispatch priority:
-    // 1) DSH liveReady -> dsh_acp / dsh_role
-    // 2) Model Gateway ready -> model_gateway (direct OpenAI-compatible /v1/chat/completions)
+    // Dynamic model & thought level decision via selectAcpTier (assistant-driven)
+    const tierPlan = selectAcpTier(effectiveUserContent, { roleId: targetRoleId });
+
+    // Hybrid 4-tier execution dispatch priority (incorporating WSL Hermes fast-path pattern):
+    // 1) Fast Streaming Model Gateway -> when gatewayAvailable & query does not require DSH host/tool execution
+    // 2) DSH liveReady -> dsh_acp / dsh_role (for host ops, repo execution, vision, attachments, team tasks)
     // 3) Local ACP configured -> local_acp (agy acp)
-    // 4) Unconfigured in production (!isDemoMode) -> honest guidance (never fake!)
-    //    or Demo mode (isDemoMode) -> scheduleDemoExecution
-    const useModelGateway = !liveReady && gatewayReady;
+    // 4) Unconfigured in production (!isDemoMode) or Demo mode (isDemoMode)
+    const fastGatewayEligible = shouldUseFastGatewayStreaming({
+      liveReady,
+      gatewayAvailable,
+      useTeam,
+      content: effectiveUserContent,
+      hasTextAttachments: Boolean(textAttachmentBlock),
+      hasImages: Array.isArray(imageDataUrls) && imageDataUrls.length > 0,
+      tierPlan,
+    });
+    const useModelGateway = fastGatewayEligible;
     const useLocalAcp = !liveReady && !useModelGateway && !useTeam && configuredExecMode === 'local_acp';
     const isUnconfigured = !liveReady && !useModelGateway && !useLocalAcp && !isDemoMode;
 
-    // Dynamic model & thought level decision via selectAcpTier (assistant-driven)
-    const tierPlan = selectAcpTier(effectiveUserContent, { roleId: targetRoleId });
     const dynamicGeminiModel = `antigravity/${tierPlan.model}`;
+    const isLiveChiefSmartTier = Boolean(liveReady && !isDemoMode && targetRoleId === 'chief' && !useTeam);
     const tierReason =
-      tierPlan.tier === 'deep'
-        ? '复杂推理/架构/审核 → 助理动态选用深度档位 (high)'
-        : targetRoleId === 'chief'
-          ? '总管保底档位 → 最低使用 gemini-4-neon (high)'
-          : tierPlan.tier === 'fast'
-            ? '轻量短指令 → 助理动态选用快速档位 (low)'
-            : '常规协作任务 → 助理动态选用均衡档位 (medium)';
+      useModelGateway && liveReady
+        ? tierPlan.tier === 'fast'
+          ? 'Hermes 快路径 → 12 号机流式网关极速直答'
+          : 'Hermes 混合快路径 → 12 号机流式网关实时输出'
+        : tierPlan.tier === 'deep'
+          ? '复杂推理/架构/审核 → 助理动态选用深度档位 (high)'
+          : targetRoleId === 'chief' && !isLiveChiefSmartTier
+            ? '总管保底档位 → 最低使用 gemini-4-neon (high)'
+            : tierPlan.tier === 'fast'
+              ? '轻量短指令 → 助理动态选用快速档位 (low)'
+              : '常规协作任务 → 助理动态选用均衡档位 (medium)';
     const isAutoTierEligible =
       roleObj.autoModel !== false &&
       (!roleObj.defaultModel ||
@@ -4297,7 +4379,10 @@ async function dispatchRoleMessagesInRoom({
     const roleManualThoughtRaw = String(roleObj?.thoughtLevel || '').trim().toLowerCase();
     const roleManualThought = VALID_THOUGHT_LEVELS.has(roleManualThoughtRaw) ? roleManualThoughtRaw : '';
     const desiredEffortForMatch =
-      roleManualThought || (targetRoleId === 'chief' ? 'high' : tierPlan.thoughtLevel || 'medium');
+      roleManualThought ||
+      (targetRoleId === 'chief' && !isLiveChiefSmartTier
+        ? 'high'
+        : tierPlan.thoughtLevel || 'medium');
 
     const disabledModelSet = new Set(getDisabledModelIds(db));
     const effectiveRoleDefaultModel =
@@ -4385,7 +4470,9 @@ async function dispatchRoleMessagesInRoom({
     }
     if (
       !isUnconfigured &&
+      !useModelGateway &&
       targetRoleId === 'chief' &&
+      !isLiveChiefSmartTier &&
       isAutoTierEligible &&
       !disabledModelSet.has(DEFAULT_ACP_MODEL) &&
       (!effectiveModelUsed || effectiveModelUsed === 'antigravity/gemini-4-hydrogen')
@@ -4402,7 +4489,7 @@ async function dispatchRoleMessagesInRoom({
         ? roleManualThought
         : modelSuffixEffort
           ? modelSuffixEffort
-          : targetRoleId === 'chief'
+          : targetRoleId === 'chief' && !isLiveChiefSmartTier
             ? 'high'
             : tierPlan.thoughtLevel || 'medium';
     let dshScheduledEffort = null;
@@ -4643,6 +4730,7 @@ async function dispatchRoleMessagesInRoom({
         imageDataUrls,
         selectedModel: effectiveModelUsed,
         thoughtLevel: effectiveThoughtLevel,
+        tier: tierPlan.tier,
         copilotCtx,
         pageContext,
         activePageSnapshot,
@@ -7538,7 +7626,13 @@ function scheduleDemoExecution(
   activeDemoTimers.set(messageId, timer);
 }
 
-async function resolveGatewayChatModel(dsh, preferredModel = '', roleDefaultModel = '', disabledSet = new Set()) {
+async function resolveGatewayChatModel(
+  dsh,
+  preferredModel = '',
+  roleDefaultModel = '',
+  disabledSet = new Set(),
+  { tier = 'default' } = {}
+) {
   const isDisabled = (id) => Boolean(id && disabledSet && disabledSet.has(id));
   const cleanPref = isDisabled(String(preferredModel || '').trim()) ? '' : String(preferredModel || '').trim();
   const cleanRole = isDisabled(String(roleDefaultModel || '').trim()) ? '' : String(roleDefaultModel || '').trim();
@@ -7565,6 +7659,17 @@ async function resolveGatewayChatModel(dsh, preferredModel = '', roleDefaultMode
           );
           if (sameFam) return sameFam.modelName;
         }
+        // Tier-aware fast streaming selection on Model Gateway (prioritizes low-latency streaming models like deepseek-flash)
+        const preferPatterns =
+          tier === 'fast'
+            ? [/^deepseek-flash$/i, /deepseek.*(?:flash|chat)/i, /flash|mini|nano/i, /^deepseek-v4-pro$/i]
+            : tier === 'deep'
+              ? [/^deepseek-v4-pro$/i, /deepseek.*pro/i, /^deepseek-flash$/i, /^codex\//i]
+              : [/^deepseek-flash$/i, /^deepseek-v4-pro$/i, /deepseek/i];
+        for (const pat of preferPatterns) {
+          const hit = active.find((m) => pat.test(String(m.modelName || '')));
+          if (hit) return hit.modelName;
+        }
         return active[0].modelName;
       }
     }
@@ -7590,6 +7695,7 @@ function scheduleModelGatewayExecution(
     imageDataUrls = [],
     selectedModel = DEFAULT_ACP_MODEL,
     thoughtLevel = 'medium',
+    tier = 'default',
     copilotCtx = null,
     pageContext = null,
     activePageSnapshot = null,
@@ -7654,7 +7760,8 @@ function scheduleModelGatewayExecution(
       sysLines.push(
         '请使用自然、清晰、简洁的中文直接回复用户；不要编造未执行的工具调用或虚构实时指标。'
       );
-      if (!isChitchat) {
+      const wantGenUi = !isChitchat && shouldInjectGenUiPrompt(effectiveContent, { panelCards });
+      if (wantGenUi) {
         sysLines.push(GEN_UI_SYSTEM_PROMPT);
       }
       if (panelCards.length > 0) {
@@ -7668,8 +7775,6 @@ function scheduleModelGatewayExecution(
             .map((s) => `- ${s.label || s.view}: ${s.summaryText}`)
             .join('\n')}`
         );
-      } else if (!isChitchat && promptContext) {
-        sysLines.push(String(promptContext).slice(0, 3000));
       }
 
       // Build recent OpenAI chat history from active segment after last divider
@@ -7693,6 +7798,11 @@ function scheduleModelGatewayExecution(
       if (lastTurn && lastTurn.role === 'user' && lastTurn.content === String(userContent || '').trim()) {
         recentHistory.pop();
       }
+      if (snapshots.length === 0 && recentHistory.length === 0 && !isChitchat && promptContext) {
+        // Only attach compact room header when no turn history is passed (avoids duplicating history & GenUI prompt)
+        const compactRoomHeader = String(promptContext).split('\n\n')[0] || '';
+        if (compactRoomHeader) sysLines.push(compactRoomHeader.slice(0, 600));
+      }
 
       const finalUserMessage =
         Array.isArray(imageDataUrls) && imageDataUrls.length > 0
@@ -7715,7 +7825,13 @@ function scheduleModelGatewayExecution(
       ];
 
       const disabledGwSet = new Set(getDisabledModelIds(db));
-      const targetModel = await resolveGatewayChatModel(dsh, selectedModel, role.defaultModel, disabledGwSet);
+      const targetModel = await resolveGatewayChatModel(
+        dsh,
+        selectedModel,
+        role.defaultModel,
+        disabledGwSet,
+        { tier }
+      );
       const gwDeltaEmitter = createDeltaEmitter({ roomId, messageId, minIntervalMs: 90 });
       let gwRes;
       try {
