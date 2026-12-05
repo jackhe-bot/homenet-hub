@@ -2933,3 +2933,119 @@ test('POST /api/agent-chat/dm: idempotent creation, chief reuse, strict 1v1 rout
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// =============================================================================
+// 13. Channel Member Management (Manual Add/Remove + Chief Guard + Auto-Join)
+// =============================================================================
+
+test('Channel members: PATCH/PUT memberRoleIds & addRoleId/removeRoleId, chief protection & dynamic Auto-Join on dispatch', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'homenet-channel-members-'));
+  const app = createTestApp(dir, { DEMO_MODE: 'true' });
+  const { port } = await app.start();
+  try {
+    const cookie = await loginSession(port);
+    const authHeaders = { Cookie: cookie };
+
+    // 1) Create a focused #channel with only chief + developer
+    const chRes = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/rooms',
+      headers: authHeaders,
+      body: {
+        name: '动态拉人协作频道',
+        memberRoleIds: ['chief', 'developer'],
+        defaultRoleId: 'developer',
+      },
+    });
+    assert.equal(chRes.status, 201);
+    const chId = chRes.json.room.id;
+    assert.deepEqual(chRes.json.room.memberRoleIds, ['chief', 'developer']);
+
+    // 2) Manual addRoleId & removeRoleId via PATCH
+    const addRev = await sendHttp(port, {
+      method: 'PATCH',
+      path: `/api/agent-chat/rooms/${chId}`,
+      headers: authHeaders,
+      body: { addRoleId: 'reviewer' },
+    });
+    assert.equal(addRev.status, 200);
+    assert.deepEqual(addRev.json.room.memberRoleIds, ['chief', 'developer', 'reviewer']);
+
+    const remRev = await sendHttp(port, {
+      method: 'PATCH',
+      path: `/api/agent-chat/rooms/${chId}`,
+      headers: authHeaders,
+      body: { removeRoleId: 'reviewer' },
+    });
+    assert.equal(remRev.status, 200);
+    assert.deepEqual(remRev.json.room.memberRoleIds, ['chief', 'developer']);
+
+    // 3) Chief (group steward) cannot be removed via removeRoleId OR direct memberRoleIds array
+    const tryRemChief = await sendHttp(port, {
+      method: 'PATCH',
+      path: `/api/agent-chat/rooms/${chId}`,
+      headers: authHeaders,
+      body: { removeRoleId: 'chief' },
+    });
+    assert.equal(tryRemChief.status, 200);
+    assert.ok(tryRemChief.json.room.memberRoleIds.includes('chief'));
+
+    const putWithoutChief = await sendHttp(port, {
+      method: 'PUT',
+      path: `/api/agent-chat/rooms/${chId}`,
+      headers: authHeaders,
+      body: { memberRoleIds: ['developer'] },
+    });
+    assert.equal(putWithoutChief.status, 200);
+    assert.deepEqual(putWithoutChief.json.room.memberRoleIds, ['chief', 'developer']);
+
+    // Non-channel room rejects addRoleId
+    const addOnAssistant = await sendHttp(port, {
+      method: 'PATCH',
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}`,
+      headers: authHeaders,
+      body: { addRoleId: 'operator' },
+    });
+    assert.equal(addOnAssistant.status, 400);
+
+    // 4) Dynamic Auto-Join via explicit @mention of outside specialist (operator)
+    const t0 = Date.parse('2026-12-05T09:00:00.000Z');
+    const mentionRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${chId}/messages`,
+      headers: authHeaders,
+      body: { content: '@operator 请检查一下 PVE 宿主机负载', nowMs: t0 },
+    });
+    assert.equal(mentionRes.status, 201);
+    assert.deepEqual(mentionRes.json.routing.targetRoleIds, ['operator']);
+    assert.deepEqual(mentionRes.json.autoJoinedRoleIds, ['operator']);
+    assert.ok(mentionRes.json.room.memberRoleIds.includes('operator'));
+
+    // 5) Dynamic Auto-Join via steward keyword dispatch (guardian not yet in channel, no @mention!)
+    const stewardAutoJoinRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${chId}/messages`,
+      headers: authHeaders,
+      body: {
+        content: '帮我检查一下 WAF 防火墙拦截日志和漏洞风险',
+        nowMs: t0 + 10 * 60 * 1000, // beyond continuous window
+        skipAutoDivider: true,
+      },
+    });
+    assert.equal(stewardAutoJoinRes.status, 201);
+    assert.deepEqual(stewardAutoJoinRes.json.routing.targetRoleIds, ['guardian']);
+    assert.deepEqual(stewardAutoJoinRes.json.autoJoinedRoleIds, ['guardian']);
+    assert.ok(stewardAutoJoinRes.json.room.memberRoleIds.includes('guardian'));
+
+    // Verify persistence via GET /api/agent-chat/rooms
+    const roomsList = await sendHttp(port, { path: '/api/agent-chat/rooms', headers: authHeaders });
+    const persisted = roomsList.json.rooms.find((r) => r.id === chId);
+    assert.ok(persisted.memberRoleIds.includes('chief'));
+    assert.ok(persisted.memberRoleIds.includes('developer'));
+    assert.ok(persisted.memberRoleIds.includes('operator'));
+    assert.ok(persisted.memberRoleIds.includes('guardian'));
+  } finally {
+    await app.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -6,96 +6,113 @@
 
 :root,
 [data-theme="light"] {
-  --ios-bg: #EEF3F9;
+  --ios-bg: #EAF3FA;
   --ios-surface: #FFFFFF;
-  --ios-surface-glass: rgba(255, 255, 255, 0.74);
-  --ios-surface-glass-card: rgba(255, 255, 255, 0.82);
-  --ios-surface-glass-strong: rgba(255, 255, 255, 0.92);
-  --ios-surface-low: rgba(244, 247, 252, 0.82);
-  --ios-surface-container: rgba(236, 241, 249, 0.90);
+  --ios-surface-glass: rgba(255, 255, 255, 0.72);
+  --ios-surface-glass-card: rgba(255, 255, 255, 0.78);
+  --ios-surface-glass-strong: rgba(255, 255, 255, 0.88);
+  --ios-surface-low: rgba(244, 248, 253, 0.78);
+  --ios-surface-container: rgba(236, 243, 250, 0.86);
   --ios-surface-high: #E4ECF7;
-  --ios-divider: rgba(15, 23, 42, 0.072);
+  --ios-divider: rgba(15, 23, 42, 0.075);
   --ios-outline-variant: rgba(15, 23, 42, 0.125);
-  --ios-specular-top: rgba(255, 255, 255, 0.82);
+  --ios-specular-top: rgba(255, 255, 255, 0.88);
   --ios-seg-track: rgba(15, 23, 42, 0.062);
   --ios-seg-thumb: #FFFFFF;
   --ios-seg-shadow: 0 1px 3px rgba(15, 23, 42, 0.11), 0 1px 1px rgba(15, 23, 42, 0.05);
   --ios-ring-track: #E6ECF5;
   --ios-ring-missing: #CBD5E1;
   --ios-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --ios-ambient-canvas:
-    radial-gradient(62% 52% at 6% 4%, rgba(56, 152, 255, 0.13), transparent 66%),
-    radial-gradient(54% 48% at 94% 6%, rgba(129, 140, 248, 0.12), transparent 66%),
-    radial-gradient(48% 44% at 86% 94%, rgba(20, 184, 166, 0.085), transparent 68%),
-    radial-gradient(44% 40% at 12% 94%, rgba(99, 102, 241, 0.055), transparent 70%),
-    linear-gradient(180deg, #F5F8FD 0%, #EEF3FA 52%, #EAF0F8 100%);
+  --ios-wallpaper: url('/assets/bg-xiaohei-day.jpg?v=20261205v7');
+  --ios-wallpaper-veil: linear-gradient(
+    180deg,
+    rgba(244, 249, 255, 0.36) 0%,
+    rgba(248, 252, 255, 0.24) 54%,
+    rgba(236, 247, 242, 0.28) 100%
+  );
+  --ios-ambient-canvas: var(--ios-wallpaper-veil), var(--ios-wallpaper);
   --ios-glass-chrome-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.88),
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 14px 34px -18px rgba(15, 42, 68, 0.18);
+  --ios-card-elev-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.85),
     0 1px 2px rgba(15, 23, 42, 0.04),
-    0 14px 34px -20px rgba(15, 23, 42, 0.18);
-  --ios-card-elev-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.80),
-    0 1px 2px rgba(15, 23, 42, 0.035),
-    0 10px 26px -18px rgba(30, 58, 138, 0.14);
+    0 12px 28px -18px rgba(15, 42, 68, 0.16);
   --ios-card-hover-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.92),
-    0 4px 12px -4px rgba(15, 23, 42, 0.07),
-    0 18px 36px -18px rgba(37, 99, 235, 0.18);
+    inset 0 1px 0 rgba(255, 255, 255, 0.94),
+    0 4px 14px -4px rgba(15, 23, 42, 0.08),
+    0 18px 36px -18px rgba(37, 99, 235, 0.20);
 }
 
 [data-theme="dark"] {
-  --ios-bg: #090D16;
-  --ios-surface: #151A25;
-  --ios-surface-glass: rgba(19, 24, 36, 0.74);
-  --ios-surface-glass-card: rgba(21, 26, 39, 0.80);
-  --ios-surface-glass-strong: rgba(24, 30, 44, 0.92);
-  --ios-surface-low: rgba(27, 33, 48, 0.76);
-  --ios-surface-container: rgba(33, 40, 58, 0.88);
-  --ios-surface-high: #293247;
-  --ios-divider: rgba(255, 255, 255, 0.078);
-  --ios-outline-variant: rgba(255, 255, 255, 0.135);
-  --ios-specular-top: rgba(255, 255, 255, 0.085);
-  --ios-seg-track: rgba(255, 255, 255, 0.08);
-  --ios-seg-thumb: #2C354A;
+  --ios-bg: #080E1A;
+  --ios-surface: #131B2B;
+  --ios-surface-glass: rgba(14, 22, 36, 0.66);
+  --ios-surface-glass-card: rgba(16, 24, 38, 0.72);
+  --ios-surface-glass-strong: rgba(20, 29, 46, 0.86);
+  --ios-surface-low: rgba(22, 32, 49, 0.72);
+  --ios-surface-container: rgba(28, 39, 58, 0.84);
+  --ios-surface-high: #26334A;
+  --ios-divider: rgba(255, 255, 255, 0.085);
+  --ios-outline-variant: rgba(255, 255, 255, 0.145);
+  --ios-specular-top: rgba(255, 255, 255, 0.10);
+  --ios-seg-track: rgba(255, 255, 255, 0.085);
+  --ios-seg-thumb: #2A374E;
   --ios-seg-shadow: 0 1px 4px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  --ios-ring-track: #273043;
+  --ios-ring-track: #263247;
   --ios-ring-missing: #475569;
   --ios-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --ios-ambient-canvas:
-    radial-gradient(58% 48% at 8% 4%, rgba(56, 152, 255, 0.155), transparent 65%),
-    radial-gradient(52% 46% at 92% 6%, rgba(129, 140, 248, 0.145), transparent 65%),
-    radial-gradient(48% 42% at 84% 94%, rgba(20, 184, 166, 0.105), transparent 68%),
-    radial-gradient(42% 38% at 14% 92%, rgba(99, 102, 241, 0.08), transparent 70%),
-    linear-gradient(180deg, #0B101C 0%, #090D16 55%, #070A12 100%);
+  --ios-wallpaper: url('/assets/bg-xiaohei-night.jpg?v=20261205v7');
+  --ios-wallpaper-veil: linear-gradient(
+    180deg,
+    rgba(7, 13, 24, 0.34) 0%,
+    rgba(9, 17, 30, 0.24) 55%,
+    rgba(7, 15, 24, 0.36) 100%
+  );
+  --ios-ambient-canvas: var(--ios-wallpaper-veil), var(--ios-wallpaper);
   --ios-glass-chrome-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    0 1px 2px rgba(0, 0, 0, 0.32),
-    0 16px 38px -18px rgba(0, 0, 0, 0.62);
+    inset 0 1px 0 rgba(255, 255, 255, 0.10),
+    0 1px 2px rgba(0, 0, 0, 0.34),
+    0 16px 38px -18px rgba(0, 0, 0, 0.64);
   --ios-card-elev-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.075),
-    0 1px 2px rgba(0, 0, 0, 0.28),
-    0 12px 28px -16px rgba(0, 0, 0, 0.50);
+    inset 0 1px 0 rgba(255, 255, 255, 0.085),
+    0 1px 2px rgba(0, 0, 0, 0.30),
+    0 12px 28px -16px rgba(0, 0, 0, 0.54);
   --ios-card-hover-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 6px 16px -6px rgba(0, 0, 0, 0.45),
-    0 18px 38px -16px rgba(56, 152, 255, 0.22);
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 6px 16px -6px rgba(0, 0, 0, 0.48),
+    0 18px 38px -16px rgba(56, 189, 248, 0.22);
 }
 
 body {
   background-color: var(--ios-bg);
-  background-image:
-    radial-gradient(rgba(15, 23, 42, 0.028) 1px, transparent 0),
-    var(--ios-ambient-canvas);
-  background-size: 22px 22px, cover;
-  background-attachment: fixed;
-  background-repeat: repeat, no-repeat;
+  background-image: var(--ios-wallpaper-veil), var(--ios-wallpaper);
+  background-size: cover, cover;
+  background-position: center center, center center;
+  background-attachment: fixed, fixed;
+  background-repeat: no-repeat, no-repeat;
 }
 
 [data-theme="dark"] body {
-  background-image:
-    radial-gradient(rgba(255, 255, 255, 0.032) 1px, transparent 0),
-    var(--ios-ambient-canvas);
-  background-size: 22px 22px, cover;
+  background-image: var(--ios-wallpaper-veil), var(--ios-wallpaper);
+  background-size: cover, cover;
+  background-position: center center, center center;
+}
+
+/* Let Luo Xiaohei healing anime wallpaper shine through auth screen too */
+.auth-screen {
+  background: transparent !important;
+}
+.auth-screen .login-aurora {
+  opacity: 0.16;
+}
+.auth-panel {
+  background: var(--ios-surface-glass-strong) !important;
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid var(--ios-outline-variant) !important;
+  box-shadow: var(--ios-glass-chrome-shadow) !important;
 }
 
 /* ============================================================================
@@ -107,7 +124,7 @@ body {
   gap: 14px;
   padding: 14px;
   min-height: 100vh;
-  transition: grid-template-columns 260ms var(--ios-ease);
+  transition: grid-template-columns 300ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .app-shell.sidebar-collapsed {
@@ -133,6 +150,7 @@ body {
   overflow-y: auto;
   overflow-x: hidden;
   z-index: 30;
+  transition: padding 280ms var(--ios-ease), border-color 200ms ease, box-shadow 220ms ease;
 }
 
 .sidebar-head {
@@ -201,7 +219,12 @@ body {
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  transition: background-color 150ms, color 150ms, transform 220ms var(--ios-ease);
+  transition: background-color 150ms, color 150ms, transform 220ms var(--ios-ease), border-color 180ms ease;
+}
+
+.sidebar-collapse-btn svg {
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
 }
 
 .sidebar-collapse-btn:hover {
@@ -340,36 +363,55 @@ body {
   height: 14px;
   flex-shrink: 0;
   color: var(--text-muted);
-  transition: transform 200ms var(--ios-ease);
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms ease;
+  will-change: transform;
 }
 
-.nav-group.collapsed .nav-group-chevron {
+.nav-group.collapsed .nav-group-chevron,
+.nav-group.is-collapsed .nav-group-chevron {
   transform: rotate(-90deg);
 }
 
-/* Level-2 Child Sublist with Indented Guide Rail */
-.nav-sublist {
+/* Level-2 Child Sublist with Indented Guide Rail (Smooth Accordion Motion) */
+.nav-sublist,
+.nav-group-items {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  max-height: 520px;
+  opacity: 1;
+  transform: translateY(0);
   margin: 4px 2px 2px 17px;
   padding: 2px 0 2px 10px;
   border-left: 1.5px solid var(--ios-outline-variant);
   overflow: hidden;
-  transition: max-height 220ms var(--ios-ease), opacity 180ms var(--ios-ease), margin 180ms var(--ios-ease);
+  will-change: max-height, opacity, transform;
+  transition:
+    max-height 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 200ms ease;
 }
 
-.nav-group.has-active .nav-sublist {
+.nav-group.has-active .nav-sublist,
+.nav-group.has-active .nav-group-items {
   border-left-color: color-mix(in srgb, var(--accent) 36%, var(--ios-outline-variant));
 }
 
-.nav-group.collapsed .nav-sublist {
+.nav-group.collapsed .nav-sublist,
+.nav-group.is-collapsed .nav-sublist,
+.nav-group.collapsed .nav-group-items,
+.nav-group.is-collapsed .nav-group-items {
   max-height: 0 !important;
   opacity: 0;
+  transform: translateY(-6px);
   margin-top: 0;
   margin-bottom: 0;
   padding-top: 0;
   padding-bottom: 0;
+  border-left-color: transparent;
   pointer-events: none;
 }
 
@@ -518,9 +560,11 @@ body {
   border-radius: 14px;
 }
 
-.app-shell.sidebar-collapsed .nav-sublist {
+.app-shell.sidebar-collapsed .nav-sublist,
+.app-shell.sidebar-collapsed .nav-group-items {
   max-height: none !important;
   opacity: 1 !important;
+  transform: none !important;
   pointer-events: auto !important;
   margin: 0;
   padding: 0;
@@ -2881,7 +2925,357 @@ body,
   min-height: auto;
 }
 
+/* ============================================================================
+ * 12. Unified Apple macOS Motion System & Native Desktop Caret/Selection Polish
+ * ============================================================================ */
+
+/* 12.1 Core Motion Keyframes (Crisp 180ms–300ms Apple Ease) */
+@keyframes hnPageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.994);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes hnPanelSwap {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes hnSidebarLabelReveal {
+  from {
+    opacity: 0;
+    transform: translateX(-5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes hnBackdropFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes hnBackdropFadeOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes hnDrawerSlideIn {
+  from {
+    opacity: 0;
+    transform: translate3d(28px, 0, 0) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes hnDrawerSlideOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(24px, 0, 0) scale(0.988);
+  }
+}
+
+@keyframes hnModalSpringIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.968);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes hnModalSpringOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.974);
+  }
+}
+
+@keyframes hnToastIn {
+  from {
+    opacity: 0;
+    transform: translate3d(24px, -3px, 0) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes hnToastOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(20px, -3px, 0) scale(0.95);
+  }
+}
+
+/* 12.2 Sidebar Expand Label Reveal (Zero Jump When Expanding From 74px Rail) */
+.app-shell:not(.sidebar-collapsed) .brand-title-col,
+.app-shell:not(.sidebar-collapsed) .nav-group-trigger,
+.app-shell:not(.sidebar-collapsed) .nav-label,
+.app-shell:not(.sidebar-collapsed) .nav-badge,
+.app-shell:not(.sidebar-collapsed) .native-link-text {
+  animation: hnSidebarLabelReveal 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 12.3 Cross-Page Route Entrance Motion */
+.view-enter,
+.view-root,
+#viewHost > *,
+.view-host > * {
+  animation: hnPageEnter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 12.4 Sub-Tabs, Segmented Filters, Pagination & Collapsible Panel Swap Motion */
+[role="tabpanel"],
+.home-svc-grid,
+.home-pve-grid,
+.ol-table-card:not(.is-collapsed) .ol-table-body,
+.ol-group-card:not(.is-collapsed) .ol-group-body,
+.ol-subsec:not(.is-collapsed) .ol-subsec-rows,
+.sidebar-archived-list,
+.pve-tab-panel,
+.pve-drawer-body > *,
+.codex-settings-section,
+.tab-panel,
+.subtab-panel {
+  animation: hnPanelSwap 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ol-chevron {
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms ease;
+}
+
+/* 12.5 Drawers, Modals, Backdrops, Command Palette & Settings Sheet Motion */
+.drawer-backdrop,
+.modal-backdrop,
+.cmd-backdrop,
+.vnc-modal-backdrop {
+  animation: hnBackdropFadeIn 200ms ease both;
+}
+
+.drawer-backdrop.closing,
+.modal-backdrop.closing,
+.cmd-backdrop.closing,
+.vnc-modal-backdrop.closing {
+  animation: hnBackdropFadeOut 180ms ease forwards;
+}
+
+.drawer,
+.side-drawer {
+  animation: hnDrawerSlideIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.drawer-backdrop.closing .drawer,
+.drawer-backdrop.closing .side-drawer {
+  animation: hnDrawerSlideOut 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.modal,
+.modal-card,
+.cmd-box,
+.vnc-modal,
+.codex-settings-panel {
+  animation: hnModalSpringIn 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.modal-backdrop.closing .modal,
+.modal-backdrop.closing .modal-card,
+.modal-backdrop.closing .codex-settings-panel,
+.cmd-backdrop.closing .cmd-box,
+.vnc-modal-backdrop.closing .vnc-modal {
+  animation: hnModalSpringOut 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* 12.6 Toast Notification Smooth Right-Edge Slide */
+.toast {
+  animation: hnToastIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.toast.closing {
+  animation: hnToastOut 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* 12.7 Tactile Click Press & Soft Color Transition on Controls */
+.btn,
+.ios-seg-btn,
+.mode-btn,
+.home-pager-btn,
+.list-page-btn,
+.chip,
+.pill,
+.tab-btn,
+.hp-group-pill,
+.vm-quick-btn,
+.ol-sort-btn {
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    box-shadow 180ms ease,
+    filter 160ms ease;
+}
+
+.btn:active:not(:disabled),
+.ios-seg-btn:active:not(:disabled),
+.mode-btn:active:not(:disabled),
+.home-pager-btn:active:not(:disabled),
+.list-page-btn:active:not(:disabled),
+.chip:active:not(:disabled),
+.pill:active:not(:disabled),
+.tab-btn:active:not(:disabled),
+.hp-group-pill:active:not(:disabled),
+.vm-quick-btn:active:not(:disabled),
+.ol-sort-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* 12.8 Native Desktop Caret & Text-Selection Hygiene (Zero Stray Blinking Caret) */
+body {
+  caret-color: transparent;
+}
+
+.sidebar,
+#appTopbar,
+.topbar,
+.bento-kpi,
+.kpi-card,
+.ac-kpi,
+.ac-sched-kpi,
+.hw-cell,
+.home-svc-tile,
+.home-vm-box,
+.home-art-card,
+.nav-item,
+.nav-home-solo,
+.nav-group-trigger,
+.sidebar-native-link,
+.chat-sb-row,
+.sidebar-channel-row,
+button,
+.ios-seg-btn,
+.ac-tab-btn,
+.topbar-mode-btn,
+.badge,
+.ac-pill,
+.hn-hash-label,
+.pill,
+.chip {
+  user-select: none;
+  -webkit-user-select: none;
+  caret-color: transparent;
+}
+
+/* Strictly restore blinking caret & selection on editable fields */
+input,
+textarea,
+[contenteditable="true"],
+[contenteditable=""] {
+  user-select: text;
+  -webkit-user-select: text;
+  caret-color: var(--accent, auto);
+}
+
+/* Allow comfortable text copying in readable bodies without flashing a caret */
+pre,
+code,
+.ac-msg-body,
+.ac-msg-text,
+.ac-art-preview-code,
+.ps-note-body,
+.ps-note-text,
+td {
+  user-select: text;
+  -webkit-user-select: text;
+  caret-color: transparent;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .app-shell,
+  .sidebar,
+  .sidebar-collapse-btn,
+  .sidebar-collapse-btn svg,
+  .nav-group-chevron,
+  .nav-sublist,
+  .nav-group-items,
+  .ol-chevron,
+  .view-enter,
+  .view-root,
+  #viewHost > *,
+  .view-host > *,
+  [role="tabpanel"],
+  .home-svc-grid,
+  .home-pve-grid,
+  .ol-table-body,
+  .ol-group-body,
+  .ol-subsec-rows,
+  .sidebar-archived-list,
+  .pve-tab-panel,
+  .pve-drawer-body > *,
+  .codex-settings-section,
+  .tab-panel,
+  .subtab-panel,
+  .drawer-backdrop,
+  .modal-backdrop,
+  .cmd-backdrop,
+  .vnc-modal-backdrop,
+  .drawer,
+  .side-drawer,
+  .modal,
+  .modal-card,
+  .cmd-box,
+  .vnc-modal,
+  .codex-settings-panel,
+  .toast,
+  .app-shell:not(.sidebar-collapsed) .brand-title-col,
+  .app-shell:not(.sidebar-collapsed) .nav-group-trigger,
+  .app-shell:not(.sidebar-collapsed) .nav-label,
+  .app-shell:not(.sidebar-collapsed) .nav-badge,
+  .app-shell:not(.sidebar-collapsed) .native-link-text {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
   .bento-kpi:hover,
   .logs-kpi-card:hover,
   .kpi-card:hover,
@@ -2904,7 +3298,14 @@ body,
   .device-card:hover,
   .ps-note-card:hover,
   .btn:hover,
-  .pill:hover {
+  .btn:active,
+  .ios-seg-btn:active,
+  .mode-btn:active,
+  .home-pager-btn:active,
+  .list-page-btn:active,
+  .chip:active,
+  .pill:hover,
+  .pill:active {
     transform: none !important;
   }
 }

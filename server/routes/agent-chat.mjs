@@ -2438,10 +2438,12 @@ export function resolveRouting({
   );
   const allEnabledRoles = roles.filter((r) => r.enabled !== false);
   const availableRoles = allEnabledRoles.filter((r) => memberSet.has(r.id) || r.id === 'chief');
-  const mentionLookupRoles = isAssistantRoom ? allEnabledRoles : availableRoles;
-  const roleById = new Map((isAssistantRoom ? allEnabledRoles : availableRoles).map((r) => [r.id, r]));
+  // In #channels & main assistant, @mention can summon any enabled role (auto-joined on dispatch in #channels)
+  const mentionLookupRoles = isDmRoom ? availableRoles : allEnabledRoles;
+  const allRoleById = new Map(allEnabledRoles.map((r) => [r.id, r]));
+  const roleById = new Map((isDmRoom ? availableRoles : allEnabledRoles).map((r) => [r.id, r]));
   const fallbackRoleId =
-    roleById.has(room.defaultRoleId ?? room.default_role_id)
+    availableRoles.some((r) => r.id === (room.defaultRoleId ?? room.default_role_id))
       ? (room.defaultRoleId ?? room.default_role_id)
       : availableRoles.find((r) => r.id !== 'chief')?.id || availableRoles[0]?.id || 'developer';
 
@@ -2582,7 +2584,14 @@ export function resolveRouting({
   }
 
   const specialistScores = scoreSpecialistRoles(content, availableRoles);
-  const scoreByRoleId = new Map(specialistScores.map((s) => [s.role.id, s]));
+  const outsideRoles = !isAssistantRoom && !isDmRoom
+    ? allEnabledRoles.filter((r) => r.id !== 'chief' && !memberSet.has(r.id))
+    : [];
+  const outsideSpecialistScores = outsideRoles.length > 0 ? scoreSpecialistRoles(content, outsideRoles) : [];
+  const allSpecialistScores = [...specialistScores, ...outsideSpecialistScores].sort(
+    (a, b) => b.score - a.score || b.matchedCount - a.matchedCount
+  );
+  const scoreByRoleId = new Map(allSpecialistScores.map((s) => [s.role.id, s]));
 
   // Priority 3: Continuous reply window (180s) with Anti-Crosstalk & Topic Return detection
   const continuousWindowSec = clampInt(
@@ -2716,7 +2725,7 @@ export function resolveRouting({
     }
 
     // 3c. Continuation pronoun / short follow-up without strong competing specialist keyword -> keep sticky!
-    const topOtherSpecialist = specialistScores.find((s) => s.role.id !== stickyRoleId);
+    const topOtherSpecialist = allSpecialistScores.find((s) => s.role.id !== stickyRoleId);
     const hasStrongOtherRole =
       Boolean(topOtherSpecialist) &&
       (topOtherSpecialist.matchedCount >= 2 || topOtherSpecialist.score >= 2);
@@ -2772,12 +2781,15 @@ export function resolveRouting({
           reviewMode: '',
         };
       }
+      const isAutoJoinCandidate = !memberSet.has(nextRoleId);
       return {
         targetRoleIds: [nextRoleId],
         primaryRoleId: nextRoleId,
         routeMode: 'steward',
-        reason: 'steward_topic_switch',
-        routeReason: `群管家防串台识别新话题关键词「${topOtherSpecialist.firstMatched}」，切换唤醒 ${nextRoleName}`,
+        reason: isAutoJoinCandidate ? 'steward_auto_join' : 'steward_topic_switch',
+        routeReason: isAutoJoinCandidate
+          ? `群管家识别新话题关键词「${topOtherSpecialist.firstMatched}」，自动拉入 ${nextRoleName} 加入频道协作`
+          : `群管家防串台识别新话题关键词「${topOtherSpecialist.firstMatched}」，切换唤醒 ${nextRoleName}`,
         replyQuote: null,
         useTeam: false,
         reviewMode: '',
@@ -2849,6 +2861,24 @@ export function resolveRouting({
         };
       }
     }
+  }
+
+  const topOverallSpecialist = allSpecialistScores[0] || null;
+  if (topOverallSpecialist && (!memberSet.has(topOverallSpecialist.role.id) ? topOverallSpecialist.score >= 2 : true)) {
+    const winner = topOverallSpecialist;
+    const isAutoJoin = !memberSet.has(winner.role.id);
+    return {
+      targetRoleIds: [winner.role.id],
+      primaryRoleId: winner.role.id,
+      routeMode: 'steward',
+      reason: isAutoJoin ? 'steward_auto_join' : 'steward_keyword',
+      routeReason: isAutoJoin
+        ? `群管家识别专长关键词「${winner.firstMatched}」，自动拉入 ${winner.role.name} 加入频道协作`
+        : `群管家根据关键词「${winner.firstMatched}」分配给 ${winner.role.name}`,
+      replyQuote: null,
+      useTeam: false,
+      reviewMode: '',
+    };
   }
 
   if (specialistScores.length > 0) {
@@ -9567,21 +9597,64 @@ export async function handleAgentChatRoutes(ctx) {
       const allRoles = await dsh.fetchRoles({ includeRemote: true });
       const validRoleIds = new Set(allRoles.map((r) => r.id));
 
-      let memberRoleIds = existing.memberRoleIds;
+      let memberRoleIds = [...(existing.memberRoleIds || [])];
       const membersInput = Array.isArray(body.memberRoleIds)
         ? body.memberRoleIds
         : Array.isArray(body.members)
           ? body.members
           : null;
-      if (membersInput) {
-        const filtered = [...new Set(membersInput.map((id) => String(id).trim()).filter((id) => validRoleIds.has(id)))];
-        if (filtered.length > 0) memberRoleIds = filtered;
+      const hasAddRole = body.addRoleId !== undefined && String(body.addRoleId ?? '').trim() !== '';
+      const hasRemoveRole = body.removeRoleId !== undefined && String(body.removeRoleId ?? '').trim() !== '';
+
+      if ((hasAddRole || hasRemoveRole) && existing.kind !== 'channel') {
+        return sendError(res, 400, '仅 #频道 支持添加或移除角色成员');
       }
 
-      const defaultRoleId =
+      if (existing.kind === 'channel') {
+        if (membersInput) {
+          const invalidIds = membersInput
+            .map((id) => String(id ?? '').trim())
+            .filter((id) => id && !validRoleIds.has(id));
+          if (invalidIds.length > 0 && membersInput.length === invalidIds.length) {
+            return sendError(res, 400, `包含无效角色 ID：${invalidIds.join(', ')}`);
+          }
+          memberRoleIds = [
+            ...new Set(
+              membersInput.map((id) => String(id ?? '').trim()).filter((id) => validRoleIds.has(id))
+            ),
+          ];
+        }
+        if (hasAddRole) {
+          const addId = String(body.addRoleId).trim();
+          if (!validRoleIds.has(addId)) {
+            return sendError(res, 404, `角色 ${addId} 不存在`);
+          }
+          if (!memberRoleIds.includes(addId)) {
+            memberRoleIds.push(addId);
+          }
+        }
+        if (hasRemoveRole) {
+          const removeId = String(body.removeRoleId).trim();
+          if (removeId !== 'chief') {
+            memberRoleIds = memberRoleIds.filter((id) => id !== removeId);
+          }
+        }
+        // Always retain chief (group steward) in any #channel
+        if (validRoleIds.has('chief') && !memberRoleIds.includes('chief')) {
+          memberRoleIds.unshift('chief');
+        }
+        if (memberRoleIds.length === 0) {
+          memberRoleIds = ['chief'];
+        }
+      }
+
+      let defaultRoleId =
         body.defaultRoleId !== undefined && validRoleIds.has(String(body.defaultRoleId).trim())
           ? String(body.defaultRoleId).trim()
           : existing.defaultRoleId;
+      if (existing.kind === 'channel' && !memberRoleIds.includes(defaultRoleId)) {
+        defaultRoleId = memberRoleIds.find((id) => id !== 'chief') || memberRoleIds[0] || 'chief';
+      }
       const autoEgmReview =
         body.autoEgmReview !== undefined ? parseBool(body.autoEgmReview, existing.autoEgmReview) : existing.autoEgmReview;
       const teamMode =
@@ -9646,7 +9719,7 @@ export async function handleAgentChatRoutes(ctx) {
         module: 'agent_chat',
         action: 'update_room',
         target: roomId,
-        detail: `Updated room "${name}" (archived=${archived})`,
+        detail: `Updated room "${name}" (archived=${archived}, members=[${memberRoleIds.join(',')}])`,
       });
 
       sendJson(res, 200, { ok: true, room: getRoomById(db, roomId) });
@@ -10171,6 +10244,8 @@ export async function handleAgentChatRoutes(ctx) {
 
           sendJson(res, 201, {
             ok: true,
+            room: latestRoomForStats,
+            autoJoinedRoleIds: [],
             dividerMessage,
             userMessage,
             agentMessages: [enrichedAssistantMsg],
@@ -10209,6 +10284,23 @@ export async function handleAgentChatRoutes(ctx) {
         nowMs,
       });
 
+      // Step 2b: Auto-Join dynamically routed specialist roles into #channel if not yet members
+      const autoJoinedRoleIds = [];
+      let nextMemberRoleIds = [...(room.memberRoleIds || [])];
+      if (room.kind === 'channel') {
+        const existingMemberSet = new Set(nextMemberRoleIds);
+        for (const targetRid of routing.targetRoleIds || []) {
+          if (targetRid && roleById.has(targetRid) && !existingMemberSet.has(targetRid)) {
+            existingMemberSet.add(targetRid);
+            nextMemberRoleIds.push(targetRid);
+            autoJoinedRoleIds.push(targetRid);
+          }
+        }
+        if (autoJoinedRoleIds.length > 0 && roleById.has('chief') && !existingMemberSet.has('chief')) {
+          nextMemberRoleIds.unshift('chief');
+        }
+      }
+
       // Step 3: Save user message
       const userMsgId = generateId('msg');
       const userTs = nowIso(nowMs);
@@ -10233,6 +10325,7 @@ export async function handleAgentChatRoutes(ctx) {
           routing.routeReason,
           JSON.stringify({
             routeCode: routing.reason || routing.routeMode,
+            ...(autoJoinedRoleIds.length > 0 ? { autoJoinedRoleIds } : {}),
             ...(pageContext ? { pageContext } : {}),
             ...(attachmentsMeta.length > 0 ? { attachments: attachmentsMeta } : {}),
           }),
@@ -10259,14 +10352,31 @@ export async function handleAgentChatRoutes(ctx) {
       );
       existingMessages.push(userMessage);
 
-      // Update room last active role & last user message time
-      db.db
-        .prepare(`
-          UPDATE agent_chat_rooms
-          SET last_active_role_id = ?, last_user_msg_at = ?, updated_at = ?
-          WHERE id = ?
-        `)
-        .run(routing.primaryRoleId, userTs, userTs, roomId);
+      // Update room last active role, last user message time, and auto-joined channel members
+      if (autoJoinedRoleIds.length > 0) {
+        db.db
+          .prepare(`
+            UPDATE agent_chat_rooms
+            SET member_role_ids_json = ?, last_active_role_id = ?, last_user_msg_at = ?, updated_at = ?
+            WHERE id = ?
+          `)
+          .run(JSON.stringify(nextMemberRoleIds), routing.primaryRoleId, userTs, userTs, roomId);
+        db.addAudit({
+          actor: 'chief',
+          module: 'agent_chat',
+          action: 'auto_join_room_roles',
+          target: roomId,
+          detail: `Auto-joined roles [${autoJoinedRoleIds.join(',')}] into channel "${room.name}"`,
+        });
+      } else {
+        db.db
+          .prepare(`
+            UPDATE agent_chat_rooms
+            SET last_active_role_id = ?, last_user_msg_at = ?, updated_at = ?
+            WHERE id = ?
+          `)
+          .run(routing.primaryRoleId, userTs, userTs, roomId);
+      }
 
       const updatedRoom = getRoomById(db, roomId);
       const configuredExecMode = getEffectiveExecutionMode(db, dsh);
@@ -10326,6 +10436,8 @@ export async function handleAgentChatRoutes(ctx) {
 
       sendJson(res, 201, {
         ok: true,
+        room: latestRoomForPostStats,
+        autoJoinedRoleIds,
         dividerMessage,
         userMessage,
         agentMessages,

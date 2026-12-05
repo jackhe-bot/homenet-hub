@@ -8343,11 +8343,18 @@ select.ac-input option {
     -18px 14px 48px -16px rgba(0, 0, 0, 0.6) !important;
 }
 
-/* P1-3: Strict Single-Viewport Heights (1440x900 scrollHeight <= 900px) */
-.ac-workbench {
-  height: calc(100vh - 118px) !important;
+/* P1-3 + v7: Strict Single-Viewport Heights (1440x900 scrollHeight <= 900px, reclaimed chat headbar) */
+.ac-root.ac-root-chat {
+  height: calc(100vh - 122px);
+  max-height: 774px;
   min-height: 480px;
-  max-height: 756px;
+  gap: 0;
+}
+
+.ac-workbench {
+  height: calc(100vh - 122px) !important;
+  min-height: 480px;
+  max-height: 774px;
 }
 
 .ac-roles-md {
@@ -8650,5 +8657,927 @@ select.ac-input option {
     grid-template-columns: 1fr;
     height: auto;
     max-height: none;
+  }
+}
+
+
+/* ============================================================================
+ * Visual Upgrade v7: Hero Main Assistant Card, Lightweight Sidebar Nav Item,
+ * Always-On 22px Role DM List, Uniform 3-Row Footer Dock & Single-Row 34px
+ * Right Task Telemetry Bar
+ * ============================================================================ */
+
+/* Hero Main Assistant Card (.chat-sb-hero-assistant) */
+.chat-sb-hero-assistant {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--ios-divider));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, #38bdf8 13%, var(--ios-surface)) 0%,
+    color-mix(in srgb, #6366f1 12%, var(--ios-surface)) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #ffffff 72%, transparent),
+    0 6px 18px -12px color-mix(in srgb, var(--accent) 36%, rgba(15, 23, 42, 0.2));
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    transform 170ms var(--ios-ease),
+    border-color 170ms var(--ios-ease),
+    box-shadow 190ms var(--ios-ease),
+    background 190ms var(--ios-ease);
+}
+
+[data-theme='dark'] .chat-sb-hero-assistant {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, #0ea5e9 18%, var(--ios-surface)) 0%,
+    color-mix(in srgb, #6366f1 18%, var(--ios-surface)) 100%
+  );
+  border-color: color-mix(in srgb, #38bdf8 30%, var(--ios-divider));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 8px 22px -12px rgba(0, 0, 0, 0.55);
+}
+
+.chat-sb-hero-assistant:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--ios-divider));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #ffffff 80%, transparent),
+    0 10px 24px -12px color-mix(in srgb, var(--accent) 46%, rgba(15, 23, 42, 0.22));
+}
+
+.chat-sb-hero-assistant.active {
+  border-color: color-mix(in srgb, var(--accent) 68%, var(--indigo));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, #0ea5e9 20%, var(--ios-surface)) 0%,
+    color-mix(in srgb, #6366f1 20%, var(--ios-surface)) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #ffffff 82%, transparent),
+    0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent),
+    0 12px 26px -12px color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+.chat-hero-avatar-wrap {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.chat-hero-avatar-wrap .ac-sq,
+.chat-hero-avatar-wrap .ac-sq.lg {
+  width: 36px !important;
+  height: 36px !important;
+  border-radius: 11px !important;
+  box-shadow: 0 4px 10px -4px rgba(15, 23, 42, 0.25);
+}
+
+.chat-hero-online-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: #10b981;
+  border: 2px solid var(--ios-surface);
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.65);
+}
+
+.chat-hero-col {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-hero-title {
+  font-size: 13.5px;
+  font-weight: 760;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-hero-cue {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  opacity: 0.78;
+  flex-shrink: 0;
+  transition: transform 170ms var(--ios-ease), opacity 170ms var(--ios-ease);
+}
+
+.chat-sb-hero-assistant:hover .chat-hero-cue,
+.chat-sb-hero-assistant.active .chat-hero-cue {
+  opacity: 1;
+  transform: scale(1.1) rotate(8deg);
+}
+
+/* Lightweight Borderless Nav Item (.chat-sb-nav-item) — Clear Hierarchy Under Hero Card */
+.chat-sb-nav-item {
+  width: 100%;
+  height: 33px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ios-ease),
+    color 140ms var(--ios-ease),
+    border-color 140ms var(--ios-ease);
+}
+
+.chat-sb-nav-item:hover {
+  background: color-mix(in srgb, var(--ios-surface) 75%, transparent);
+  color: var(--text-primary);
+}
+
+.chat-sb-nav-item.active {
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+
+.chat-sb-nav-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  opacity: 0.86;
+}
+
+.chat-sb-nav-label {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Always-On 22px Role DM List Rows */
+.sidebar-dm-role-av {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sidebar-dm-role-av .ac-sq,
+.sidebar-dm-role-av .ac-sq.xs {
+  width: 22px !important;
+  height: 22px !important;
+  border-radius: 7px !important;
+}
+
+.sidebar-dm-role-row {
+  min-height: 31px;
+}
+
+/* Uniform 3-Row Left-Aligned Footer Dock (.chat-sb-footer-dock) */
+.chat-sb-footer-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+
+.chat-sb-footer-dock.is-hidden {
+  display: none !important;
+}
+
+.chat-sb-dock-item {
+  width: 100%;
+  height: 33px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--ios-surface) 58%, transparent);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  text-align: left;
+  transition:
+    background-color 140ms var(--ios-ease),
+    border-color 140ms var(--ios-ease),
+    color 140ms var(--ios-ease),
+    transform 130ms var(--ios-ease);
+}
+
+.chat-sb-dock-item:hover {
+  background: color-mix(in srgb, var(--ios-surface) 92%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--ios-divider));
+  color: var(--text-primary);
+  transform: translateX(1px);
+}
+
+.chat-sb-dock-item.active {
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+
+.chat-sb-dock-item:hover .foot-svg-ic,
+.chat-sb-dock-item.active .foot-svg-ic {
+  opacity: 1;
+  transform: scale(1.06);
+}
+
+/* Stage Header Compact Engine Status Pill & Minimal Right-Pane Collapse Button (v7) */
+.ac-stage-act-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--ios-divider);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.ac-conn-pill.is-compact {
+  height: 26px;
+  padding: 0 9px;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 620;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ac-conn-pill.is-compact .ac-dot {
+  width: 6.5px;
+  height: 6.5px;
+}
+
+.ac-stage-collapse-btn {
+  width: 28px !important;
+  height: 28px !important;
+  padding: 0 !important;
+  justify-content: center;
+  border-radius: 9px !important;
+  flex-shrink: 0;
+}
+
+.ac-stage-collapse-btn.is-collapsed {
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+
+/* Per-Role Independent Context Tab Header & Cache Hit Pill (v7) */
+.ac-ctx-mgr-sub-note {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.ac-role-ctx-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ac-role-cache-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--ios-divider);
+  background: var(--ios-surface-low);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 620;
+  white-space: nowrap;
+}
+
+.ac-role-cache-pill.is-live {
+  background: var(--ok-dim);
+  border-color: var(--ok-border);
+  color: var(--ok-text);
+}
+
+/* ============================================================================
+ * Visual Upgrade v7.1: 4-Layer Role Context Card, Stage Header Context Radar,
+ * 1-Click Channel Role Add/Remove & Silky macOS Motion System
+ * ============================================================================ */
+
+/* 1. Single-Row Stage Header + Center Role Context Radar Strip */
+.ac-stage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap !important;
+  gap: 8px;
+  min-height: 46px;
+}
+
+.ac-stage-head-left {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ac-stage-head-left .ac-pane-title {
+  flex-wrap: nowrap !important;
+  min-width: 0;
+}
+
+.ac-stage-head-left .ac-channel-title-click {
+  max-width: 196px;
+  overflow: hidden;
+}
+
+.ac-stage-head-left .ac-hash-txt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ac-stage-head-actions {
+  flex: 0 0 auto;
+  flex-wrap: nowrap !important;
+  gap: 5px;
+}
+
+.ac-stage-ico-btn {
+  width: 28px !important;
+  height: 28px !important;
+  padding: 0 !important;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ac-stage-ico-btn.is-pinned {
+  color: var(--teal-text, var(--accent-text));
+  background: var(--teal-dim, var(--accent-dim));
+  border-color: var(--teal-border, var(--accent-border));
+}
+
+.ac-stage-ctx-strip {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px;
+  overflow: hidden;
+  padding: 2px 4px;
+}
+
+.ac-stage-ctx-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px 0 3px;
+  border-radius: 999px;
+  border: 1px solid var(--ios-divider);
+  background: color-mix(in srgb, var(--ios-surface) 76%, transparent);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    transform 150ms var(--ios-ease),
+    border-color 150ms var(--ios-ease),
+    background-color 150ms var(--ios-ease),
+    box-shadow 160ms var(--ios-ease);
+}
+
+.ac-stage-ctx-chip:hover {
+  transform: translateY(-1px);
+  border-color: var(--accent-border);
+  background: var(--ios-surface);
+  color: var(--text-primary);
+  box-shadow: 0 4px 12px -6px rgba(15, 23, 42, 0.22);
+}
+
+.ac-stage-ctx-chip.is-active {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+  color: var(--accent-text);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.ac-stage-ctx-chip.is-warn {
+  border-color: var(--warn-border);
+  background: var(--warn-dim);
+  color: var(--warn-text);
+}
+
+.ac-stage-ctx-chip.is-danger {
+  border-color: var(--danger-border);
+  background: var(--danger-dim);
+  color: var(--danger-text);
+}
+
+.ac-stage-ctx-av {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ac-stage-ctx-av .ac-sq,
+.ac-stage-ctx-av .ac-sq.xs {
+  width: 20px !important;
+  height: 20px !important;
+  border-radius: 999px !important;
+}
+
+.ac-stage-ctx-num {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: inherit;
+}
+
+.ac-stage-ctx-pct {
+  font-size: 10px;
+  opacity: 0.72;
+}
+
+.ac-stage-ctx-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px dashed var(--ios-divider);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 650;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 140ms, color 140ms, background-color 140ms;
+}
+
+.ac-stage-ctx-more:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-dim);
+  color: var(--accent-text);
+}
+
+@media (max-width: 1180px) {
+  .ac-stage-ctx-strip {
+    display: none;
+  }
+}
+
+/* 2. Right Context Tab: Rich 4-Layer Per-Role Context Card */
+.ac-role-ctx-card.is-highlighted {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--ios-surface));
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent),
+    0 8px 20px -12px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.ac-role-ctx-stack {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ios-seg-track);
+  display: flex;
+  overflow: hidden;
+  gap: 1.5px;
+  margin: 6px 0 7px;
+}
+
+.ac-ctx-seg-bar {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ac-ctx-seg-bar.is-sys {
+  background: #6366f1;
+}
+
+.ac-ctx-seg-bar.is-sum {
+  background: #14b8a6;
+}
+
+.ac-ctx-seg-bar.is-dlg {
+  background: #0ea5e9;
+}
+
+.ac-ctx-seg-bar.is-tool {
+  background: #f59e0b;
+}
+
+.ac-role-ctx-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  margin-bottom: 7px;
+}
+
+.ac-role-ctx-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px 7px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ios-surface-low) 88%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ios-divider) 85%, transparent);
+  min-width: 0;
+}
+
+.ac-ctx-cell-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ac-ctx-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.ac-ctx-dot.is-sys { background: #6366f1; }
+.ac-ctx-dot.is-sum { background: #14b8a6; }
+.ac-ctx-dot.is-dlg { background: #0ea5e9; }
+.ac-ctx-dot.is-tool { background: #f59e0b; }
+
+.ac-ctx-cell-val {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.ac-role-ctx-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ac-role-compact-stat {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+/* 3. Channel 1-Click Role Add & Hover-Reveal Remove */
+.ac-member-remove-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--danger) 28%, var(--ios-divider));
+  background: color-mix(in srgb, var(--danger) 8%, var(--ios-surface));
+  color: var(--danger-text);
+  font-size: 10.5px;
+  font-weight: 620;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0;
+  transform: translateX(4px);
+  transition:
+    opacity 150ms var(--ios-ease),
+    transform 150ms var(--ios-ease),
+    background-color 140ms,
+    border-color 140ms;
+}
+
+.ac-member-card:hover .ac-member-remove-btn,
+.ac-member-card:focus-within .ac-member-remove-btn,
+.ac-member-remove-btn:focus-visible {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.ac-member-remove-btn:hover {
+  background: var(--danger-dim);
+  border-color: var(--danger-border);
+}
+
+.ac-room-add-roles-box {
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px dashed var(--ios-divider);
+  background: color-mix(in srgb, var(--ios-surface-low) 70%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ac-room-add-roles-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ac-room-add-roles-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.ac-room-add-roles-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ac-room-add-role-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px 0 4px;
+  border-radius: 999px;
+  border: 1px solid var(--ios-divider);
+  background: var(--ios-surface);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    transform 140ms var(--ios-ease),
+    border-color 140ms var(--ios-ease),
+    background-color 140ms var(--ios-ease),
+    color 140ms var(--ios-ease);
+}
+
+.ac-room-add-role-chip:hover {
+  transform: translateY(-1px);
+  border-color: var(--accent-border);
+  background: var(--accent-dim);
+  color: var(--accent-text);
+}
+
+.ac-room-add-role-av {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ac-room-add-role-av .ac-sq,
+.ac-room-add-role-av .ac-sq.xs {
+  width: 20px !important;
+  height: 20px !important;
+  border-radius: 999px !important;
+}
+
+.ac-room-add-plus {
+  font-weight: 700;
+  opacity: 0.72;
+}
+
+/* 4. Silky macOS Motion System (Right Inspector Slide, View/Tab/Room Transitions, Tactile Press) */
+.ac-workbench,
+.ac-workbench.ac-workbench-2col {
+  grid-template-columns: minmax(0, 1fr) 316px;
+  gap: 12px;
+  transition:
+    grid-template-columns 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    gap 300ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+.ac-workbench.inspector-collapsed,
+.ac-workbench.is-right-collapsed,
+.ac-workbench.ac-workbench-2col.inspector-collapsed,
+.ac-workbench.ac-workbench-2col.is-right-collapsed {
+  grid-template-columns: minmax(0, 1fr) 0px !important;
+  gap: 0px !important;
+}
+
+.ac-pane-right,
+.ac-right {
+  overflow: hidden;
+  min-width: 0;
+  transition:
+    opacity 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms ease !important;
+}
+
+.ac-workbench.inspector-collapsed .ac-pane-right,
+.ac-workbench.is-right-collapsed .ac-right,
+.ac-workbench.is-right-collapsed .ac-pane-right {
+  opacity: 0 !important;
+  transform: translateX(18px) !important;
+  pointer-events: none !important;
+  border-color: transparent !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+  margin-left: 0 !important;
+}
+
+.ac-stage-collapse-btn .ac-ico {
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ac-stage-collapse-btn.is-collapsed .ac-ico {
+  transform: rotate(180deg);
+}
+
+/* Persistent Work Floating Xiaohei Drawer Smooth Slide */
+.ai-assistant-drawer {
+  transition:
+    transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 220ms !important;
+}
+
+.ai-assistant-drawer.is-open,
+.ai-assistant-drawer.open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateX(0);
+}
+
+/* Composer @ / / Popovers Smooth Rise-In */
+.ac-mention-pop {
+  display: flex;
+  flex-direction: column;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(8px) scale(0.985);
+  transition:
+    opacity 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 170ms;
+}
+
+.ac-mention-pop.open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+
+/* Cross-Page View Enter, Sidebar Workspace Swap, Room Swap, Tab & Detail Enter, Message & Modal Enter */
+@keyframes hnViewEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.hn-view-enter {
+  animation: hnViewEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes acSbSwap {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ac-sb-swap {
+  animation: acSbSwap 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes acRoomSwap {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ac-stream.is-room-swapping {
+  animation: acRoomSwap 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes acPaneIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ac-right-body.is-pane-enter,
+.ac-tab-panel-anim,
+.ac-right-role-detail {
+  animation: acPaneIn 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes acMsgIn {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ac-msg:last-child {
+  animation: acMsgIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes acModalIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ac-modal,
+.ac-ctx-popover.open {
+  animation: acModalIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Tactile Spring Press on Buttons & Interactive Pills */
+.ac-btn:not(:disabled):active,
+.ac-tab-btn:not(:disabled):active,
+.ac-seg-btn:not(:disabled):active,
+.ac-stage-ctx-chip:active,
+.ac-room-add-role-chip:active,
+.chat-sb-hero-assistant:active,
+.chat-sb-dock-item:active {
+  transform: scale(0.97) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hn-view-enter,
+  .ac-sb-swap,
+  .ac-stream.is-room-swapping,
+  .ac-right-body.is-pane-enter,
+  .ac-tab-panel-anim,
+  .ac-right-role-detail,
+  .ac-msg,
+  .ac-modal {
+    animation: none !important;
   }
 }

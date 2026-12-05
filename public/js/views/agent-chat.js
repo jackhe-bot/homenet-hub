@@ -6,10 +6,10 @@
  *   同角色多子代理并发、飞书式消息引用回复、OpenBot 风格耗时/上下文/工具/审批/EGM 展示
  */
 
-import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=20261205v6';
-import { closeModal, esc, fmtRelative, openModal, safeUrl, toast } from '../components.js?v=20261205v6';
-import { ASSISTANT_ROOM_ID, isAssistantRoom, isDmRoom, isSpawnedChannel } from '../state.js?v=20261205v6';
-import { renderGenUiBlocksHtml, bindGenUiInteractions } from '../gen-ui.js?v=20261205v6';
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=20261205v7';
+import { closeModal, esc, fmtRelative, openModal, safeUrl, toast } from '../components.js?v=20261205v7';
+import { ASSISTANT_ROOM_ID, isAssistantRoom, isDmRoom, isSpawnedChannel } from '../state.js?v=20261205v7';
+import { renderGenUiBlocksHtml, bindGenUiInteractions } from '../gen-ui.js?v=20261205v7';
 
 export function renderHashLabel(text, { tone = '', prefix = '#', extraCls = '' } = {}) {
   const clean = String(text || '').replace(/^#\s*/, '').trim();
@@ -60,6 +60,7 @@ const AC_ICONS = Object.freeze({
   messageSquare: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
   sliders: `<svg class="ac-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/></svg>`,
   download: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>`,
+  panelRight: `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>`,
 });
 
 const TONE_CLASS = {
@@ -1360,7 +1361,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   let rightTab = 'tasks'; // tasks | artifacts | members
   let inspectRoleId = '';
+  let highlightedCtxRoleId = '';
   let inspectorCollapsed = false;
+  let roomSwapAnimPending = false;
+  let rightPaneAnimPending = false;
+  let roomMemberMutating = false;
   let ctxPopoverOpen = false;
   let taskCtxDetailOpen = false;
   let revealedSecretIds = new Set();
@@ -1836,6 +1841,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       editingSpawnCardKey = '';
       forceSpawnChannel = false;
       inspectRoleId = '';
+      highlightedCtxRoleId = '';
+      roomSwapAnimPending = true;
       composerText = '';
       composerHtml = '';
       mentionOpen = false;
@@ -1873,6 +1880,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         replyTarget = null;
         editingHeaderRoomId = '';
         forceSpawnChannel = false;
+        roomSwapAnimPending = true;
         switchedRoom = true;
       }
     }
@@ -3134,6 +3142,25 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       replyTarget = null;
       forceSpawnChannel = false;
       const res = await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(activeRoomId)}/messages`, payload);
+      if (res?.room && res.room.id) {
+        const normUpdatedRoom = normalizeRoomContract(res.room);
+        if (normUpdatedRoom) {
+          const rIdx = rooms.findIndex((r) => r.id === normUpdatedRoom.id);
+          if (rIdx >= 0) rooms[rIdx] = { ...rooms[rIdx], ...normUpdatedRoom };
+          else rooms = [...rooms, normUpdatedRoom];
+          broadcastChannelsSync('agent-chat');
+        }
+      }
+      if (Array.isArray(res?.autoJoinedRoleIds) && res.autoJoinedRoleIds.length > 0) {
+        const rm = roleMap();
+        const joinedNames = res.autoJoinedRoleIds
+          .map((rid) => rm.get(rid)?.name || rid)
+          .filter(Boolean)
+          .join('、');
+        if (joinedNames) {
+          toast(`已动态拉入「${joinedNames}」加入本频道`, 'ok');
+        }
+      }
       const spawnedMsg = (Array.isArray(res?.agentMessages) ? res.agentMessages : []).find(
         (am) => am?.spawnedChannel?.roomId
       );
@@ -3162,6 +3189,61 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     } finally {
       sending = false;
       render({ preserveFocus: false, scrollBottom: true });
+    }
+  }
+
+  async function handleToggleRoomMember(roleId, action = 'add') {
+    const curRoom = activeRoom();
+    if (!curRoom || isAssistantRoom(curRoom) || isDmRoom(curRoom) || !roleId || roomMemberMutating) return;
+    const rObj = roles.find((r) => r.id === roleId) || { id: roleId, name: roleId };
+    if (action === 'remove' && (roleId === 'chief' || rObj?.isSteward)) {
+      toast('群管家为频道必需角色，不可移出', 'warn');
+      return;
+    }
+    const existingIds = Array.isArray(curRoom.memberRoleIds) && curRoom.memberRoleIds.length
+      ? curRoom.memberRoleIds
+      : Array.isArray(curRoom.members) && curRoom.members.length
+        ? curRoom.members
+        : roles.filter((r) => r.enabled !== false).map((r) => r.id);
+    const idSet = new Set(existingIds.filter(Boolean));
+    if (action === 'remove') {
+      idSet.delete(roleId);
+    } else {
+      idSet.add(roleId);
+    }
+    if (!idSet.has('chief') && roles.some((r) => r.id === 'chief')) {
+      idSet.add('chief');
+    }
+    const nextIds = Array.from(idSet);
+    roomMemberMutating = true;
+    try {
+      const updated = await patchChannelRoom(curRoom.id, { memberRoleIds: nextIds });
+      if (destroyed) return;
+      const idx = rooms.findIndex((r) => r.id === curRoom.id);
+      if (idx >= 0) {
+        rooms[idx] = normalizeRoomContract({
+          ...rooms[idx],
+          ...(updated || {}),
+          memberRoleIds: updated?.memberRoleIds || nextIds,
+          members: updated?.members || updated?.memberRoleIds || nextIds,
+        });
+      }
+      if (action === 'remove' && inspectRoleId === roleId) {
+        inspectRoleId = '';
+      }
+      broadcastChannelsSync('agent-chat');
+      toast(
+        action === 'remove'
+          ? `已将「${rObj.name || roleId}」移出本频道`
+          : `已拉入「${rObj.name || roleId}」加入本频道`,
+        'ok'
+      );
+      render({ preserveFocus: true });
+      fetchRoomMessages({ silent: true, scrollBottom: false });
+    } catch (err) {
+      if (!destroyed) toast(err?.message || (action === 'remove' ? '移出角色失败' : '拉入角色失败'), 'danger');
+    } finally {
+      roomMemberMutating = false;
     }
   }
 
@@ -4340,35 +4422,39 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   }
 
-  function renderHeaderBar() {
+  function renderStageRightToolsHtml() {
     const isLive = connection?.mode === 'live' && connection?.connected;
     const isGwReady = aiEngineStatus?.mode === 'model_gateway' || Boolean(aiEngineStatus?.gatewayReady);
     const isUnconfigured = aiEngineStatus?.mode === 'unconfigured';
     const connCls = isLive || isGwReady ? 'live' : 'demo';
     const connLabel = isLive
-      ? `DSH 12 在线 · ${connection.latencyMs ?? 0}ms`
+      ? `引擎在线`
       : isGwReady
-        ? `模型网关在线 · 已就绪`
+        ? `引擎就绪`
         : isUnconfigured
-          ? `未连接 AI 引擎 · 去配置`
+          ? `未连接 · 去配置`
           : config?.hasToken
-            ? `DSH 12 异常 · 检查`
-            : `演示模式 · 配置 DSH`;
+            ? `连接异常 · 检查`
+            : `未连接 · 去配置`;
+    const connTitle = isLive
+      ? `DSH 12 在线 · ${connection.latencyMs ?? 0}ms（点击管理 AI 引擎）`
+      : isGwReady
+        ? `模型网关已就绪（点击管理 AI 引擎）`
+        : `点击前往「AI 引擎接入」配置连接`;
 
     return `
-      <div class="ac-head-bar ac-chat-headbar">
-        <div class="ac-head-left">
-          <button type="button" class="ac-conn-pill ${connCls}" id="acBtnConnConfig" title="点击前往「AI 引擎接入」管理 DSH 与模型网关">
-            <span class="ac-dot"></span>
-            <span>${esc(connLabel)}</span>
-          </button>
-          ${contextStats?.continuousRemainingSec > 0 ? `<span class="ac-pill ok">连续直通 ${contextStats.continuousRemainingSec}s</span>` : ''}
-        </div>
-        <div class="ac-head-right">
-          <button type="button" class="ac-btn primary sm" id="acBtnNewRoom">+ 新建频道</button>
-          <button type="button" class="ac-btn subtle sm" id="acBtnToggleRight">${inspectorCollapsed ? '展开右侧栏' : '折叠右侧栏'}</button>
-        </div>
-      </div>
+      ${contextStats?.continuousRemainingSec > 0 ? `<span class="ac-pill ok" title="连续直通剩余时间">直通 ${contextStats.continuousRemainingSec}s</span>` : ''}
+      <button type="button" class="ac-conn-pill is-compact ${connCls}" id="acBtnConnConfig" title="${esc(connTitle)}">
+        <span class="ac-dot"></span>
+        <span>${esc(connLabel)}</span>
+      </button>
+      <button
+        type="button"
+        class="ac-btn subtle sm ac-stage-collapse-btn ${inspectorCollapsed ? 'is-collapsed' : ''}"
+        id="acBtnToggleRight"
+        title="${inspectorCollapsed ? '展开右侧栏' : '折叠右侧栏'}"
+        aria-label="${inspectorCollapsed ? '展开右侧栏' : '折叠右侧栏'}"
+      >${AC_ICONS.panelRight}</button>
     `;
   }
 
@@ -5083,63 +5169,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     let rightHtml = '';
     if (rightTab === 'tasks') {
-      const telemetryCardHtml = `
-        <div class="ac-task-telemetry" id="acTaskTelemetry">
-          <div class="ac-tele-grid">
-            <button
-              type="button"
-              class="ac-tele-cell is-ctx ${taskCtxDetailOpen ? 'is-open' : ''}"
-              id="acBtnTaskCtxToggle"
-              aria-expanded="${String(taskCtxDetailOpen)}"
-              title="点击展开上下文四层占比与剪枝详情"
-            >
-              <div class="ac-tele-top">
-                <svg class="ac-ring-svg ac-tele-ring" viewBox="0 0 16 16" aria-hidden="true">
-                  <circle class="ac-ring-track" cx="8" cy="8" r="6"></circle>
-                  ${ctxPct > 0 ? `<circle class="ac-ring-val ${ctxRingCls}" cx="8" cy="8" r="6" stroke-dasharray="${ctxRingC.toFixed(1)}" stroke-dashoffset="${ctxRingOff.toFixed(1)}"></circle>` : ''}
-                </svg>
-                <span class="ac-tele-lbl">上下文</span>
-                <span class="ac-tele-val mono ${ctxRingCls}">${ctxPct}%</span>
-                <span class="ac-tele-caret" id="acTaskCtxCaret">${taskCtxDetailOpen ? '▾' : '▸'}</span>
-              </div>
-              <div class="ac-tele-sub-row">
-                <span class="ac-tele-sub mono">${esc(fmtTokens(usedTok))} / ${esc(fmtTokens(budgetTok))}</span>
-                <span class="ac-tele-manage-link" id="acBtnGoCtxTab" role="button" tabindex="0">管理 ↗</span>
-              </div>
-            </button>
-
-            <div class="ac-tele-cell is-cache" title="本频道消息 Prompt Cache 实时命中率">
-              <div class="ac-tele-top">
-                <span class="ac-tele-dot-cache" aria-hidden="true"></span>
-                <span class="ac-tele-lbl">缓存命中</span>
-                <span class="ac-tele-val mono ${hasCacheMetrics ? 'is-ok' : ''}">${esc(cachePctDisp)}</span>
-              </div>
-              <div class="ac-tele-cache-bar">
-                <div class="ac-tele-cache-fill ${hasCacheMetrics ? '' : 'is-idle'}" style="width:${hasCacheMetrics ? cacheBarWidth : 100}%;"></div>
-              </div>
-              <div class="ac-tele-sub mono">${esc(cacheSubText)}</div>
-            </div>
-          </div>
-
-          <div class="ac-tele-ctx-detail ${taskCtxDetailOpen ? 'open' : ''}" id="acTaskCtxDetail">
-            <div class="ac-ctx-stack-bar" title="红线为 85% 自动压缩阈值">
-              <span class="ac-ctx-seg sys" style="flex-grow:${Math.max(1, sysTok)};"></span>
-              <span class="ac-ctx-seg mem" style="flex-grow:${Math.max(0, memTok)};"></span>
-              <span class="ac-ctx-seg msg" style="flex-grow:${Math.max(0, msgTok)};"></span>
-              <span class="ac-ctx-seg tool" style="flex-grow:${Math.max(0, toolTok)};"></span>
-              <span style="flex-grow:${Math.max(1, freeTok)};"></span>
-              <span class="ac-ctx-threshold"></span>
-            </div>
-            <div class="ac-ctx-legend">
-              <div class="ac-ctx-legend-row"><span><i class="ac-ctx-dot" style="background:var(--indigo);"></i>人设规则</span><span class="mono">${esc(fmtTokens(sysTok))}</span></div>
-              <div class="ac-ctx-legend-row"><span><i class="ac-ctx-dot" style="background:var(--teal);"></i>管家摘要</span><span class="mono">${esc(fmtTokens(memTok))}</span></div>
-              <div class="ac-ctx-legend-row"><span><i class="ac-ctx-dot" style="background:var(--accent);"></i>近期对话 (${contextStats?.activeMessages || 0} 条)</span><span class="mono">${esc(fmtTokens(msgTok))}</span></div>
-              <div class="ac-ctx-legend-row"><span><i class="ac-ctx-dot" style="background:var(--warn);"></i>工具输出 (Soft ${contextStats?.softTrimmed || 0} / Clear ${contextStats?.hardCleared || 0})</span><span class="mono">${esc(fmtTokens(toolTok))}</span></div>
-            </div>
-          </div>
-        </div>
-      `;
-
       const todoQuickAddHtml = `
         <div class="ac-todo-quick-row">
           <input
@@ -5233,7 +5262,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </div>
         `;
 
-      rightHtml = `${telemetryCardHtml}${todoListBodyHtml}`;
+      rightHtml = todoListBodyHtml;
     } else if (rightTab === 'artifacts') {
       const mergedRoomArts = currentRoomArtifacts;
 
@@ -5446,9 +5475,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </div>
         `;
       } else {
-        rightHtml = roomMembers
+        const isChannelRoom = Boolean(room) && !inAssistant && !inDm;
+        const memberIdSet = new Set(roomMembers.map((m) => m.id));
+        const availableToAddRoles = isChannelRoom
+          ? roles.filter((r) => r.enabled !== false && !memberIdSet.has(r.id))
+          : [];
+
+        const memberCardsHtml = roomMembers
           .map((r) => {
             const runningCnt = activeSubagents.filter((s) => s.roleId === r.id).length;
+            const canRemove = isChannelRoom && r.id !== 'chief' && !r.isSteward;
             return `
               <div
                 class="ac-card ac-member-card is-clickable"
@@ -5468,6 +5504,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                     </div>
                     <div style="font-size:11px;color:var(--text-secondary);">${esc(r.roleDesc || r.desc || '')}</div>
                   </div>
+                  ${
+                    canRemove
+                      ? `<button type="button" class="ac-member-remove-btn" data-remove-room-role="${esc(r.id)}" title="将「${esc(r.name)}」移出本频道">移出</button>`
+                      : ''
+                  }
                 </div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
                   <span class="ac-msg-model">${esc(shortModelName(r.model || r.defaultModel || 'dsh-auto'))}</span>
@@ -5481,18 +5522,55 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             `;
           })
           .join('');
+
+        const addRolesSectionHtml = availableToAddRoles.length
+          ? `
+            <div class="ac-room-add-roles-box">
+              <div class="ac-room-add-roles-head">
+                <span class="ac-room-add-roles-title">+ 拉入角色</span>
+                <span class="mono" style="font-size:10px;color:var(--text-muted);">点击即加入</span>
+              </div>
+              <div class="ac-room-add-roles-chips">
+                ${availableToAddRoles
+                  .map(
+                    (r) => `
+                  <button
+                    type="button"
+                    class="ac-room-add-role-chip"
+                    data-add-room-role="${esc(r.id)}"
+                    title="拉入「${esc(r.name)}」加入当前频道"
+                  >
+                    <span class="ac-room-add-role-av">${renderRoleAvatar(r, 'xs')}</span>
+                    <span>${esc(r.name)}</span>
+                    <span class="ac-room-add-plus">+</span>
+                  </button>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `
+          : '';
+
+        rightHtml = `${memberCardsHtml}${addRolesSectionHtml}`;
       }
     }
 
-    if (rightTab === 'context') {
+    const roleCtxItems = (() => {
       const serverRoleCtxs = Array.isArray(contextStats?.roleContexts) ? contextStats.roleContexts : null;
-      let roleCtxItems = [];
       if (serverRoleCtxs && serverRoleCtxs.length > 0) {
-        roleCtxItems = serverRoleCtxs
+        return serverRoleCtxs
           .map((rc) => {
             const rObj = rMap.get(rc.roleId) || { id: rc.roleId, name: rc.roleName || rc.roleId || 'Agent' };
             const used = Number(rc.usedTokens || 0);
             const bgt = Number(rc.budgetTokens || budgetTok || 4000);
+            const sysT = Number(rc.systemTokens || 0);
+            const sumT = Number(rc.summaryTokens || 0);
+            const toolT = Number(rc.toolTokens || 0);
+            const dlgT =
+              rc.dialogueTokens !== undefined && rc.dialogueTokens !== null
+                ? Number(rc.dialogueTokens || 0)
+                : Math.max(0, used - sysT - sumT - toolT);
             const pctVal =
               rc.pct !== undefined && rc.pct !== null
                 ? Math.min(100, Math.max(0, Math.round(Number(rc.pct))))
@@ -5507,83 +5585,146 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               usedTokens: used,
               budgetTokens: bgt,
               pct: pctVal,
+              systemTokens: sysT,
+              summaryTokens: sumT,
+              dialogueTokens: dlgT,
+              toolTokens: toolT,
               activeMessageCount: Number(rc.activeMessageCount ?? rc.messageCount ?? 0),
-              toolTokens: Number(rc.toolTokens || 0),
               cacheHitRate: rawCache !== null ? Math.round(rawCache) : null,
               compactCount: Number(rc.compactCount || 0),
+              savedTokensTotal: Number(rc.savedTokensTotal || 0),
               canCompact: rc.canCompact !== undefined ? Boolean(rc.canCompact) : used > 600 && Number(rc.activeMessageCount ?? 0) > 1,
               summaryExcerpt: String(rc.summaryExcerpt || '').trim(),
             };
           })
           .sort((a, b) => b.usedTokens - a.usedTokens);
-      } else {
-        // Client-side fallback estimation from channel messages, sorted descending
-        const estMap = new Map();
-        const candidateRoles = roomMembers.length ? roomMembers : roles;
-        for (const r of candidateRoles) {
-          estMap.set(r.id, {
-            roleId: r.id,
-            role: r,
-            roleName: r.name,
-            usedTokens: 0,
+      }
+      // Client-side fallback estimation from channel messages, sorted descending
+      const estMap = new Map();
+      const candidateRoles = inAssistant
+        ? [rMap.get('chief') || { id: 'chief', name: '小黑', avatar: 'chief' }]
+        : inDm && dmRole
+          ? [dmRole]
+          : roomMembers.length
+            ? roomMembers
+            : roles;
+      for (const r of candidateRoles) {
+        if (!r?.id) continue;
+        estMap.set(r.id, {
+          roleId: r.id,
+          role: r,
+          roleName: r.name || r.id,
+          systemTokens: 160,
+          summaryTokens: 0,
+          dialogueTokens: 0,
+          toolTokens: 0,
+          budgetTokens: budgetTok || 4000,
+          activeMessageCount: 0,
+          cachedTokens: 0,
+          inputTokens: 0,
+          compactCount: 0,
+          savedTokensTotal: 0,
+          summaryExcerpt: '',
+        });
+      }
+      for (const m of messages) {
+        if (!m || m.senderType !== 'agent') continue;
+        const rid = m.roleId || 'chief';
+        if (!estMap.has(rid)) {
+          const rObj = rMap.get(rid) || { id: rid, name: m.roleName || m.senderName || rid };
+          estMap.set(rid, {
+            roleId: rid,
+            role: rObj,
+            roleName: rObj.name,
+            systemTokens: 160,
+            summaryTokens: 0,
+            dialogueTokens: 0,
+            toolTokens: 0,
             budgetTokens: budgetTok || 4000,
             activeMessageCount: 0,
-            toolTokens: 0,
             cachedTokens: 0,
             inputTokens: 0,
             compactCount: 0,
+            savedTokensTotal: 0,
             summaryExcerpt: '',
           });
         }
-        for (const m of messages) {
-          if (!m || m.senderType !== 'agent') continue;
-          const rid = m.roleId || 'chief';
-          if (!estMap.has(rid)) {
-            const rObj = rMap.get(rid) || { id: rid, name: m.roleName || m.senderName || rid };
-            estMap.set(rid, {
-              roleId: rid,
-              role: rObj,
-              roleName: rObj.name,
-              usedTokens: 0,
-              budgetTokens: budgetTok || 4000,
-              activeMessageCount: 0,
-              toolTokens: 0,
-              cachedTokens: 0,
-              inputTokens: 0,
-              compactCount: 0,
-              summaryExcerpt: '',
-            });
-          }
-          const rec = estMap.get(rid);
-          rec.activeMessageCount += 1;
-          const tok = Number(m.tokenEst || Math.ceil(String(m.content || '').length / 2.2));
-          rec.usedTokens += tok;
-          if (Array.isArray(m.traces) && m.traces.length) {
-            const tChars = m.traces.reduce((acc, tr) => acc + String(tr.output || '').length + String(tr.args || '').length, 0);
-            rec.toolTokens += Math.ceil(tChars / 3);
-          }
-          const u = m.usage || m.meta?.usage || null;
-          const cTok = Number(u?.cachedTokens ?? u?.cacheReadTokens ?? 0);
-          const iTok = Number(u?.inputTokens ?? u?.promptTokens ?? 0);
-          if (cTok > 0) rec.cachedTokens += cTok;
-          if (iTok > 0) rec.inputTokens += iTok;
+        const rec = estMap.get(rid);
+        rec.activeMessageCount += 1;
+        const tok = Number(m.tokenEst || Math.ceil(String(m.content || '').length / 2.2));
+        rec.dialogueTokens += tok;
+        if (Array.isArray(m.traces) && m.traces.length) {
+          const tChars = m.traces.reduce((acc, tr) => acc + String(tr.output || '').length + String(tr.args || '').length, 0);
+          rec.toolTokens += Math.ceil(tChars / 3);
         }
-        roleCtxItems = Array.from(estMap.values())
-          .map((rec) => {
-            const totalUsed = rec.activeMessageCount > 0 ? Math.min(rec.budgetTokens, rec.usedTokens + 320) : 0;
-            const pctVal = rec.budgetTokens > 0 ? Math.min(100, Math.round((totalUsed / rec.budgetTokens) * 100)) : 0;
-            const cRate = rec.inputTokens > 0 && rec.cachedTokens > 0 ? Math.round((rec.cachedTokens / Math.max(rec.inputTokens, rec.cachedTokens)) * 100) : null;
-            return {
-              ...rec,
-              usedTokens: totalUsed,
-              pct: pctVal,
-              cacheHitRate: cRate,
-              canCompact: rec.activeMessageCount >= 2 || totalUsed >= 800,
-            };
-          })
-          .sort((a, b) => b.usedTokens - a.usedTokens);
+        const u = m.usage || m.meta?.usage || null;
+        const cTok = Number(u?.cachedTokens ?? u?.cacheReadTokens ?? 0);
+        const iTok = Number(u?.inputTokens ?? u?.promptTokens ?? 0);
+        if (cTok > 0) rec.cachedTokens += cTok;
+        if (iTok > 0) rec.inputTokens += iTok;
       }
+      return Array.from(estMap.values())
+        .map((rec) => {
+          const sysT = rec.activeMessageCount > 0 ? rec.systemTokens : 0;
+          const totalUsed = Math.min(rec.budgetTokens, sysT + rec.summaryTokens + rec.dialogueTokens + rec.toolTokens);
+          const pctVal = rec.budgetTokens > 0 ? Math.min(100, Math.round((totalUsed / rec.budgetTokens) * 100)) : 0;
+          const cRate =
+            rec.inputTokens > 0 && rec.cachedTokens > 0
+              ? Math.round((rec.cachedTokens / Math.max(rec.inputTokens, rec.cachedTokens)) * 100)
+              : null;
+          return {
+            ...rec,
+            systemTokens: sysT,
+            usedTokens: totalUsed,
+            pct: pctVal,
+            cacheHitRate: cRate,
+            canCompact: rec.activeMessageCount >= 2 || totalUsed >= 800,
+          };
+        })
+        .sort((a, b) => b.usedTokens - a.usedTokens);
+    })();
 
+    const renderStageCtxStripHtml = () => {
+      const stripItems = inAssistant
+        ? roleCtxItems.filter((x) => x.roleId === 'chief').slice(0, 1)
+        : inDm && dmRole?.id
+          ? roleCtxItems.filter((x) => x.roleId === dmRole.id).slice(0, 1)
+          : roleCtxItems.slice(0, 3);
+      const effectiveItems = stripItems.length ? stripItems : roleCtxItems.slice(0, 1);
+      if (!effectiveItems.length) return '';
+      const overflowCount = !inAssistant && !inDm ? Math.max(0, roleCtxItems.length - effectiveItems.length) : 0;
+      return `
+        <div class="ac-stage-ctx-strip" aria-label="各角色上下文占用">
+          ${effectiveItems
+            .map((rc) => {
+              const chipTone = rc.pct >= 90 ? 'is-danger' : rc.pct >= 75 ? 'is-warn' : '';
+              const isSelected = rightTab === 'context' && highlightedCtxRoleId === rc.roleId;
+              const tokDisp = fmtTokens(rc.usedTokens);
+              const tip = `${rc.roleName} · 上下文 ${tokDisp} / ${fmtTokens(rc.budgetTokens)} (${rc.pct}%) — 点击查看 4 层详情`;
+              return `
+                <button
+                  type="button"
+                  class="ac-stage-ctx-chip ${chipTone} ${isSelected ? 'is-active' : ''}"
+                  data-inspect-role-ctx="${esc(rc.roleId)}"
+                  title="${esc(tip)}"
+                >
+                  <span class="ac-stage-ctx-av">${renderRoleAvatar(rc.role, 'xs')}</span>
+                  <span class="ac-stage-ctx-num mono">${esc(tokDisp)}</span>
+                  <span class="ac-stage-ctx-pct mono">${rc.pct}%</span>
+                </button>
+              `;
+            })
+            .join('')}
+          ${
+            overflowCount > 0
+              ? `<button type="button" class="ac-stage-ctx-more mono" data-inspect-role-ctx="" title="查看全部 ${roleCtxItems.length} 位角色的上下文详情">+${overflowCount}</button>`
+              : ''
+          }
+        </div>
+      `;
+    };
+
+    if (rightTab === 'context') {
       const anyCompactable = roleCtxItems.some((x) => x.canCompact) || usedTok > 600;
       const isCompactingAll = compactingKey === 'all';
 
@@ -5591,23 +5732,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         <div class="ac-ctx-mgr-head">
           <div class="ac-ctx-mgr-top">
             <div style="min-width:0;">
-              <div class="ac-ctx-mgr-title">频道上下文占用</div>
-              <div class="ac-ctx-mgr-nums mono">
-                <strong>${esc(fmtTokens(usedTok))}</strong> / ${esc(fmtTokens(budgetTok))}
-                <span class="ac-pill ${ctxPct >= 85 ? 'danger' : ctxPct >= 60 ? 'warn' : 'ok'}">${ctxPct}%</span>
-              </div>
+              <div class="ac-ctx-mgr-title">各角色独立上下文</div>
+              <div class="ac-ctx-mgr-sub-note mono">${roleCtxItems.length} 位角色 · 4 层独立窗口</div>
             </div>
             <button
               type="button"
               class="ac-btn primary sm"
               id="acBtnCompactAllCtx"
               ${isCompactingAll || Boolean(compactingKey) || !anyCompactable ? 'disabled' : ''}
-              title="一键压缩当前频道所有可压缩角色的上下文历史"
+              title="一键压缩当前频道所有可压缩角色的独立上下文历史"
             >${isCompactingAll ? '压缩中…' : `${AC_ICONS.minimize}<span>一键压缩全部</span>`}</button>
-          </div>
-          <div class="ac-ctx-mgr-sub">
-            <span class="ac-pill ${hasCacheMetrics ? 'ok' : 'teal'}">缓存命中 ${esc(cachePctDisp)}</span>
-            <span class="mono" style="font-size:10.5px;color:var(--text-muted);">${esc(cacheSubText)}</span>
           </div>
         </div>
 
@@ -5616,11 +5750,37 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             roleCtxItems.length
               ? roleCtxItems
                   .map((rc) => {
-                    const toneCls = rc.pct >= 85 ? 'danger' : rc.pct >= 60 ? 'warn' : 'ok';
+                    const toneCls = rc.pct >= 90 ? 'danger' : rc.pct >= 75 ? 'warn' : 'ok';
                     const isBusy = compactingKey === rc.roleId || isCompactingAll;
                     const disabled = isBusy || !rc.canCompact;
+                    const isHighlighted = highlightedCtxRoleId === rc.roleId;
+                    const denom = Math.max(
+                      1,
+                      rc.budgetTokens,
+                      rc.systemTokens + rc.summaryTokens + rc.dialogueTokens + rc.toolTokens
+                    );
+                    let sysW = rc.systemTokens > 0 ? Math.max(1.6, (rc.systemTokens / denom) * 100) : 0;
+                    let sumW = rc.summaryTokens > 0 ? Math.max(1.6, (rc.summaryTokens / denom) * 100) : 0;
+                    let dlgW = rc.dialogueTokens > 0 ? Math.max(1.6, (rc.dialogueTokens / denom) * 100) : 0;
+                    let toolW = rc.toolTokens > 0 ? Math.max(1.6, (rc.toolTokens / denom) * 100) : 0;
+                    const sumWAll = sysW + sumW + dlgW + toolW;
+                    if (sumWAll > 100) {
+                      const scale = 100 / sumWAll;
+                      sysW *= scale;
+                      sumW *= scale;
+                      dlgW *= scale;
+                      toolW *= scale;
+                    }
+                    const cacheBadgeHtml =
+                      rc.cacheHitRate !== null
+                        ? `<span class="ac-role-cache-pill is-live">缓存命中 ${rc.cacheHitRate}%</span>`
+                        : `<span class="ac-role-cache-pill">缓存命中 —</span>`;
+                    const compactStatHtml =
+                      rc.compactCount > 0
+                        ? `<span class="ac-role-compact-stat mono">已压缩 ${rc.compactCount} 次${rc.savedTokensTotal > 0 ? ` · 省 ${esc(fmtTokens(rc.savedTokensTotal))}` : ''}</span>`
+                        : `<span class="ac-role-compact-stat mono">尚未压缩</span>`;
                     return `
-                      <div class="ac-role-ctx-card">
+                      <div class="ac-role-ctx-card ${isHighlighted ? 'is-highlighted' : ''}" data-role-ctx-card="${esc(rc.roleId)}">
                         <div class="ac-role-ctx-top">
                           ${renderRoleAvatar(rc.role, 'sm')}
                           <div class="ac-role-ctx-id">
@@ -5631,21 +5791,43 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                           </div>
                           <button
                             type="button"
-                            class="ac-btn ${rc.canCompact ? 'subtle' : 'subtle'} sm ac-role-ctx-btn"
+                            class="ac-btn subtle sm ac-role-ctx-btn"
                             data-compact-role-ctx="${esc(rc.roleId)}"
                             ${disabled ? 'disabled' : ''}
-                            title="${rc.canCompact ? `单独压缩「${rc.roleName}」的历史上下文` : '该角色上下文已精简'}"
+                            title="${rc.canCompact ? `单独压缩「${rc.roleName}」的独立上下文` : '该角色上下文已精简'}"
                           >${isBusy ? '压缩中…' : rc.canCompact ? '压缩' : '已精简'}</button>
                         </div>
-                        <div class="ac-role-ctx-bar">
-                          <div class="ac-role-ctx-fill is-${toneCls}" style="width:${Math.max(rc.usedTokens > 0 ? 4 : 0, rc.pct)}%;"></div>
+                        <div class="ac-role-ctx-stack" title="人设与技能 ${esc(fmtTokens(rc.systemTokens))} · 冻结摘要 ${esc(fmtTokens(rc.summaryTokens))} · 近期对话 ${esc(fmtTokens(rc.dialogueTokens))} · 工具输出 ${esc(fmtTokens(rc.toolTokens))}">
+                          ${sysW > 0 ? `<span class="ac-ctx-seg-bar is-sys" style="width:${sysW.toFixed(2)}%;"></span>` : ''}
+                          ${sumW > 0 ? `<span class="ac-ctx-seg-bar is-sum" style="width:${sumW.toFixed(2)}%;"></span>` : ''}
+                          ${dlgW > 0 ? `<span class="ac-ctx-seg-bar is-dlg" style="width:${dlgW.toFixed(2)}%;"></span>` : ''}
+                          ${toolW > 0 ? `<span class="ac-ctx-seg-bar is-tool" style="width:${toolW.toFixed(2)}%;"></span>` : ''}
                         </div>
-                        <div class="ac-role-ctx-meta mono">
-                          对话 ${rc.activeMessageCount} 条 · 工具 ${esc(fmtTokens(rc.toolTokens))} · 缓存命中 ${rc.cacheHitRate !== null ? `${rc.cacheHitRate}%` : '—'}${rc.compactCount ? ` · 已压 ${rc.compactCount} 次` : ''}
+                        <div class="ac-role-ctx-grid">
+                          <div class="ac-role-ctx-cell">
+                            <span class="ac-ctx-cell-lbl"><i class="ac-ctx-dot is-sys"></i>人设与技能</span>
+                            <strong class="ac-ctx-cell-val mono">${esc(fmtTokens(rc.systemTokens))}</strong>
+                          </div>
+                          <div class="ac-role-ctx-cell">
+                            <span class="ac-ctx-cell-lbl"><i class="ac-ctx-dot is-sum"></i>冻结摘要</span>
+                            <strong class="ac-ctx-cell-val mono">${esc(fmtTokens(rc.summaryTokens))}</strong>
+                          </div>
+                          <div class="ac-role-ctx-cell">
+                            <span class="ac-ctx-cell-lbl"><i class="ac-ctx-dot is-dlg"></i>近期对话(${rc.activeMessageCount}条)</span>
+                            <strong class="ac-ctx-cell-val mono">${esc(fmtTokens(rc.dialogueTokens))}</strong>
+                          </div>
+                          <div class="ac-role-ctx-cell">
+                            <span class="ac-ctx-cell-lbl"><i class="ac-ctx-dot is-tool"></i>工具输出</span>
+                            <strong class="ac-ctx-cell-val mono">${esc(fmtTokens(rc.toolTokens))}</strong>
+                          </div>
+                        </div>
+                        <div class="ac-role-ctx-foot">
+                          ${cacheBadgeHtml}
+                          ${compactStatHtml}
                         </div>
                         ${
                           rc.summaryExcerpt
-                            ? `<div class="ac-role-ctx-summary" title="${esc(rc.summaryExcerpt)}">📌 ${esc(rc.summaryExcerpt)}</div>`
+                            ? `<div class="ac-role-ctx-summary" title="${esc(rc.summaryExcerpt)}">${esc(rc.summaryExcerpt)}</div>`
                             : ''
                         }
                       </div>
@@ -5658,6 +5840,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       `;
     }
 
+    const stageCtxStripHtml = renderStageCtxStripHtml();
+
     const stageHeadHtml = inAssistant
       ? `
         <div class="ac-pane-head ac-stage-head is-assistant">
@@ -5667,6 +5851,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               <span>✦ 主助理 · 小黑</span>
             </div>
           </div>
+          ${stageCtxStripHtml}
           <div class="ac-stage-head-actions">
             <button
               type="button"
@@ -5674,6 +5859,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               id="acBtnSpawnChannel"
               title="下一条消息拉起多角色协作频道"
             >${AC_ICONS.users}<span>${forceSpawnChannel ? '派生多角色频道 · 已开' : '派生多角色频道'}</span></button>
+            <span class="ac-stage-act-sep" aria-hidden="true"></span>
+            ${renderStageRightToolsHtml()}
           </div>
         </div>
       `
@@ -5682,75 +5869,75 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         <div class="ac-pane-head ac-stage-head is-dm">
           <div class="ac-stage-head-left">
             ${renderRoleAvatar(dmRole, '')}
-            <div style="min-width:0;">
-              <div class="ac-pane-title">
-                <span>${esc(dmRole?.name || room?.name || '角色')}</span>
-                <span class="ac-msg-model">${esc(shortModelName(dmRole?.model || dmRole?.defaultModel || 'dsh-auto'))}</span>
-              </div>
-              ${dmRole?.roleDesc || dmRole?.desc ? `<div class="ac-stage-sub">${esc(dmRole.roleDesc || dmRole.desc)}</div>` : ''}
+            <div class="ac-pane-title">
+              <span>${esc(dmRole?.name || room?.name || '角色')}</span>
+              <span class="ac-msg-model">${esc(shortModelName(dmRole?.model || dmRole?.defaultModel || 'dsh-auto'))}</span>
             </div>
           </div>
+          ${stageCtxStripHtml}
           <div class="ac-stage-head-actions">
             <button type="button" class="ac-btn subtle sm" data-goto-role-settings="${esc(dmRole?.id || '')}">角色配置 ↗</button>
+            <span class="ac-stage-act-sep" aria-hidden="true"></span>
+            ${renderStageRightToolsHtml()}
           </div>
         </div>
       `
         : `
         <div class="ac-pane-head ac-stage-head">
-          <div class="ac-stage-head-left" style="min-width:0;flex:1;">
-            <div style="min-width:0;flex:1;">
-              <div class="ac-pane-title" style="flex-wrap:wrap;">
-                ${isSpawned ? '<span class="ac-pill indigo">✦ 派生</span>' : ''}
-                ${
-                  isHeaderEditing
-                    ? `
-                    <div class="ac-channel-title-edit-wrap">
-                      <span class="ac-channel-hash">#</span>
-                      <input
-                        id="acChannelTitleInput"
-                        class="ac-input ac-inline-rename-input"
-                        type="text"
-                        maxlength="40"
-                        value="${esc(editingHeaderDraftName)}"
-                        aria-label="修改频道名称"
-                      />
-                    </div>
-                  `
-                    : `
-                    <button type="button" class="ac-hash-label is-title ac-channel-title-click" id="acChannelTitleText" title="点击修改频道名称">
-                      <span class="ac-hash-sym">#</span>
-                      <span class="ac-hash-txt">${esc(room?.name || '未选择频道')}</span>
-                    </button>
-                    <button type="button" class="ac-btn subtle sm" id="acBtnRenameChannel" title="修改频道名称">${AC_ICONS.pencil}<span>改名</span></button>
-                  `
-                }
-                ${room?.pinned ? `<span class="ac-pill teal ac-title-with-ico" title="已置顶">${AC_ICONS.pin}<span>置顶</span></span>` : ''}
-                ${room?.archived ? '<span class="ac-pill warn">已归档</span>' : ''}
-              </div>
+          <div class="ac-stage-head-left">
+            <div class="ac-pane-title">
+              ${isSpawned ? '<span class="ac-pill indigo">✦ 派生</span>' : ''}
               ${
-                room?.topic && room.topic !== '多角色协作频道'
-                  ? `<div class="ac-stage-sub">${esc(room.topic)}</div>`
-                  : ''
+                isHeaderEditing
+                  ? `
+                  <div class="ac-channel-title-edit-wrap">
+                    <span class="ac-channel-hash">#</span>
+                    <input
+                      id="acChannelTitleInput"
+                      class="ac-input ac-inline-rename-input"
+                      type="text"
+                      maxlength="40"
+                      value="${esc(editingHeaderDraftName)}"
+                      aria-label="修改频道名称"
+                    />
+                  </div>
+                `
+                  : `
+                  <button type="button" class="ac-hash-label is-title ac-channel-title-click" id="acChannelTitleText" title="点击修改频道名称">
+                    <span class="ac-hash-sym">#</span>
+                    <span class="ac-hash-txt">${esc(room?.name || '未选择频道')}</span>
+                  </button>
+                  <button type="button" class="ac-btn subtle sm ac-stage-ico-btn" id="acBtnRenameChannel" title="修改频道名称" aria-label="修改频道名称">${AC_ICONS.pencil}</button>
+                `
               }
+              ${room?.archived ? '<span class="ac-pill warn">已归档</span>' : ''}
             </div>
           </div>
+          ${stageCtxStripHtml}
           <div class="ac-stage-head-actions">
-            <button type="button" class="ac-btn subtle sm" id="acBtnPinChannel" title="${room?.pinned ? '取消置顶' : '置顶频道'}">${AC_ICONS.pin}<span>${room?.pinned ? '取消置顶' : '置顶'}</span></button>
-            <button type="button" class="ac-btn subtle sm" id="acBtnArchiveChannel" title="${room?.archived ? '恢复活跃' : '归档频道'}">${AC_ICONS.archive}<span>${room?.archived ? '恢复活跃' : '归档'}</span></button>
-            <button type="button" class="ac-btn danger-subtle sm" id="acBtnDisbandRoom" title="解散当前频道（历史产物完整保留）">${AC_ICONS.trash}<span>解散频道</span></button>
+            <button type="button" class="ac-btn subtle sm ac-stage-ico-btn ${room?.pinned ? 'is-pinned' : ''}" id="acBtnPinChannel" title="${room?.pinned ? '取消置顶' : '置顶频道'}" aria-label="${room?.pinned ? '取消置顶' : '置顶频道'}">${AC_ICONS.pin}</button>
+            <button type="button" class="ac-btn subtle sm ac-stage-ico-btn" id="acBtnArchiveChannel" title="${room?.archived ? '恢复活跃' : '归档频道'}" aria-label="${room?.archived ? '恢复活跃' : '归档频道'}">${AC_ICONS.archive}</button>
+            <button type="button" class="ac-btn danger-subtle sm ac-stage-ico-btn" id="acBtnDisbandRoom" title="解散当前频道（历史产物完整保留）" aria-label="解散频道">${AC_ICONS.trash}</button>
+            <span class="ac-stage-act-sep" aria-hidden="true"></span>
+            ${renderStageRightToolsHtml()}
           </div>
         </div>
       `;
 
+    const streamAnimCls = roomSwapAnimPending ? 'is-room-swapping' : '';
+    const rightPaneAnimCls = rightPaneAnimPending ? 'is-pane-enter' : '';
+    roomSwapAnimPending = false;
+    rightPaneAnimPending = false;
+
     return `
-      <div class="ac-workbench ac-workbench-2col ${inspectorCollapsed ? 'inspector-collapsed' : ''}">
+      <div class="ac-workbench ac-workbench-2col ${inspectorCollapsed ? 'inspector-collapsed is-right-collapsed' : ''}">
         <!-- Main Conversation Stage (No Nested Left Room Column, No Redundant Role Strip!) -->
         <section class="ac-pane ac-pane-chat">
           ${stageHeadHtml}
 
           ${subagentBarHtml}
 
-          <div class="ac-stream" id="acStream">
+          <div class="ac-stream ${streamAnimCls}" id="acStream">
             ${
               messages.length
                 ? messages
@@ -5887,8 +6074,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </div>
         </section>
 
-        <!-- Right: Collapsible 4-Tab Inspector -->
-        <aside class="ac-pane ac-pane-right">
+        <!-- Right: Persistent Collapsible 4-Tab Inspector (Never Unmounted, Smooth Grid Slide!) -->
+        <aside class="ac-pane ac-pane-right ac-right" aria-hidden="${inspectorCollapsed ? 'true' : 'false'}">
           <div class="ac-pane-head" style="padding:8px 9px;">
             <div class="ac-seg ac-right-4tabs" style="width:100%;">
               <button type="button" class="ac-seg-btn ${rightTab === 'tasks' ? 'active' : ''}" data-rt="tasks" data-right-tab="tasks">任务${todoSummary.total > 0 ? `(${todoSummary.done}/${todoSummary.total})` : ''}</button>
@@ -5897,7 +6084,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               <button type="button" class="ac-seg-btn ${rightTab === 'context' ? 'active' : ''}" data-rt="context" data-right-tab="context">上下文</button>
             </div>
           </div>
-          <div class="ac-right-body">${rightHtml}</div>
+          <div class="ac-right-body ${rightPaneAnimCls}">${rightHtml}</div>
         </aside>
       </div>
     `;
@@ -7598,10 +7785,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </div>
         </div>
 
-        ${settingsTab === 'roles' ? renderRolesMasterDetail() : ''}
-        ${settingsTab === 'skills' ? renderSkillsMasterDetail() : ''}
-        ${settingsTab === 'engine' ? renderEngineConfigView() : ''}
-        ${settingsTab === 'mcp' ? renderMcpView() : ''}
+        <div class="ac-tab-panel-anim">
+          ${settingsTab === 'roles' ? renderRolesMasterDetail() : ''}
+          ${settingsTab === 'skills' ? renderSkillsMasterDetail() : ''}
+          ${settingsTab === 'engine' ? renderEngineConfigView() : ''}
+          ${settingsTab === 'mcp' ? renderMcpView() : ''}
+        </div>
       </div>
     `;
   }
@@ -9826,7 +10015,78 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     hostEl.querySelector('#acBtnToggleRight')?.addEventListener('click', () => {
       inspectorCollapsed = !inspectorCollapsed;
-      render({ preserveFocus: true });
+      const wb = hostEl.querySelector('.ac-workbench');
+      const rightPane = hostEl.querySelector('.ac-pane-right');
+      const toggleBtn = hostEl.querySelector('#acBtnToggleRight');
+      if (wb) {
+        wb.classList.toggle('inspector-collapsed', inspectorCollapsed);
+        wb.classList.toggle('is-right-collapsed', inspectorCollapsed);
+      }
+      if (rightPane) {
+        rightPane.setAttribute('aria-hidden', inspectorCollapsed ? 'true' : 'false');
+      }
+      if (toggleBtn) {
+        toggleBtn.classList.toggle('is-collapsed', inspectorCollapsed);
+        const lbl = inspectorCollapsed ? '展开右侧栏' : '折叠右侧栏';
+        toggleBtn.setAttribute('title', lbl);
+        toggleBtn.setAttribute('aria-label', lbl);
+      }
+    });
+
+    hostEl.querySelectorAll('[data-inspect-role-ctx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rid = btn.getAttribute('data-inspect-role-ctx') || '';
+        const wasCollapsed = inspectorCollapsed;
+        rightTab = 'context';
+        highlightedCtxRoleId = rid;
+        rightPaneAnimPending = true;
+        if (wasCollapsed) {
+          // Render with collapsed class first, then animate smoothly open in-place!
+          render({ preserveFocus: true });
+          requestAnimationFrame(() => {
+            inspectorCollapsed = false;
+            const wb = hostEl.querySelector('.ac-workbench');
+            const rightPane = hostEl.querySelector('.ac-pane-right');
+            const toggleBtn = hostEl.querySelector('#acBtnToggleRight');
+            if (wb) {
+              wb.classList.remove('inspector-collapsed', 'is-right-collapsed');
+            }
+            if (rightPane) rightPane.setAttribute('aria-hidden', 'false');
+            if (toggleBtn) {
+              toggleBtn.classList.remove('is-collapsed');
+              toggleBtn.setAttribute('title', '折叠右侧栏');
+              toggleBtn.setAttribute('aria-label', '折叠右侧栏');
+            }
+            if (rid) {
+              const card = hostEl.querySelector(`[data-role-ctx-card="${CSS.escape(rid)}"]`);
+              if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+          });
+        } else {
+          render({ preserveFocus: true });
+          if (rid) {
+            requestAnimationFrame(() => {
+              const card = hostEl.querySelector(`[data-role-ctx-card="${CSS.escape(rid)}"]`);
+              if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            });
+          }
+        }
+      });
+    });
+
+    hostEl.querySelectorAll('[data-remove-room-role]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const rid = btn.getAttribute('data-remove-room-role') || '';
+        if (rid) handleToggleRoomMember(rid, 'remove');
+      });
+    });
+
+    hostEl.querySelectorAll('[data-add-room-role]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rid = btn.getAttribute('data-add-room-role') || '';
+        if (rid) handleToggleRoomMember(rid, 'add');
+      });
     });
 
     hostEl.querySelectorAll('[data-right-tab], [data-rt]').forEach((btn) => {
@@ -9834,6 +10094,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         const nextRt = btn.getAttribute('data-right-tab') || btn.getAttribute('data-rt') || 'tasks';
         if (nextRt !== 'members') {
           inspectRoleId = '';
+        }
+        if (nextRt !== rightTab) {
+          rightPaneAnimPending = true;
         }
         rightTab = nextRt;
         if (rightTab === 'artifacts' && activeRoomId) {
@@ -9908,6 +10171,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (!rid) return;
         inspectRoleId = rid;
         rightTab = 'members';
+        rightPaneAnimPending = true;
         render({ preserveFocus: true });
       };
       card.addEventListener('click', openDetail);
@@ -9921,6 +10185,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     hostEl.querySelector('#acBtnRightRoleBack')?.addEventListener('click', () => {
       inspectRoleId = '';
+      rightPaneAnimPending = true;
       render({ preserveFocus: true });
     });
 
@@ -10539,8 +10804,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     if (pageMode === 'chat') {
       hostEl.innerHTML = `
-        <div class="ac-root">
-          ${renderHeaderBar()}
+        <div class="ac-root ac-root-chat">
           ${renderChatWorkspace()}
         </div>
       `;

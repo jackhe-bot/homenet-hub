@@ -11,7 +11,7 @@ import { createPollingLoop } from '../pve-refresh-loop.mjs';
 import { normalizeDomainHost } from '../hub-linkage.js';
 import { openImageLightbox, uploadPersonalImage } from '../personal-utils.js';
 
-const HOME_SVC_PAGE_SIZE = 12;
+const HOME_SVC_PAGE_SIZE = 6;
 const HOME_PVE_PAGE_SIZE = 6;
 const HOME_QUICK_MAX_IMAGES = 9;
 const HOME_SVG_IMAGE = '<svg class="home-svg-ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>';
@@ -249,26 +249,30 @@ export async function renderView(hostEl, ctx) {
   let serviceStatuses = {};
   let statusLoaded = false;
   let notesTotal = 0;
-  let recentNotes = [];
 
   let activeGroupId = 'all';
   let svcPage = 1;
   let pvePage = 1;
   let pveFilter = 'all'; // all | running | stopped
 
-  // Home on-demand quick-note state
-  let quickComposerOpen = false;
+  // Home cover-reveal quick-note state (never exposes private note content on default state)
   let quickBody = '';
   let quickImages = [];
   let quickUploading = false;
   let quickSaving = false;
 
-  async function refreshHomeNotes() {
+  const isQuickDraftActive = () => Boolean(quickBody.trim() || quickImages.length > 0 || quickUploading || quickSaving);
+
+  function syncQuickDraftClass() {
+    const card = hostEl.querySelector('#homeNotesCard');
+    if (card) card.classList.toggle('is-draft-active', isQuickDraftActive());
+  }
+
+  async function refreshHomeNotesCount() {
     try {
-      const res = await apiGet('/api/personal/notes?status=active&limit=4');
+      const res = await apiGet('/api/personal/notes?status=active&limit=1');
       if (destroyed || !res) return;
       notesTotal = Number(res.total || 0);
-      recentNotes = Array.isArray(res.notes) ? res.notes.slice(0, 4) : [];
       ctx.store.set({ personalNotesSummary: { total: notesTotal } });
     } catch {
       // silent refresh error
@@ -354,7 +358,7 @@ export async function renderView(hostEl, ctx) {
       apiGet('/api/portal'),
       apiGet('/api/pve/overview'),
       apiGet('/api/gateway/routes'),
-      apiGet('/api/personal/notes?status=active&limit=4'),
+      apiGet('/api/personal/notes?status=active&limit=1'),
     ]);
     if (destroyed) return;
     if (ovRes.status === 'fulfilled' && ovRes.value) overview = ovRes.value;
@@ -376,7 +380,6 @@ export async function renderView(hostEl, ctx) {
     }
     if (notesRes.status === 'fulfilled' && notesRes.value) {
       notesTotal = Number(notesRes.value.total || 0);
-      recentNotes = Array.isArray(notesRes.value.notes) ? notesRes.value.notes.slice(0, 4) : [];
       ctx.store.set({ personalNotesSummary: { total: notesTotal } });
     }
     render();
@@ -423,11 +426,9 @@ export async function renderView(hostEl, ctx) {
     const total24hDown = traffic24h.reduce((acc, p) => acc + Number(p.downloadBytes || p.downBytes || p.rxBytes || p.bytes || 0), 0);
     const total24hUp = traffic24h.reduce((acc, p) => acc + Number(p.uploadBytes || p.upBytes || p.txBytes || 0), 0);
 
-    // Portal services (pinned only on Homepage)
-    const groups = Array.isArray(portal?.groups) ? portal.groups : [];
+    // Portal services (pinned only on Homepage — fixed-height paged grid, no category tabs)
     const allPinned = (Array.isArray(portal?.services) ? portal.services : []).filter((item) => item.pinned !== false);
-    const filteredSvcs =
-      activeGroupId === 'all' ? allPinned : allPinned.filter((item) => item.groupId === activeGroupId);
+    const filteredSvcs = allPinned;
     const svcPages = Math.max(1, Math.ceil(filteredSvcs.length / HOME_SVC_PAGE_SIZE));
     svcPage = Math.max(1, Math.min(svcPages, svcPage));
     const pageSvcs = filteredSvcs.slice((svcPage - 1) * HOME_SVC_PAGE_SIZE, svcPage * HOME_SVC_PAGE_SIZE);
@@ -595,35 +596,19 @@ export async function renderView(hostEl, ctx) {
         <!-- RIGHT COLUMN: Top Row (Services + Quick Notes Side Card) + Larger 6-Card PVE Monitor -->
         <div class="home-col-right">
           <div class="home-top-row">
-          <!-- Top Card Left: Pinned Services Grid -->
+          <!-- Top Card Left: Pinned Services Grid (Fixed Height + Clean Pagination) -->
           <section class="bento-card home-svc-card">
             <div class="home-svc-head-row">
-              <h2 class="home-card-title">常用服务</h2>
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                <h2 class="home-card-title">常用服务</h2>
+                <span class="badge badge-indigo mono">${allPinned.length}</span>
+              </div>
               <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-                ${
-                  svcPages > 1
-                    ? `<div class="list-page-btns">
-                        <button type="button" class="list-page-btn" data-svc-page="${svcPage - 1}" ${svcPage <= 1 ? 'disabled' : ''}>‹</button>
-                        <span class="mono muted" style="font-size:11px;padding:0 4px;">${svcPage}/${svcPages}</span>
-                        <button type="button" class="list-page-btn" data-svc-page="${svcPage + 1}" ${svcPage >= svcPages ? 'disabled' : ''}>›</button>
-                      </div>`
-                    : ''
-                }
                 <button type="button" class="btn btn-tonal btn-sm" data-home-nav="homepage">管理服务</button>
               </div>
             </div>
-            <div class="home-svc-filter-bar">
-              <div class="ios-segmented" role="tablist" aria-label="服务分组筛选">
-                <button type="button" class="ios-seg-btn ${activeGroupId === 'all' ? 'active' : ''}" data-svc-group="all">全部 (${allPinned.length})</button>
-                ${groups
-                  .map((g) => {
-                    const cnt = allPinned.filter((item) => item.groupId === g.id).length;
-                    return `<button type="button" class="ios-seg-btn ${activeGroupId === g.id ? 'active' : ''}" data-svc-group="${esc(g.id)}">${esc(g.name)} (${cnt})</button>`;
-                  })
-                  .join('')}
-              </div>
-            </div>
 
+            <div class="home-svc-body">
             ${
               pageSvcs.length
                 ? `<div class="home-svc-grid">
@@ -658,122 +643,100 @@ export async function renderView(hostEl, ctx) {
                       .join('')}
                   </div>`
                 : `<div class="empty-state" style="padding:20px 12px;">
-                    <div class="empty-state-title">当前分组暂无首页服务</div>
+                    <div class="empty-state-title">暂无首页常用服务</div>
                     <div class="empty-state-desc">前往「Homepage 管理」添加或从 OpenLucky 一键导入服务入口</div>
                     <button type="button" class="btn btn-primary btn-sm" style="margin-top:8px;" data-home-nav="homepage">前往管理</button>
                   </div>`
             }
+            </div>
+            <div class="home-svc-pager">
+              ${
+                svcPages > 1
+                  ? `<button type="button" class="home-pager-btn" data-svc-page="${svcPage - 1}" ${svcPage <= 1 ? 'disabled' : ''} aria-label="上一页">‹</button>
+                     <div class="home-pager-dots" role="tablist" aria-label="常用服务分页">
+                       ${Array.from({ length: svcPages }, (_, i) => {
+                         const p = i + 1;
+                         return `<button type="button" class="home-pager-dot ${p === svcPage ? 'active' : ''}" data-svc-page="${p}" aria-label="第 ${p} 页" title="第 ${p} 页"></button>`;
+                       }).join('')}
+                     </div>
+                     <span class="mono muted home-pager-num">${svcPage} / ${svcPages}</span>
+                     <button type="button" class="home-pager-btn" data-svc-page="${svcPage + 1}" ${svcPage >= svcPages ? 'disabled' : ''} aria-label="下一页">›</button>`
+                  : `<span class="mono muted home-pager-num">共 ${allPinned.length} 项服务</span>`
+              }
+            </div>
           </section>
 
-          <!-- Top Card Right: 快速随手记小卡片（默认展示近期记录，按需展开录入与贴图） -->
-          <section class="bento-card home-notes-card is-quick-entry is-side-card" aria-label="快速随手记">
-            <div class="home-card-head">
-              <div class="home-notes-head-left">
-                <span class="pulse-dot ok"></span>
-                <h2 class="home-card-title">快速随手记</h2>
-                <span class="badge badge-indigo mono">${notesTotal}</span>
-              </div>
-              <div class="home-notes-head-right">
-                <button
-                  type="button"
-                  class="home-notes-add-btn ${quickComposerOpen ? 'is-active' : ''}"
-                  id="homeQuickNoteToggle"
-                  aria-expanded="${quickComposerOpen ? 'true' : 'false'}"
-                >${quickComposerOpen ? '收起' : '＋ 记一笔'}</button>
-                <button type="button" class="btn btn-ghost btn-sm" data-home-nav="notes">全部 ↗</button>
+          <!-- Top Card Right: 快速随手记（默认全幅罗小黑隐私封面，Hover / 聚焦 / 有草稿丝滑切换录入层） -->
+          <section
+            id="homeNotesCard"
+            class="bento-card home-notes-card is-cover-mode${isQuickDraftActive() ? ' is-draft-active' : ''}"
+            aria-label="快速随手记"
+          >
+            <!-- Cover Layer: Full-bleed Luo Xiaohei illustration + frosted bottom bar -->
+            <div class="home-notes-cover">
+              <img
+                src="/assets/bg-xiaohei-notes.jpg?v=20261205v7"
+                alt="快速随手记"
+                class="home-notes-cover-img"
+                loading="eager"
+              />
+              <div class="home-notes-cover-bar">
+                <div class="home-notes-cover-left">
+                  <span class="pulse-dot ok"></span>
+                  <span class="home-notes-cover-title">快速随手记</span>
+                  <span class="home-notes-cover-cnt mono">${notesTotal}</span>
+                </div>
+                <div class="home-notes-cover-right">
+                  <span class="home-notes-cover-hint">悬停记录</span>
+                  <button type="button" class="home-notes-cover-all" data-home-nav="notes">全部 ↗</button>
+                </div>
               </div>
             </div>
 
-            ${
-              quickComposerOpen
-                ? `<form class="home-notes-quickbar is-compact-card" id="homeNotesQuickForm">
-                    <textarea
-                      id="homeQuickNoteBody"
-                      rows="3"
-                      placeholder="记点想法，支持贴图与 #标签…"
-                      autocomplete="off"
-                    >${esc(quickBody)}</textarea>
-                    ${
-                      quickImages.length
-                        ? `<div class="home-quick-thumbs">
-                            ${quickImages
-                              .map((rawUrl, idx) => {
-                                const src = safeUrl(rawUrl, { allowRelative: true });
-                                return `
-                                  <div class="home-quick-thumb-chip">
-                                    <img src="${esc(src)}" alt="已上传图片 ${idx + 1}" data-home-quick-preview="${idx}" />
-                                    <button type="button" class="home-quick-thumb-remove" data-home-quick-remove="${idx}" aria-label="移除图片">×</button>
-                                  </div>
-                                `;
-                              })
-                              .join('')}
-                          </div>`
-                        : ''
-                    }
-                    <div class="home-notes-compact-foot">
-                      <input id="homeQuickImgInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple style="display:none;" />
-                      <button type="button" class="btn btn-tonal btn-sm" id="btnHomeQuickPickImg" ${quickUploading ? 'disabled' : ''}>
-                        ${quickUploading ? '上传中…' : `${HOME_SVG_IMAGE}<span>图片${quickImages.length ? ` (${quickImages.length})` : ''}</span>`}
-                      </button>
-                      <div class="home-notes-compact-actions">
-                        <button type="button" class="btn btn-ghost btn-sm" id="btnHomeQuickCancel" ${quickSaving ? 'disabled' : ''}>取消</button>
-                        <button type="submit" class="btn btn-primary btn-sm" id="btnHomeSaveQuickNote" ${quickSaving || quickUploading ? 'disabled' : ''}>
-                          ${quickSaving ? '发布中…' : '发布'}
-                        </button>
-                      </div>
-                    </div>
-                  </form>`
-                : recentNotes.length
-                  ? `<div class="home-notes-list">
-                      ${recentNotes
-                        .slice(0, 3)
-                        .map((n, noteIdx) => {
-                          const imgs = (Array.isArray(n.images) ? n.images : [])
-                            .map((u) => safeUrl(u, { allowRelative: true }))
-                            .filter(Boolean);
-                          const hasTitle = Boolean((n.title || '').trim());
-                          const bodyPreview = String(n.body || '').trim();
-                          return `
-                            <div class="home-note-row" role="button" tabindex="0" data-home-note-open="${esc(n.id || String(noteIdx))}">
-                              ${hasTitle ? `<div class="home-note-row-title">${esc(n.title)}</div>` : ''}
-                              ${
-                                bodyPreview
-                                  ? `<div class="home-note-row-body ${hasTitle ? '' : 'is-primary'}">${renderTextWithHashTags(bodyPreview, true)}</div>`
-                                  : imgs.length && !hasTitle
-                                    ? `<div class="home-note-row-body is-primary">[图片记录 · ${imgs.length} 张]</div>`
-                                    : ''
-                              }
-                              ${
-                                imgs.length
-                                  ? `<div class="home-note-row-thumbs">
-                                      ${imgs
-                                        .slice(0, 3)
-                                        .map(
-                                          (src, imgIdx) => `
-                                            <button type="button" class="home-note-row-thumb" data-home-note-img="${noteIdx}" data-home-note-img-idx="${imgIdx}" aria-label="查看大图 ${imgIdx + 1}">
-                                              <img src="${esc(src)}" alt="图片 ${imgIdx + 1}" loading="lazy" />
-                                            </button>
-                                          `
-                                        )
-                                        .join('')}
-                                      ${imgs.length > 3 ? `<span class="home-note-row-more">+${imgs.length - 3}</span>` : ''}
-                                    </div>`
-                                  : ''
-                              }
-                              <div class="home-note-row-foot">
-                                <span class="mono">${esc(fmtRelative(n.occurredAt || n.createdAt))}</span>
-                                ${n.location ? `<span class="truncate" style="max-width:120px;display:inline-flex;align-items:center;gap:3px;">${HOME_SVG_PIN}<span>${esc(n.location)}</span></span>` : ''}
+            <!-- Composer Layer: Smoothly revealed on hover / focus-within / draft-active -->
+            <div class="home-notes-composer-layer">
+              <div class="home-notes-comp-head">
+                <div class="home-notes-head-left">
+                  <span class="pulse-dot ok"></span>
+                  <h2 class="home-card-title">随手记一笔</h2>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" data-home-nav="notes">全部 ↗</button>
+              </div>
+
+              <form class="home-notes-quickbar is-compact-card" id="homeNotesQuickForm">
+                <textarea
+                  id="homeQuickNoteBody"
+                  placeholder="输入文字或直接 Ctrl+V 粘贴文本 / 截图，支持 #标签…"
+                  autocomplete="off"
+                >${esc(quickBody)}</textarea>
+                ${
+                  quickImages.length
+                    ? `<div class="home-quick-thumbs">
+                        ${quickImages
+                          .map((rawUrl, idx) => {
+                            const src = safeUrl(rawUrl, { allowRelative: true });
+                            return `
+                              <div class="home-quick-thumb-chip">
+                                <img src="${esc(src)}" alt="已上传图片 ${idx + 1}" data-home-quick-preview="${idx}" />
+                                <button type="button" class="home-quick-thumb-remove" data-home-quick-remove="${idx}" aria-label="移除图片">×</button>
                               </div>
-                            </div>
-                          `;
-                        })
-                        .join('')}
-                    </div>`
-                  : `<button type="button" class="home-notes-empty" id="btnHomeNotesEmptyExpand">
-                      <span class="home-notes-empty-title">暂无随手记</span>
-                      <span class="home-notes-empty-cta">＋ 点此记下第一笔</span>
-                    </button>`
-            }
+                            `;
+                          })
+                          .join('')}
+                      </div>`
+                    : ''
+                }
+                <div class="home-notes-compact-foot">
+                  <input id="homeQuickImgInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple style="display:none;" />
+                  <button type="button" class="btn btn-tonal btn-sm" id="btnHomeQuickPickImg" ${quickUploading ? 'disabled' : ''}>
+                    ${quickUploading ? '上传中…' : `${HOME_SVG_IMAGE}<span>图片${quickImages.length ? ` (${quickImages.length})` : ''}</span>`}
+                  </button>
+                  <button type="submit" class="btn btn-primary btn-sm" id="btnHomeSaveQuickNote" ${quickSaving || quickUploading ? 'disabled' : ''}>
+                    ${quickSaving ? '发布中…' : '发布'}
+                  </button>
+                </div>
+              </form>
+            </div>
           </section>
           </div>
 
@@ -932,89 +895,82 @@ export async function renderView(hostEl, ctx) {
       });
     });
 
-    // Home quick-note toggle, list clicks, image upload (pick/paste/drop), and submit
-    const expandQuickComposer = () => {
-      quickComposerOpen = true;
-      render();
-      hostEl.querySelector('#homeQuickNoteBody')?.focus();
-    };
-
-    hostEl.querySelector('#homeQuickNoteToggle')?.addEventListener('click', () => {
-      quickComposerOpen = !quickComposerOpen;
-      render();
-      if (quickComposerOpen) {
-        hostEl.querySelector('#homeQuickNoteBody')?.focus();
-      }
-    });
-
-    hostEl.querySelector('#btnHomeNotesEmptyExpand')?.addEventListener('click', expandQuickComposer);
-
-    hostEl.querySelector('#btnHomeQuickCancel')?.addEventListener('click', () => {
-      quickComposerOpen = false;
-      render();
-    });
-
-    hostEl.querySelectorAll('[data-home-note-open]').forEach((row) => {
-      const goNotes = () => ctx.navigate('notes');
-      row.addEventListener('click', goNotes);
-      row.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          goNotes();
-        }
-      });
-    });
-
-    hostEl.querySelectorAll('[data-home-note-img]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const noteIdx = Number(btn.getAttribute('data-home-note-img'));
-        const imgIdx = Number(btn.getAttribute('data-home-note-img-idx')) || 0;
-        const note = recentNotes[noteIdx];
-        if (note && Array.isArray(note.images) && note.images.length) {
-          openImageLightbox(note.images, imgIdx);
-        }
-      });
-    });
-
+    // Home cover-reveal quick-note interactions (text & image paste, drag-drop, zero-blur input)
+    const notesCard = hostEl.querySelector('#homeNotesCard');
     const quickForm = hostEl.querySelector('#homeNotesQuickForm');
     const quickTa = hostEl.querySelector('#homeQuickNoteBody');
     const quickImgInput = hostEl.querySelector('#homeQuickImgInput');
 
+    const extractClipboardImages = (clipboardData) => {
+      if (!clipboardData) return [];
+      const seen = new Set();
+      const out = [];
+      const pushUnique = (file) => {
+        if (!file || !file.size || (file.type && !file.type.startsWith('image/'))) return;
+        const key = `${file.name || ''}:${file.size}:${file.type || ''}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push(file);
+      };
+      for (const it of Array.from(clipboardData.items || [])) {
+        if (it.kind === 'file' && it.type && it.type.startsWith('image/')) {
+          pushUnique(it.getAsFile());
+        }
+      }
+      for (const f of Array.from(clipboardData.files || [])) {
+        if (f && f.type && f.type.startsWith('image/')) {
+          pushUnique(f);
+        }
+      }
+      return out;
+    };
+
     quickTa?.addEventListener('input', (e) => {
       quickBody = e.target.value;
+      syncQuickDraftClass();
     });
     quickTa?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+      const isIme = e.isComposing || e.keyCode === 229;
+      if (isIme) return;
+      if (((e.ctrlKey || e.metaKey) && e.key === 'Enter') || (e.key === 'Enter' && !e.shiftKey)) {
         e.preventDefault();
         quickForm?.requestSubmit?.();
-      } else if (e.key === 'Escape') {
-        quickComposerOpen = false;
-        render();
-      }
-    });
-    quickTa?.addEventListener('paste', (e) => {
-      const items = Array.from(e.clipboardData?.items || []);
-      const imgFiles = items
-        .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
-        .map((it) => it.getAsFile())
-        .filter(Boolean);
-      if (imgFiles.length) {
-        e.preventDefault();
-        uploadQuickFiles(imgFiles);
+      } else if (e.key === 'Escape' && !isQuickDraftActive()) {
+        quickTa.blur();
       }
     });
 
-    quickForm?.addEventListener('dragover', (e) => {
-      e.preventDefault();
-      quickForm.classList.add('is-dragover');
+    // Single paste listener on the whole card handles focused textarea paste (text + images)
+    notesCard?.addEventListener('paste', (e) => {
+      const imgFiles = extractClipboardImages(e.clipboardData);
+      if (!imgFiles.length) return; // Keep native plain-text paste 100% untouched
+      const plainText = String(e.clipboardData?.getData?.('text/plain') || '');
+      if (!plainText) {
+        e.preventDefault();
+      }
+      uploadQuickFiles(imgFiles);
     });
-    quickForm?.addEventListener('dragleave', () => {
-      quickForm.classList.remove('is-dragover');
-    });
-    quickForm?.addEventListener('drop', (e) => {
+
+    let dragDepth = 0;
+    notesCard?.addEventListener('dragenter', (e) => {
+      if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
       e.preventDefault();
-      quickForm.classList.remove('is-dragover');
+      dragDepth++;
+      notesCard.classList.add('is-dragover');
+    });
+    notesCard?.addEventListener('dragover', (e) => {
+      if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+      e.preventDefault();
+      notesCard.classList.add('is-dragover');
+    });
+    notesCard?.addEventListener('dragleave', () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) notesCard.classList.remove('is-dragover');
+    });
+    notesCard?.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dragDepth = 0;
+      notesCard.classList.remove('is-dragover');
       if (e.dataTransfer?.files?.length) {
         uploadQuickFiles(e.dataTransfer.files);
       }
@@ -1056,7 +1012,7 @@ export async function renderView(hostEl, ctx) {
       if (quickSaving || quickUploading) return;
       const bodyText = quickBody.trim();
       if (!bodyText && quickImages.length === 0) {
-        toast('请输入随手记内容或添加图片', 'warn');
+        toast('请输入随手记内容或粘贴图片', 'warn');
         hostEl.querySelector('#homeQuickNoteBody')?.focus();
         return;
       }
@@ -1069,14 +1025,16 @@ export async function renderView(hostEl, ctx) {
         });
         quickBody = '';
         quickImages = [];
-        quickComposerOpen = false;
         toast('已记入随手记', 'ok');
-        await refreshHomeNotes();
+        await refreshHomeNotesCount();
       } catch (err) {
         toast(err?.message || '保存随手记失败', 'danger');
       } finally {
         quickSaving = false;
         if (!destroyed) {
+          if (document.activeElement === hostEl.querySelector('#homeQuickNoteBody')) {
+            document.activeElement.blur();
+          }
           render();
         }
       }
@@ -1112,8 +1070,55 @@ export async function renderView(hostEl, ctx) {
   });
   poller.start({ immediate: false });
 
+  // Zero-click hover paste: when hovering over the revealed notes card without focusing another input,
+  // pressing Ctrl+V directly pastes text and/or clipboard screenshots into the quick note.
+  const onDocHoverPaste = (e) => {
+    if (destroyed) return;
+    const card = hostEl.querySelector('#homeNotesCard');
+    if (!card || card.contains(e.target)) return;
+    if (!card.matches(':hover')) return;
+    const ae = document.activeElement;
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) {
+      return;
+    }
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const seen = new Set();
+    const imgFiles = [];
+    const pushImg = (file) => {
+      if (!file || !file.size || (file.type && !file.type.startsWith('image/'))) return;
+      const key = `${file.name || ''}:${file.size}:${file.type || ''}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      imgFiles.push(file);
+    };
+    for (const it of Array.from(cd.items || [])) {
+      if (it.kind === 'file' && it.type && it.type.startsWith('image/')) pushImg(it.getAsFile());
+    }
+    for (const f of Array.from(cd.files || [])) {
+      if (f && f.type && f.type.startsWith('image/')) pushImg(f);
+    }
+    const plainText = String(cd.getData?.('text/plain') || '');
+    if (!imgFiles.length && !plainText) return;
+    e.preventDefault();
+    if (plainText) {
+      quickBody = quickBody ? `${quickBody}${quickBody.endsWith('\n') ? '' : '\n'}${plainText}` : plainText;
+      const ta = hostEl.querySelector('#homeQuickNoteBody');
+      if (ta) {
+        ta.value = quickBody;
+        ta.focus({ preventScroll: true });
+      }
+      syncQuickDraftClass();
+    }
+    if (imgFiles.length) {
+      uploadQuickFiles(imgFiles);
+    }
+  };
+  document.addEventListener('paste', onDocHoverPaste);
+
   return () => {
     destroyed = true;
+    document.removeEventListener('paste', onDocHoverPaste);
     clearInterval(clockTimer);
     poller.stop();
   };

@@ -5,8 +5,8 @@
  * - 分页 2：🔌 外置存储协议与规则（默认归档路径模板 + local / webdav / s3 / http 目标增删改与连通测试）
  */
 
-import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=20261205v6';
-import { closeModal, esc, openModal, toast } from '../components.js?v=20261205v6';
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=20261205v7';
+import { closeModal, esc, openModal, toast } from '../components.js?v=20261205v7';
 
 const ART_ICONS = Object.freeze({
   package: `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>`,
@@ -1299,7 +1299,9 @@ export async function renderView(hostEl, ctx) {
             </div>
           </div>
 
-          ${activeTab === 'vault' ? renderVaultTab() : renderStorageTab()}
+          <div class="ac-tab-panel-anim">
+            ${activeTab === 'vault' ? renderVaultTab() : renderStorageTab()}
+          </div>
         </div>
       </div>
     `;

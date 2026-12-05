@@ -5,8 +5,8 @@
  * Theme Manager, Spotlight & View Lifecycle
  */
 
-import { installUnifiedSelects } from './unified-select.js?v=20261205v6';
-import { apiDelete, apiGet, apiPost } from './api.js?v=20261205v6';
+import { installUnifiedSelects } from './unified-select.js?v=20261205v7';
+import { apiDelete, apiGet, apiPost } from './api.js?v=20261205v7';
 import {
   store,
   ASSISTANT_ROOM_ID,
@@ -20,8 +20,8 @@ import {
   safeSetStorage,
   refreshAuth,
   refreshOverview,
-} from './state.js?v=20261205v6';
-import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v6';
+} from './state.js?v=20261205v7';
+import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v7';
 import {
   esc,
   toast,
@@ -30,8 +30,8 @@ import {
   closeModal,
   hideRichTooltip,
   skeletonCardsHtml,
-} from './components.js?v=20261205v6';
-import { renderAuthView } from './views/auth.js?v=20261205v6';
+} from './components.js?v=20261205v7';
+import { renderAuthView } from './views/auth.js?v=20261205v7';
 import {
   renderRoleAvatar,
   bindAvatarImageFallback,
@@ -45,8 +45,8 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261205v6';
-import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v6';
+} from './views/agent-chat.js?v=20261205v7';
+import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v7';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
 const GROUP_COLLAPSE_KEY = 'homenet.navGroupCollapsed';
@@ -95,6 +95,7 @@ const FILE_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24
 const IMAGE_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>`;
 const ALERT_ICO_SVG = `<svg class="ac-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`;
 const SHIELD_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`;
+const SPARKLE_HERO_SVG = `<svg class="ac-ico chat-hero-sparkle" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>`;
 
 const HOME_NAV_ITEM = {
   id: 'home',
@@ -253,22 +254,22 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 };
 
 const VIEW_LOADERS = {
-  home: () => import('./views/home.js?v=20261205v6'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261205v6'),
-  'agent-schedules': () => import('./views/agent-schedules.js?v=20261205v6'),
-  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261205v6'),
-  'agent-usage': () => import('./views/agent-usage.js?v=20261205v6'),
-  'agent-settings': () => import('./views/agent-settings.js?v=20261205v6'),
-  homepage: () => import('./views/homepage.js?v=20261205v6'),
-  iconhub: () => import('./views/iconhub.js?v=20261205v6'),
-  notes: () => import('./views/notes.js?v=20261205v6'),
-  ledger: () => import('./views/ledger.js?v=20261205v6'),
-  pve: () => import('./views/pve.js?v=20261205v6'),
-  'vps-sub': () => import('./views/vps-sub.js?v=20261205v6'),
-  mesh: () => import('./views/mesh.js?v=20261205v6'),
-  openlucky: () => import('./views/openlucky.js?v=20261205v6'),
-  logs: () => import('./views/logs.js?v=20261205v6'),
-  settings: () => import('./views/settings.js?v=20261205v6'),
+  home: () => import('./views/home.js?v=20261205v7'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261205v7'),
+  'agent-schedules': () => import('./views/agent-schedules.js?v=20261205v7'),
+  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261205v7'),
+  'agent-usage': () => import('./views/agent-usage.js?v=20261205v7'),
+  'agent-settings': () => import('./views/agent-settings.js?v=20261205v7'),
+  homepage: () => import('./views/homepage.js?v=20261205v7'),
+  iconhub: () => import('./views/iconhub.js?v=20261205v7'),
+  notes: () => import('./views/notes.js?v=20261205v7'),
+  ledger: () => import('./views/ledger.js?v=20261205v7'),
+  pve: () => import('./views/pve.js?v=20261205v7'),
+  'vps-sub': () => import('./views/vps-sub.js?v=20261205v7'),
+  mesh: () => import('./views/mesh.js?v=20261205v7'),
+  openlucky: () => import('./views/openlucky.js?v=20261205v7'),
+  logs: () => import('./views/logs.js?v=20261205v7'),
+  settings: () => import('./views/settings.js?v=20261205v7'),
 };
 
 function readCollapsedGroups() {
@@ -307,6 +308,8 @@ let sidebarArchivedExpanded = false;
 let sidebarRenamingRoomId = '';
 let sidebarRenamingDraft = '';
 let sidebarRenamingBusy = false;
+let sidebarRolesFetching = false;
+let sidebarDmOpeningRoleId = '';
 
 /* ============================================================================
  * Right Floating Forest Xiaohei Assistant Drawer State (`Ctrl+J` in Work Mode)
@@ -543,10 +546,108 @@ function renderSidebarDmRowHtml(room, state) {
   `;
 }
 
+async function ensureSidebarRolesLoaded() {
+  const cur = store.get();
+  if (!cur.authenticated || sidebarRolesFetching) return;
+  if ((Array.isArray(cur.rolesList) && cur.rolesList.length) || adRoles.length) return;
+  sidebarRolesFetching = true;
+  try {
+    const res = await apiGet('/api/agent-chat/roles').catch(() => null);
+    const list = Array.isArray(res?.roles) ? res.roles : Array.isArray(res) ? res : [];
+    if (list.length) {
+      adRoles = list;
+      store.set({ rolesList: list });
+    }
+  } catch {
+    // ignore background roles load error
+  } finally {
+    sidebarRolesFetching = false;
+  }
+}
+
+async function handleSidebarOpenRoleDm(roleId) {
+  const cleanRoleId = String(roleId || '').trim();
+  if (!cleanRoleId || sidebarDmOpeningRoleId) return;
+  const curState = store.get();
+  const rooms = getEffectiveChannelsList(curState);
+  const existingDm = rooms.find((r) => {
+    if (!isDmRoom(r) || r.archived) return false;
+    const dmRole = resolveDmRoleForRoom(r, curState);
+    return dmRole?.id === cleanRoleId || r.id === `room-dm-${cleanRoleId}`;
+  });
+  if (existingDm) {
+    handleSelectChannelFromShell(existingDm.id, { focusComposer: true });
+    return;
+  }
+  sidebarDmOpeningRoleId = cleanRoleId;
+  try {
+    const res = await apiPost('/api/agent-chat/dm', { roleId: cleanRoleId });
+    const dmRoom = res?.room ? normalizeRoomContract(res.room) : null;
+    if (!dmRoom || !dmRoom.id) {
+      toast('发起 1v1 私聊失败', 'danger');
+      return;
+    }
+    const nextRooms = [...rooms.filter((r) => r.id !== dmRoom.id), dmRoom];
+    store.set({ channelsList: nextRooms });
+    window.dispatchEvent(
+      new CustomEvent('homenet:channels-sync', {
+        detail: { rooms: nextRooms, room: dmRoom, source: 'shell' },
+      })
+    );
+    handleSelectChannelFromShell(dmRoom.id, { focusComposer: true });
+  } catch (err) {
+    toast(err?.message || '发起 1v1 私聊失败', 'danger');
+  } finally {
+    sidebarDmOpeningRoleId = '';
+  }
+}
+
+function renderSidebarRoleDmRowHtml(role, dmRoom, state) {
+  const isChatView = state.currentView === 'agent-chat';
+  const expectedDmId = dmRoom?.id || `room-dm-${role.id}`;
+  const isActive = isChatView && state.activeChannelId === expectedDmId;
+  const runningCount = Number(dmRoom?.runningCount || 0);
+  const pendingCount = Number(dmRoom?.pendingApprovalCount || 0);
+  const dispName = role.name || role.id;
+
+  return `
+    <div
+      class="sidebar-channel-row sidebar-dm-row sidebar-dm-role-row ${isActive ? 'active' : ''}"
+      data-dm-role-row="${esc(role.id)}"
+    >
+      <button
+        type="button"
+        class="sidebar-channel-main"
+        data-sidebar-dm-role="${esc(role.id)}"
+        title="${esc(`与 ${dispName} 1v1 私聊`)}"
+      >
+        <span class="sidebar-dm-role-av">${renderRoleAvatar(role, 'xs')}</span>
+        <span class="ch-name">${esc(dispName)}</span>
+        ${
+          runningCount > 0
+            ? `<span class="ch-live-pill" title="运行中"><span class="space-pulse-dot"></span></span>`
+            : pendingCount > 0
+              ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
+              : ''
+        }
+      </button>
+    </div>
+  `;
+}
+
 function renderSidebarChannelsInnerHtml(state = store.get()) {
   const allRooms = getEffectiveChannelsList(state);
   const nonAssistant = allRooms.filter((r) => !isAssistantRoom(r));
   const q = sidebarChannelQuery.trim().toLowerCase();
+  const knownRoles =
+    Array.isArray(state?.rolesList) && state.rolesList.length
+      ? state.rolesList
+      : Array.isArray(adRoles) && adRoles.length
+        ? adRoles
+        : [];
+  if (!knownRoles.length && state?.authenticated) {
+    ensureSidebarRolesLoaded();
+  }
 
   const sortChannels = (arr) =>
     [...arr].sort((a, b) => {
@@ -570,6 +671,28 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
   const activeDms = sortChannels(
     nonAssistant.filter((r) => !r.archived && isDmRoom(r) && matchesQuery(r))
   );
+  const dmByRoleId = new Map();
+  for (const dm of activeDms) {
+    const dmRole = resolveDmRoleForRoom(dm, state);
+    if (dmRole?.id && !dmByRoleId.has(dmRole.id)) {
+      dmByRoleId.set(dmRole.id, dm);
+    }
+  }
+  const directRoles = knownRoles.filter((r) => {
+    if (!r || !r.id || r.id === 'chief' || r.enabled === false) return false;
+    if (!q) return true;
+    return (
+      String(r.name || '').toLowerCase().includes(q) ||
+      String(r.id || '').toLowerCase().includes(q) ||
+      String(r.roleDesc || r.desc || '').toLowerCase().includes(q)
+    );
+  });
+  const directRoleIdSet = new Set(directRoles.map((r) => r.id));
+  const extraDms = activeDms.filter((dm) => {
+    const dmRole = resolveDmRoleForRoom(dm, state);
+    return !dmRole?.id || !directRoleIdSet.has(dmRole.id);
+  });
+
   const activeRegular = sortChannels(
     nonAssistant.filter((r) => !r.archived && !isDmRoom(r) && !isSpawnedChannel(r) && matchesQuery(r))
   );
@@ -580,11 +703,11 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
     nonAssistant.filter((r) => Boolean(r.archived) && !isDmRoom(r) && matchesQuery(r))
   );
 
-  const showFilter = nonAssistant.length > 3 || Boolean(sidebarChannelQuery);
+  const showFilter = nonAssistant.length + directRoles.length > 8 || Boolean(sidebarChannelQuery);
 
   let groupsHtml = '';
-  if (!activeDms.length && !activeRegular.length && !activeSpawned.length && !archivedList.length) {
-    groupsHtml = `<div class="sidebar-channels-empty">${q ? '无匹配会话' : '暂无 #频道，点击右上 + 新建'}</div>`;
+  if (!directRoles.length && !activeDms.length && !activeRegular.length && !activeSpawned.length && !archivedList.length) {
+    groupsHtml = `<div class="sidebar-channels-empty">${q ? '无匹配会话' : '暂无频道，点击右上新建'}</div>`;
   } else {
     if (activeRegular.length) {
       groupsHtml += `
@@ -602,11 +725,12 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
         </div>
       `;
     }
-    if (activeDms.length) {
+    if (directRoles.length || extraDms.length) {
       groupsHtml += `
         <div class="sidebar-ch-group">
-          <div class="sidebar-ch-subhead is-dm">私聊 · DIRECT</div>
-          ${activeDms.map((r) => renderSidebarDmRowHtml(r, state)).join('')}
+          <div class="sidebar-ch-subhead is-dm">角色私聊</div>
+          ${directRoles.map((role) => renderSidebarRoleDmRowHtml(role, dmByRoleId.get(role.id) || null, state)).join('')}
+          ${extraDms.map((r) => renderSidebarDmRowHtml(r, state)).join('')}
         </div>
       `;
     }
@@ -803,6 +927,13 @@ function bindSidebarChannelsEvents(host) {
     btn.addEventListener('click', () => {
       const roomId = btn.getAttribute('data-select-sidebar-channel') || '';
       handleSelectChannelFromShell(roomId);
+    });
+  });
+
+  host.querySelectorAll('[data-sidebar-dm-role]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rid = btn.getAttribute('data-sidebar-dm-role') || '';
+      if (rid) handleSidebarOpenRoleDm(rid);
     });
   });
 
@@ -1822,7 +1953,10 @@ function closeAssistantDrawer() {
   adEditingSpawnCardKey = '';
   stopAssistantPolling();
   const drawer = document.getElementById('aiAssistantDrawer');
-  if (drawer) drawer.classList.remove('open');
+  if (drawer) {
+    drawer.classList.remove('open', 'is-open');
+    drawer.setAttribute('aria-hidden', 'true');
+  }
   if (store.get().copilotOpen) {
     store.set({ copilotOpen: false });
   }
@@ -1844,7 +1978,8 @@ function openAssistantDrawer() {
   const drawer = document.getElementById('aiAssistantDrawer');
   if (drawer) {
     syncAssistantDrawerChrome(store.get());
-    drawer.classList.add('open');
+    drawer.classList.add('open', 'is-open');
+    drawer.setAttribute('aria-hidden', 'false');
   }
   syncAssistantTriggerButton();
   fetchAssistantHistory({ silent: adMessages.length > 0, scrollBottom: adMessages.length === 0 }).then(() => {
@@ -1869,7 +2004,7 @@ function toggleAssistantDrawer() {
 async function openSettings(options = {}) {
   if (!store.get().authenticated) return;
   try {
-    settingsModPromise = settingsModPromise || import('./views/settings.js?v=20261205v6');
+    settingsModPromise = settingsModPromise || import('./views/settings.js?v=20261205v7');
     const mod = await settingsModPromise;
     if (typeof mod.openSettingsModal === 'function') {
       mod.openSettingsModal(buildViewCtx(), options);
@@ -2300,30 +2435,30 @@ function buildShellHtml(state) {
             <div class="sidebar-chat-core">
               <button
                 type="button"
-                class="chat-core-item is-assistant-item ${isAssistantActive ? 'active' : ''}"
+                class="chat-sb-hero-assistant ${isAssistantActive ? 'active' : ''}"
                 id="navChatAssistantMain"
                 title="主助理 · 小黑"
               >
-                <span class="chat-core-avatar">
-                  ${renderRoleAvatar({ id: 'chief', name: '小黑', avatar: 'chief' }, 'xs')}
+                <span class="chat-hero-avatar-wrap">
+                  ${renderRoleAvatar({ id: 'chief', name: '小黑', avatar: 'chief' }, 'lg')}
+                  <span class="chat-hero-online-dot" aria-hidden="true"></span>
                 </span>
-                <span class="chat-core-col">
-                  <span class="chat-core-title">主助理 · 小黑</span>
+                <span class="chat-hero-col">
+                  <span class="chat-hero-title">主助理 · 小黑</span>
                 </span>
                 <span class="nav-badge" id="sidebarAssistantBadge" style="display:none;"></span>
+                <span class="chat-hero-cue" aria-hidden="true">${SPARKLE_HERO_SVG}</span>
               </button>
 
               <button
                 type="button"
-                class="chat-core-item ${state.currentView === 'agent-schedules' ? 'active' : ''}"
+                class="chat-sb-nav-item ${state.currentView === 'agent-schedules' ? 'active' : ''}"
                 id="navChatSchedules"
                 data-nav-view="agent-schedules"
                 title="定时任务"
               >
-                <span class="nav-group-icon-box tone-teal">${SCHED_ICON_SVG}</span>
-                <span class="chat-core-col">
-                  <span class="chat-core-title">定时任务</span>
-                </span>
+                <span class="chat-sb-nav-ic" aria-hidden="true">${SCHED_ICON_SVG}</span>
+                <span class="chat-sb-nav-label">定时任务</span>
                 <span class="nav-badge" data-nav-badge="agent-schedules" style="display:none;"></span>
               </button>
             </div>
@@ -2374,10 +2509,10 @@ function buildShellHtml(state) {
             </a>
           </div>
 
-          <div class="sidebar-foot-pane sidebar-native-links sidebar-ai-foot-grid ${!isAiSpace ? 'is-hidden' : ''}" data-foot-pane="ai">
+          <div class="sidebar-foot-pane chat-sb-footer-dock ${!isAiSpace ? 'is-hidden' : ''}" data-foot-pane="ai">
             <button
               type="button"
-              class="sidebar-native-link sidebar-ai-foot-btn is-full ${state.currentView === 'agent-artifacts' ? 'active' : ''}"
+              class="chat-sb-dock-item ${state.currentView === 'agent-artifacts' ? 'active' : ''}"
               id="navFootArtifacts"
               data-nav-view="agent-artifacts"
               data-view="agent-artifacts"
@@ -2388,7 +2523,7 @@ function buildShellHtml(state) {
             </button>
             <button
               type="button"
-              class="sidebar-native-link sidebar-ai-foot-btn ${state.currentView === 'agent-usage' ? 'active' : ''}"
+              class="chat-sb-dock-item ${state.currentView === 'agent-usage' ? 'active' : ''}"
               id="navFootUsage"
               data-nav-view="agent-usage"
               title="模型与额度"
@@ -2398,7 +2533,7 @@ function buildShellHtml(state) {
             </button>
             <button
               type="button"
-              class="sidebar-native-link sidebar-ai-foot-btn ${state.currentView === 'agent-settings' ? 'active' : ''}"
+              class="chat-sb-dock-item ${state.currentView === 'agent-settings' ? 'active' : ''}"
               id="navFootSettings"
               data-nav-view="agent-settings"
               title="角色与技能"
@@ -2572,6 +2707,8 @@ function buildShellHtml(state) {
   `;
 }
 
+let lastRenderedNavSpace = '';
+
 function updateShellChrome(state) {
   const shell = document.getElementById('appShell');
   if (!shell) return;
@@ -2579,6 +2716,8 @@ function updateShellChrome(state) {
   shell.classList.toggle('sidebar-collapsed', Boolean(state.sidebarCollapsed));
 
   const isAiSpace = state.navSpace === 'ai';
+  const navSpaceChanged = Boolean(lastRenderedNavSpace) && lastRenderedNavSpace !== state.navSpace;
+  lastRenderedNavSpace = state.navSpace;
   const sidebarEl = shell.querySelector('.sidebar');
   if (sidebarEl) {
     sidebarEl.classList.toggle('is-chat-mode', isAiSpace);
@@ -2596,17 +2735,27 @@ function updateShellChrome(state) {
     btn.setAttribute('aria-selected', String(active));
   });
 
-  // Sync sidebar panes & footer panes
+  // Sync sidebar panes & footer panes (with smooth swap fade on workspace change)
   shell.querySelectorAll('[data-space-pane]').forEach((pane) => {
     const sp = pane.getAttribute('data-space-pane');
     const show = (sp === 'ai' && isAiSpace) || (sp === 'infra' && !isAiSpace);
     pane.classList.toggle('is-hidden', !show);
+    if (show && navSpaceChanged) {
+      pane.classList.remove('ac-sb-swap');
+      void pane.offsetWidth;
+      pane.classList.add('ac-sb-swap');
+    }
   });
 
   shell.querySelectorAll('[data-foot-pane]').forEach((pane) => {
     const fp = pane.getAttribute('data-foot-pane');
     const show = (fp === 'ai' && isAiSpace) || (fp === 'infra' && !isAiSpace);
     pane.classList.toggle('is-hidden', !show);
+    if (show && navSpaceChanged) {
+      pane.classList.remove('ac-sb-swap');
+      void pane.offsetWidth;
+      pane.classList.add('ac-sb-swap');
+    }
   });
 
   // Auto-collapse right assistant drawer & hide topbar drawer trigger in Chat mode
@@ -3102,6 +3251,9 @@ async function mountCurrentView(force = false) {
       return;
     }
     currentCleanup = typeof cleanup === 'function' ? cleanup : null;
+    viewHost.classList.remove('hn-view-enter');
+    void viewHost.offsetWidth;
+    viewHost.classList.add('hn-view-enter');
   } catch (err) {
     if (seq !== renderSeq) return;
     console.error(`[app] failed to render view "${viewKey}":`, err);
