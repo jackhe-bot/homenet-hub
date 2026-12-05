@@ -13449,3 +13449,225 @@ select.ac-input option {
 [data-theme="dark"] .ac-md-table-wrap {
   background: color-mix(in srgb, var(--ios-surface-low) 90%, transparent);
 }
+
+/* ============================================================================
+ * 4. Codex / DSH Streaming UX: Live Thinking Stage, Breathing Caret & Sticky Pill
+ * ============================================================================ */
+
+.ac-stream-shell {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ac-stream-shell > .ac-stream {
+  flex: 1;
+  min-height: 0;
+}
+
+/* Live Thinking / Working Stage (replaces lifeless static placeholder text) */
+.ac-thinking-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 220px;
+  padding: 2px 0;
+}
+
+.ac-thinking-stage.is-compact {
+  min-width: 170px;
+  gap: 6px;
+}
+
+.ac-thinking-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-secondary);
+}
+
+.ac-thinking-orb {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--accent), var(--indigo));
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 42%, transparent);
+  animation: acThinkingOrbPulse 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  flex-shrink: 0;
+}
+
+@keyframes acThinkingOrbPulse {
+  0%, 100% {
+    transform: scale(0.92);
+    opacity: 0.78;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 44%, transparent);
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 1;
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 0%, transparent);
+  }
+}
+
+.ac-thinking-label {
+  background: linear-gradient(
+    90deg,
+    var(--text-secondary) 0%,
+    var(--text-primary) 42%,
+    var(--accent-text) 56%,
+    var(--text-secondary) 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: acThinkingTextShimmer 2.1s linear infinite;
+}
+
+@keyframes acThinkingTextShimmer {
+  0% { background-position: 110% 0; }
+  100% { background-position: -110% 0; }
+}
+
+.ac-thinking-timer {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  background: var(--ios-surface-low);
+  border: 1px solid var(--ios-divider);
+  font-variant-numeric: tabular-nums;
+}
+
+.ac-thinking-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 240px;
+  max-width: 100%;
+}
+
+.ac-thinking-bars span {
+  display: block;
+  height: 7px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--ios-surface-container) 82%, transparent) 0%,
+    color-mix(in srgb, var(--accent) 18%, var(--ios-surface-container)) 50%,
+    color-mix(in srgb, var(--ios-surface-container) 82%, transparent) 100%
+  );
+  background-size: 220% 100%;
+  animation: acThinkingBarWave 1.6s ease-in-out infinite;
+}
+
+.ac-thinking-bars span:nth-child(1) {
+  width: 92%;
+}
+
+.ac-thinking-bars span:nth-child(2) {
+  width: 64%;
+  animation-delay: 0.22s;
+}
+
+@keyframes acThinkingBarWave {
+  0% { background-position: 120% 0; }
+  100% { background-position: -120% 0; }
+}
+
+/* Inline Breathing Stream Caret (Codex / Claude style) */
+.ac-stream-caret {
+  display: inline-block;
+  width: 2.5px;
+  height: 1.08em;
+  margin-left: 2px;
+  vertical-align: -0.16em;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--accent), var(--indigo));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 48%, transparent);
+  animation: acStreamCaretBlink 0.9s ease-in-out infinite;
+}
+
+@keyframes acStreamCaretBlink {
+  0%, 100% { opacity: 1; transform: scaleY(1); }
+  50% { opacity: 0.22; transform: scaleY(0.86); }
+}
+
+.ac-msg-bubble.is-streaming-active {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--ios-divider));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #ffffff 55%, transparent),
+    0 6px 20px -12px color-mix(in srgb, var(--accent) 28%, rgba(15, 23, 42, 0.16));
+}
+
+.ac-skip-reveal-btn {
+  color: var(--accent-text);
+  border-color: var(--accent-border);
+  background: var(--accent-dim);
+}
+
+/* Floating Codex Sticky-Bottom Pill */
+.ac-scroll-bottom-btn {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translate(-50%, 10px) scale(0.96);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--ios-divider));
+  background: color-mix(in srgb, var(--ios-surface-glass) 92%, var(--ios-surface));
+  backdrop-filter: saturate(180%) blur(18px);
+  -webkit-backdrop-filter: saturate(180%) blur(18px);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 620;
+  box-shadow: 0 8px 24px -10px rgba(15, 23, 42, 0.28);
+  cursor: pointer;
+  transition:
+    opacity 180ms var(--ios-ease),
+    transform 180ms var(--ios-ease),
+    border-color 150ms var(--ios-ease),
+    box-shadow 150ms var(--ios-ease);
+}
+
+.ac-scroll-bottom-btn.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, 0) scale(1);
+}
+
+.ac-scroll-bottom-btn:hover {
+  border-color: var(--accent);
+  box-shadow: 0 10px 28px -10px color-mix(in srgb, var(--accent) 36%, rgba(15, 23, 42, 0.28));
+}
+
+.ac-sb-dot {
+  display: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: acThinkingOrbPulse 1.4s ease-in-out infinite;
+}
+
+.ac-scroll-bottom-btn.is-streaming .ac-sb-dot {
+  display: inline-block;
+}
+
+.ac-sb-arrow {
+  font-size: 13px;
+  line-height: 1;
+  color: var(--accent-text);
+}

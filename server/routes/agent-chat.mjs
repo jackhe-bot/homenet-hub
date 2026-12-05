@@ -237,7 +237,7 @@ function scheduleLiveDshSyncPump(db, dsh) {
   if (liveDshSyncTimer) return;
   liveDshSyncTimer = setInterval(() => {
     void runLiveDshSyncTick();
-  }, 1800);
+  }, 900);
   liveDshSyncTimer.unref?.();
 }
 
@@ -6952,6 +6952,17 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages) {
         }
         if (isFailureStatus) {
           curLiveMeta.error = failureErrDetail || liveContent;
+        }
+        if (TERMINAL_STATUSES.has(nextStatus) && !curLiveMeta.elapsedMs) {
+          const eventTimes = (Array.isArray(nextTraces) ? nextTraces : [])
+            .map((ev) => Date.parse(ev?.at || ''))
+            .filter((n) => Number.isFinite(n) && n > 0);
+          if (eventTimes.length >= 2) {
+            const dshDuration = Math.max(...eventTimes) - Math.min(...eventTimes);
+            if (dshDuration > 0 && dshDuration < 3600_000) {
+              curLiveMeta.elapsedMs = Math.max(200, dshDuration);
+            }
+          }
         }
 
         const nextTracesJson = JSON.stringify(nextTraces);

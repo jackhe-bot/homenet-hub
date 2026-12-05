@@ -45,7 +45,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261205v17';
+} from './views/agent-chat.js?v=20261205v18';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v9';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
@@ -255,7 +255,7 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 
 const VIEW_LOADERS = {
   home: () => import('./views/home.js?v=20261205v14'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261205v17'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261205v18'),
   'agent-schedules': () => import('./views/agent-schedules.js?v=20261205v13'),
   'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261205v13'),
   'agent-usage': () => import('./views/agent-usage.js?v=20261205v13'),
@@ -1676,9 +1676,19 @@ function renderAssistantMessageHtml(m, rMap) {
       </div>
       ${stepsHtml}
       ${
-        displayContent || isRun
-          ? `<div class="qa-agent-text ac-msg-text">${renderMarkdownLite(displayContent || (isRun ? '处理中…' : ''))}</div>`
-          : ''
+        isRun && (!displayContent || (/正在思考与执行|正在排队|正在拉起协同频道|处理中…/.test(displayContent) && displayContent.length <= 120))
+          ? `
+            <div class="ac-thinking-stage is-compact">
+              <div class="ac-thinking-head">
+                <span class="ac-thinking-orb" aria-hidden="true"></span>
+                <span class="ac-thinking-label">${esc(m.status === 'queued' ? '已提交调度，等待执行…' : '正在思考并组织回答…')}</span>
+              </div>
+              <div class="ac-thinking-bars" aria-hidden="true"><span></span><span></span></div>
+            </div>
+          `
+          : displayContent
+            ? `<div class="qa-agent-text ac-msg-text ${isRun ? 'is-streaming-reveal' : ''}">${renderMarkdownLite(displayContent)}${isRun ? '<span class="ac-stream-caret" aria-hidden="true"></span>' : ''}</div>`
+            : ''
       }
       ${agentAttHtml}
       ${genUiHtml}

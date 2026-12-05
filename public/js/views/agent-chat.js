@@ -943,6 +943,41 @@ function saveCustomSkills(list = []) {
 
 const LIFECYCLE_TRACE_TOOLS = new Set(['queued', 'running', 'completed', 'event', 'pending']);
 
+function isPlaceholderStreamingText(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return true;
+  if (s.length > 140) return false;
+  return /正在思考与执行|正在排队|正在拉起协同频道|正在后台执行|正在生成|处理中…|思考执行中/.test(s);
+}
+
+function appendStreamingCaretToHtml(html) {
+  const caret = '<span class="ac-stream-caret" aria-hidden="true"></span>';
+  if (!html) return `<p>${caret}</p>`;
+  const closingMatch = html.match(/(<\/(?:p|li|h[2-5]|blockquote|td|pre|code)>\s*)+$/i);
+  if (closingMatch && typeof closingMatch.index === 'number') {
+    return `${html.slice(0, closingMatch.index)}${caret}${html.slice(closingMatch.index)}`;
+  }
+  return `${html}${caret}`;
+}
+
+function renderStreamingMarkdownPreview(rawSlice, { roles: mdRoles = [] } = {}) {
+  let safeText = String(rawSlice || '');
+  const fenceCount = (safeText.match(/```/g) || []).length;
+  if (fenceCount % 2 === 1) {
+    safeText += '\n```';
+  }
+  const html = renderMarkdownLite(safeText, { roles: mdRoles });
+  return appendStreamingCaretToHtml(html);
+}
+
+function fmtLiveThinkingSec(ms) {
+  const sec = Math.max(0, Number(ms || 0)) / 1000;
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const m = Math.floor(sec / 60);
+  const rem = Math.floor(sec % 60);
+  return `${m}m${String(rem).padStart(2, '0')}s`;
+}
+
 function isLifecycleOnlyTrace(tr) {
   if (!tr || typeof tr !== 'object') return false;
   const name = String(tr.name || tr.tool || '').trim().toLowerCase();
@@ -1614,6 +1649,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let refetchRoomMsgsQueued = null;
   let roomMsgsInflightPromise = null;
 
+  // Codex-style smooth 60fps streaming reveal + live thinking clock + sticky scroll state
+  const sessionRunningMsgIds = new Set();
+  const completedRevealIds = new Set();
+  const revealStates = new Map();
+  let revealRafId = null;
+  let thinkingClockTimer = null;
+  let userDetachedScroll = false;
+
   const pageMode = ['chat', 'schedules', 'usage', 'settings'].includes(options?.mode)
     ? options.mode
     : 'chat';
@@ -2036,6 +2079,238 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   }
 
+  function stopStreamRevealEngine({ clearSession = false } = {}) {
+    if (revealRafId !== null) {
+      cancelAnimationFrame(revealRafId);
+      revealRafId = null;
+    }
+    revealStates.clear();
+    if (clearSession) {
+      sessionRunningMsgIds.clear();
+      completedRevealIds.clear();
+      userDetachedScroll = false;
+    }
+  }
+
+  function stopThinkingClock() {
+    if (thinkingClockTimer) {
+      clearInterval(thinkingClockTimer);
+      thinkingClockTimer = null;
+    }
+  }
+
+  function syncScrollBottomPill() {
+    const btn = hostEl.querySelector('#acScrollBottomBtn');
+    const streamEl = hostEl.querySelector('#acStream');
+    if (!btn || !streamEl) return;
+    const dist = streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight;
+    const hasStreaming =
+      revealStates.size > 0 ||
+      messages.some((m) => m.senderType === 'agent' && (m.status === 'queued' || m.status === 'running'));
+    const shouldShow = (hasStreaming && dist > 84) || dist > 260;
+    btn.classList.toggle('is-visible', shouldShow);
+    btn.classList.toggle('is-streaming', hasStreaming);
+    const lbl = btn.querySelector('.ac-sb-label');
+    if (lbl) {
+      lbl.textContent = hasStreaming ? '正在输出 · 回到底部' : '回到底部';
+    }
+  }
+
+  function ensureThinkingClockRunning() {
+    if (destroyed || pageMode !== 'chat') {
+      stopThinkingClock();
+      return;
+    }
+    const nodes = hostEl.querySelectorAll('.ac-thinking-stage[data-started-at]');
+    if (!nodes.length) {
+      stopThinkingClock();
+      return;
+    }
+    if (thinkingClockTimer) return;
+    thinkingClockTimer = setInterval(() => {
+      if (destroyed || pageMode !== 'chat') {
+        stopThinkingClock();
+        return;
+      }
+      const liveNodes = hostEl.querySelectorAll('.ac-thinking-stage[data-started-at]');
+      if (!liveNodes.length) {
+        stopThinkingClock();
+        return;
+      }
+      const now = Date.now();
+      liveNodes.forEach((stageEl) => {
+        const startMs = Number(stageEl.getAttribute('data-started-at') || 0);
+        const timerEl = stageEl.querySelector('[data-live-timer]');
+        if (timerEl && startMs > 0) {
+          timerEl.textContent = fmtLiveThinkingSec(Math.max(0, now - startMs));
+        }
+      });
+    }, 200);
+  }
+
+  function safeAdvanceCharLen(text, curLen, deltaChars) {
+    const maxLen = text.length;
+    let next = Math.min(maxLen, curLen + Math.max(1, deltaChars));
+    if (next < maxLen) {
+      const code = text.charCodeAt(next - 1);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        next = Math.min(maxLen, next + 1);
+      }
+    }
+    return next;
+  }
+
+  function patchMessageStreamDom(msgId, visibleText, { isRevealing = true } = {}) {
+    const streamEl = hostEl.querySelector('#acStream');
+    if (!streamEl) return false;
+    const msgEl = streamEl.querySelector(`.ac-msg[data-msg-id="${CSS.escape(msgId)}"]`);
+    if (!msgEl) return false;
+    const bubbleEl = msgEl.querySelector('.ac-msg-bubble');
+    if (!bubbleEl) return false;
+
+    const thinkingEl = bubbleEl.querySelector('.ac-thinking-stage');
+    if (thinkingEl) {
+      thinkingEl.remove();
+    }
+
+    let textEl = bubbleEl.querySelector('.ac-msg-text');
+    if (!textEl) {
+      textEl = document.createElement('div');
+      textEl.className = 'ac-msg-text';
+      bubbleEl.appendChild(textEl);
+    }
+
+    const html = isRevealing
+      ? renderStreamingMarkdownPreview(visibleText, { roles })
+      : renderMarkdownLite(visibleText, { roles });
+    textEl.innerHTML = html;
+    textEl.classList.toggle('is-streaming-reveal', isRevealing);
+    bubbleEl.classList.toggle('is-streaming-active', isRevealing);
+
+    const msgObj = messages.find((x) => x.id === msgId);
+    if (msgObj) {
+      const nextStyle = classifyReplyStyle(msgObj, visibleText, roleMap().get(msgObj.roleId) || null);
+      const prevKind = msgEl.getAttribute('data-reply-style') || '';
+      if (prevKind && prevKind !== nextStyle.kind) {
+        msgEl.classList.remove(`ac-reply-style-${prevKind}`);
+        bubbleEl.classList.remove(`ac-reply-style-${prevKind}`);
+        msgEl.classList.add(`ac-reply-style-${nextStyle.kind}`);
+        bubbleEl.classList.add(`ac-reply-style-${nextStyle.kind}`);
+        msgEl.setAttribute('data-reply-style', nextStyle.kind);
+      }
+    }
+
+    textEl.querySelectorAll('[data-ac-copy]').forEach((btn) => {
+      if (btn.dataset.copyBound) return;
+      btn.dataset.copyBound = '1';
+      btn.addEventListener('click', () => copyTextSafe(btn.getAttribute('data-ac-copy') || ''));
+    });
+
+    if (!userDetachedScroll) {
+      streamEl.scrollTop = streamEl.scrollHeight;
+    }
+    syncScrollBottomPill();
+    return true;
+  }
+
+  function finishStreamRevealNow(msgId) {
+    const st = revealStates.get(msgId);
+    if (!st) return;
+    st.shownLen = st.targetText.length;
+    st.isServerStreaming = false;
+    revealStates.delete(msgId);
+    completedRevealIds.add(msgId);
+    sessionRunningMsgIds.delete(msgId);
+    patchMessageStreamDom(msgId, st.targetText, { isRevealing: false });
+    if (revealStates.size === 0 && revealRafId !== null) {
+      cancelAnimationFrame(revealRafId);
+      revealRafId = null;
+    }
+    if (!hasSilentStreamRenderBlocker()) {
+      updateChatStageInPlace({ stickIfNearBottom: !userDetachedScroll, forceStream: true });
+    }
+    syncScrollBottomPill();
+  }
+
+  function tickStreamReveals(nowTs) {
+    revealRafId = null;
+    if (destroyed || pageMode !== 'chat' || revealStates.size === 0) return;
+
+    let anyActive = false;
+    const finishedIds = [];
+
+    for (const [msgId, st] of revealStates.entries()) {
+      const targetLen = st.targetText.length;
+      const dt = Math.max(8, Math.min(48, nowTs - (st.lastFrameAt || nowTs - 16)));
+      st.lastFrameAt = nowTs;
+      const frameScale = dt / 16.67;
+
+      if (st.shownLen < targetLen) {
+        const remaining = targetLen - st.shownLen;
+        let step;
+        if (st.isServerStreaming) {
+          step = Math.max(1, Math.ceil(remaining * 0.24 * frameScale));
+        } else {
+          const minFlow = Math.max(2, Math.ceil(targetLen / 82));
+          step = Math.max(minFlow, Math.ceil((remaining * 0.105 + 1.5) * frameScale));
+        }
+        st.shownLen = safeAdvanceCharLen(st.targetText, st.shownLen, step);
+        const isStillGoing = st.isServerStreaming || st.shownLen < targetLen;
+        patchMessageStreamDom(msgId, st.targetText.slice(0, st.shownLen), { isRevealing: isStillGoing });
+      }
+
+      if (st.shownLen >= targetLen && !st.isServerStreaming) {
+        finishedIds.push(msgId);
+      } else {
+        anyActive = true;
+      }
+    }
+
+    for (const fid of finishedIds) {
+      const st = revealStates.get(fid);
+      revealStates.delete(fid);
+      completedRevealIds.add(fid);
+      sessionRunningMsgIds.delete(fid);
+      if (st) {
+        patchMessageStreamDom(fid, st.targetText, { isRevealing: false });
+      }
+    }
+
+    if (finishedIds.length > 0 && revealStates.size === 0 && !hasSilentStreamRenderBlocker()) {
+      updateChatStageInPlace({ stickIfNearBottom: !userDetachedScroll, forceStream: true });
+    }
+
+    if (anyActive && revealStates.size > 0) {
+      revealRafId = requestAnimationFrame(tickStreamReveals);
+    }
+    syncScrollBottomPill();
+  }
+
+  function feedStreamReveal(msgId, fullText, { isServerStreaming = false } = {}) {
+    if (!msgId || typeof fullText !== 'string') return;
+    const clean = fullText;
+    if (!clean.trim() || isPlaceholderStreamingText(clean)) return;
+
+    const existing = revealStates.get(msgId);
+    if (existing) {
+      existing.targetText = clean;
+      existing.isServerStreaming = Boolean(isServerStreaming);
+      if (existing.shownLen > clean.length) existing.shownLen = clean.length;
+    } else {
+      revealStates.set(msgId, {
+        targetText: clean,
+        shownLen: 0,
+        isServerStreaming: Boolean(isServerStreaming),
+        startedAt: performance.now(),
+        lastFrameAt: performance.now(),
+      });
+    }
+
+    if (revealRafId === null) {
+      revealRafId = requestAnimationFrame(tickStreamReveals);
+    }
+  }
+
   function hasSilentStreamRenderBlocker() {
     const activeEl = document.activeElement;
     const streamElNow = hostEl.querySelector('#acStream');
@@ -2254,6 +2529,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     rooms = rooms.map((r) => (r.id === targetRoomId ? { ...r, unreadCount: 0 } : r));
     if (changed) {
       clearSsePendingTimers();
+      stopStreamRevealEngine({ clearSession: true });
+      stopThinkingClock();
       replyToMessages = [];
       editingHeaderRoomId = '';
       editingHeaderDraftName = '';
@@ -2483,6 +2760,30 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (autoMarkNow) {
           markRoomRead(activeRoomId);
         }
+
+        // Track messages observed running in this session so freshly finished DSH replies stream smoothly
+        for (const m of nextMsgs) {
+          if (m.senderType !== 'agent') continue;
+          if (m.status === 'queued' || m.status === 'running') {
+            sessionRunningMsgIds.add(m.id);
+            completedRevealIds.delete(m.id);
+          } else if (
+            m.status === 'completed' &&
+            sessionRunningMsgIds.has(m.id) &&
+            !completedRevealIds.has(m.id) &&
+            !isPlaceholderStreamingText(m.content)
+          ) {
+            const legacy = extractLegacyPanelSnapshot(m.content || '');
+            const cleanFinal = legacy ? legacy.cleanedContent : m.content || '';
+            if (cleanFinal && cleanFinal.trim()) {
+              feedStreamReveal(m.id, cleanFinal, { isServerStreaming: false });
+            }
+          } else if (m.status !== 'completed') {
+            revealStates.delete(m.id);
+            sessionRunningMsgIds.delete(m.id);
+          }
+        }
+
         messages = nextMsgs;
         activeSubagents = Array.isArray(data.activeSubagents) ? data.activeSubagents : [];
         contextStats = data.contextStats || null;
@@ -6668,39 +6969,84 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 : ''
             }
             ${
-              displayContent
-                ? (() => {
-                    const isStreaming = m.status === 'running' || m.status === 'queued';
-                    const rawStr = String(displayContent || '');
-                    const charLen = rawStr.length;
-                    const lineCount = rawStr ? rawStr.split('\n').length : 0;
-                    const isLong = !isStreaming && (charLen > 850 || lineCount >= 14);
-                    if (!isLong) {
-                      return `<div class="ac-msg-text">${renderMarkdownLite(displayContent, { roles })}</div>`;
-                    }
-                    const charLabel =
-                      charLen >= 1000
-                        ? `${(charLen / 1000).toFixed(1).replace(/\.0$/, '')}k 字`
-                        : `${charLen} 字`;
-                    const metaLabel = lineCount >= 14 ? `约 ${lineCount} 行 · ${charLabel}` : charLabel;
-                    const isExp = expandedLongMsgIds.has(m.id);
-                    return `
-                      <div class="ac-msg-body-collapsible ${isExp ? 'is-expanded' : 'is-collapsed'}" data-long-msg-wrap="${esc(m.id)}">
-                        <div class="ac-msg-text">${renderMarkdownLite(displayContent, { roles })}</div>
-                        <div class="ac-msg-collapse-fade" aria-hidden="true"></div>
+              (() => {
+                const isStreamingStatus = !isUser && (m.status === 'running' || m.status === 'queued');
+                const revealSt = !isUser ? revealStates.get(m.id) : null;
+                const showThinkingStage =
+                  isStreamingStatus &&
+                  !revealSt &&
+                  isPlaceholderStreamingText(displayContent);
+
+                if (showThinkingStage) {
+                  const activeTool = (Array.isArray(m.traces) ? m.traces : [])
+                    .slice()
+                    .reverse()
+                    .find((tr) => !isLifecycleOnlyTrace(tr));
+                  const stageLabel = activeTool
+                    ? `正在执行 ${activeTool.name || activeTool.tool}…`
+                    : m.status === 'queued'
+                      ? '已提交调度，等待执行…'
+                      : '正在思考并组织回答…';
+                  const parsedStart = Date.parse(m.createdAt || '');
+                  const startMs = Number.isFinite(parsedStart) && parsedStart > 0 ? parsedStart : Date.now();
+                  return `
+                    <div class="ac-thinking-stage" data-thinking-msg="${esc(m.id)}" data-started-at="${esc(String(startMs))}">
+                      <div class="ac-thinking-head">
+                        <span class="ac-thinking-orb" aria-hidden="true"></span>
+                        <span class="ac-thinking-label">${esc(stageLabel)}</span>
+                        <span class="ac-thinking-timer mono" data-live-timer="${esc(m.id)}">${esc(fmtLiveThinkingSec(Math.max(0, Date.now() - startMs)))}</span>
                       </div>
-                      <div class="ac-msg-collapse-bar">
-                        <button
-                          type="button"
-                          class="ac-msg-collapse-btn"
-                          data-toggle-long-msg="${esc(m.id)}"
-                          data-long-meta="${esc(metaLabel)}"
-                          aria-expanded="${String(isExp)}"
-                        >${isExp ? '收起正文 ⌃' : `展开全文（${esc(metaLabel)}）⌄`}</button>
-                      </div>
-                    `;
-                  })()
-                : ''
+                      <div class="ac-thinking-bars" aria-hidden="true"><span></span><span></span></div>
+                    </div>
+                  `;
+                }
+
+                if (revealSt) {
+                  const sliceText = revealSt.targetText.slice(0, revealSt.shownLen);
+                  const stillGoing = revealSt.isServerStreaming || revealSt.shownLen < revealSt.targetText.length;
+                  return `
+                    <div class="ac-msg-text ${stillGoing ? 'is-streaming-reveal' : ''}" data-stream-msg-text="${esc(m.id)}">${
+                      stillGoing
+                        ? renderStreamingMarkdownPreview(sliceText, { roles })
+                        : renderMarkdownLite(sliceText, { roles })
+                    }</div>
+                  `;
+                }
+
+                if (!displayContent) return '';
+                const rawStr = String(displayContent || '');
+                const charLen = rawStr.length;
+                const lineCount = rawStr ? rawStr.split('\n').length : 0;
+                const isLong = !isStreamingStatus && (charLen > 850 || lineCount >= 14);
+                if (!isLong) {
+                  return `<div class="ac-msg-text ${isStreamingStatus ? 'is-streaming-reveal' : ''}">${
+                    isStreamingStatus
+                      ? renderStreamingMarkdownPreview(displayContent, { roles })
+                      : renderMarkdownLite(displayContent, { roles })
+                  }</div>`;
+                }
+                const charLabel =
+                  charLen >= 1000
+                    ? `${(charLen / 1000).toFixed(1).replace(/\.0$/, '')}k 字`
+                    : `${charLen} 字`;
+                const metaLabel = lineCount >= 14 ? `约 ${lineCount} 行 · ${charLabel}` : charLabel;
+                const isExp = expandedLongMsgIds.has(m.id);
+                return `
+                  <div class="ac-msg-body-collapsible ${isExp ? 'is-expanded' : 'is-collapsed'}" data-long-msg-wrap="${esc(m.id)}">
+                    <div class="ac-msg-text">${renderMarkdownLite(displayContent, { roles })}</div>
+                    <div class="ac-msg-collapse-fade" aria-hidden="true"></div>
+                  </div>
+                  <div class="ac-msg-collapse-bar">
+                    <button
+                      type="button"
+                      class="ac-msg-collapse-btn"
+                      data-toggle-long-msg="${esc(m.id)}"
+                      data-long-meta="${esc(metaLabel)}"
+                      aria-expanded="${String(isExp)}"
+                    >${isExp ? '收起正文 ⌃' : `展开全文（${esc(metaLabel)}）⌄`}</button>
+                  </div>
+                `;
+              })()
             }
             ${msgAttachmentsHtml}
             ${genUiHtml}
@@ -6737,6 +7083,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               data-reply-time="${esc(fmtClock(m.createdAt))}"
               data-reply-role="${esc(m.roleId || '')}"
             >↩ 引用回复</button>
+            ${
+              !isUser && revealStates.has(m.id) && revealStates.get(m.id).targetText.length > 180
+                ? `<button type="button" class="ac-act-btn ac-skip-reveal-btn" data-finish-reveal="${esc(m.id)}">⚡ 立即显示全部</button>`
+                : ''
+            }
             ${
               !isUser && m.status !== 'running' && m.status !== 'queued'
                 ? `<button type="button" class="ac-act-btn ${['error', 'failed', 'expired'].includes(m.status) ? 'is-retry-primary' : ''}" data-retry-msg="${esc(m.id)}" title="使用当前角色模型重新生成此回答">↻ 重新回答</button>`
@@ -8934,8 +9285,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
           <div id="acSubagentSlot">${subagentBarHtml}</div>
 
-          <div class="ac-stream ${streamAnimCls}" id="acStream" data-room-id="${esc(activeRoomId)}">
-            ${streamInnerHtml}
+          <div class="ac-stream-shell">
+            <div class="ac-stream ${streamAnimCls}" id="acStream" data-room-id="${esc(activeRoomId)}">
+              ${streamInnerHtml}
+            </div>
+            <button type="button" class="ac-scroll-bottom-btn" id="acScrollBottomBtn" aria-label="回到底部">
+              <span class="ac-sb-dot" aria-hidden="true"></span>
+              <span class="ac-sb-arrow" aria-hidden="true">↓</span>
+              <span class="ac-sb-label">回到底部</span>
+            </button>
           </div>
 
           <div id="acActivitySlot">${activityBannerHtml}</div>
@@ -13102,6 +13460,53 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       },
       onCopy: (txt) => copyTextSafe(txt),
     });
+
+    streamEl.querySelectorAll('[data-finish-reveal]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mid = btn.getAttribute('data-finish-reveal') || '';
+        if (mid) finishStreamRevealNow(mid);
+      });
+    });
+
+    streamEl.querySelectorAll('.ac-msg.agent .ac-msg-bubble').forEach((bub) => {
+      if (bub.dataset.dblFinishBound) return;
+      bub.dataset.dblFinishBound = '1';
+      bub.addEventListener('dblclick', () => {
+        const mid = bub.closest('.ac-msg')?.getAttribute('data-msg-id') || '';
+        if (mid && revealStates.has(mid)) {
+          finishStreamRevealNow(mid);
+        }
+      });
+    });
+
+    if (!streamEl.dataset.scrollTrackBound) {
+      streamEl.dataset.scrollTrackBound = '1';
+      streamEl.addEventListener(
+        'scroll',
+        () => {
+          const dist = streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight;
+          userDetachedScroll = dist > 88;
+          syncScrollBottomPill();
+        },
+        { passive: true }
+      );
+    }
+
+    const sbBtn = hostEl.querySelector('#acScrollBottomBtn');
+    if (sbBtn && !sbBtn.dataset.sbBound) {
+      sbBtn.dataset.sbBound = '1';
+      sbBtn.addEventListener('click', () => {
+        const curS = hostEl.querySelector('#acStream');
+        userDetachedScroll = false;
+        if (curS) {
+          curS.scrollTo({ top: curS.scrollHeight, behavior: 'smooth' });
+        }
+        syncScrollBottomPill();
+      });
+    }
+
+    ensureThinkingClockRunning();
+    syncScrollBottomPill();
   }
 
   function updateChatStageInPlace({ scrollBottom = false, stickIfNearBottom = false, forceStream = false } = {}) {
@@ -15299,19 +15704,27 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (ev.type === 'message_delta' && ev.roomId === activeRoomId && ev.messageId) {
       const target = messages.find((m) => m.id === ev.messageId);
       if (target && (target.status === 'queued' || target.status === 'running')) {
+        sessionRunningMsgIds.add(ev.messageId);
         if (typeof ev.content === 'string') target.content = ev.content;
         if (typeof ev.thinkingText === 'string') target.thinkingText = ev.thinkingText;
         if (Array.isArray(ev.traces)) target.traces = ev.traces;
         target.status = 'running';
         if (ev.at) target.updatedAt = ev.at;
-        if (sseDeltaRafId === null) {
+
+        const streamElNow = hostEl.querySelector('#acStream');
+        const bubbleExists = Boolean(
+          streamElNow && streamElNow.querySelector(`.ac-msg[data-msg-id="${CSS.escape(ev.messageId)}"]`)
+        );
+        if (typeof ev.content === 'string' && ev.content && bubbleExists && !hasSilentStreamRenderBlocker()) {
+          feedStreamReveal(ev.messageId, ev.content, { isServerStreaming: true });
+        } else if (sseDeltaRafId === null) {
           sseDeltaRafId = requestAnimationFrame(() => {
             sseDeltaRafId = null;
             if (destroyed || pageMode !== 'chat' || loading) return;
             if (hasSilentStreamRenderBlocker()) return;
             const curStream = hostEl.querySelector('#acStream');
             if (curStream && lastRenderedRoomId === activeRoomId) {
-              updateChatStageInPlace({ stickIfNearBottom: true });
+              updateChatStageInPlace({ stickIfNearBottom: !userDetachedScroll });
             }
           });
         }
@@ -15371,6 +15784,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     activeMcpDrawerRedraw = null;
     stopPolling();
     clearSsePendingTimers();
+    stopStreamRevealEngine({ clearSession: true });
+    stopThinkingClock();
     unbindHostAvatarErr();
     if (typeof unsubStore === 'function') unsubStore();
     hostEl.removeEventListener('compositionstart', onCompStart);
