@@ -10,7 +10,7 @@ import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=202612
 import { closeDrawer, closeModal, confirmAction, esc, fmtRelative, openDrawer, openModal, safeUrl, toast } from '../components.js?v=20261205v9';
 import { ASSISTANT_ROOM_ID, isAssistantRoom, isDmRoom, isSpawnedChannel } from '../state.js?v=20261205v9';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from '../gen-ui.js?v=20261205v9';
-import { mountAssistantBrainPane, mountProactiveSettingsSection } from '../kuro-proactive-ui.js?v=20261206v39';
+import { mountAssistantBrainPane, mountProactiveSettingsSection } from '../kuro-proactive-ui.js?v=20261206v43';
 
 export function renderHashLabel(text, { tone = '', prefix = '#', extraCls = '' } = {}) {
   const clean = String(text || '').replace(/^#\s*/, '').trim();
@@ -66,6 +66,7 @@ const AC_ICONS = Object.freeze({
   sliders: `<svg class="ac-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/></svg>`,
   download: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>`,
   panelRight: `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>`,
+  panelLeft: `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>`,
   search: `<svg class="ac-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>`,
   check: `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5 9.8 17.5 19.5 7"/></svg>`,
   hardDrive: `<svg class="ac-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" x2="2" y1="12" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" x2="6.01" y1="16" y2="16"/><line x1="10" x2="10.01" y1="16" y2="16"/></svg>`,
@@ -2359,6 +2360,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   // Multi-session switcher & Archive popover state (assistant & dm)
   let sessionPopOpen = false;
+  let sessionRailCollapsed = false;
   let sessionPopTab = 'active'; // 'active' | 'archived'
   let sessionPopFilter = '';
   let sessionPopLoading = false;
@@ -5487,13 +5489,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               const preview = String(s.lastMessagePreview || '').replace(/\s+/g, ' ').trim();
               const msgCnt = Math.max(0, Number(s.messageCount || 0));
               const relTime = fmtRelative(s.updatedAt || s.createdAt);
+              const isForked = s.origin === 'fork';
               return `
                 <div class="ac-sess-row ${isCur ? 'is-current' : ''} ${s.archived ? 'is-archived' : ''}" data-sess-row-id="${esc(s.id)}">
-                  <button type="button" class="ac-sess-row-main" data-select-session="${esc(s.id)}">
+                  <button type="button" class="ac-sess-row-main" data-select-session="${esc(s.id)}" title="${esc(title)}">
                     <div class="ac-sess-row-top">
+                      ${isForked ? `<span class="ac-sess-fork-ico" title="分支会话">${AC_ICONS.gitBranch}</span>` : ''}
                       <span class="ac-sess-row-title">${esc(title)}</span>
-                      ${isCur ? '<span class="ac-pill blue">当前</span>' : ''}
-                      ${s.archived ? '<span class="ac-pill warn">已归档</span>' : ''}
+                      ${s.archived ? '<span class="ac-pill warn">归档</span>' : ''}
                     </div>
                     <div class="ac-sess-row-meta">
                       <span class="mono">${msgCnt} 条</span>
@@ -5503,12 +5506,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                     <div class="ac-sess-row-preview">${esc(preview || '暂无消息')}</div>
                   </button>
                   <div class="ac-sess-row-actions">
-                    <button type="button" class="ac-sess-act-btn" data-rename-session="${esc(s.id)}" title="重命名会话" aria-label="重命名会话">✎</button>
-                    <button type="button" class="ac-sess-act-btn" data-toggle-archive-session="${esc(s.id)}" data-next-archived="${s.archived ? '0' : '1'}" title="${s.archived ? '恢复为活跃会话' : '归档会话'}" aria-label="${s.archived ? '恢复为活跃会话' : '归档会话'}">${s.archived ? '↩' : '📦'}</button>
+                    <button type="button" class="ac-sess-act-btn" data-rename-session="${esc(s.id)}" title="重命名会话" aria-label="重命名会话">${AC_ICONS.pencil}</button>
+                    <button type="button" class="ac-sess-act-btn" data-toggle-archive-session="${esc(s.id)}" data-next-archived="${s.archived ? '0' : '1'}" title="${s.archived ? '恢复为活跃会话' : '归档会话'}" aria-label="${s.archived ? '恢复为活跃会话' : '归档会话'}">${s.archived ? AC_ICONS.reply : AC_ICONS.archive}</button>
                     ${
                       isMainProtected
                         ? ''
-                        : `<button type="button" class="ac-sess-act-btn is-danger" data-delete-session="${esc(s.id)}" title="删除会话" aria-label="删除会话">🗑</button>`
+                        : `<button type="button" class="ac-sess-act-btn is-danger" data-delete-session="${esc(s.id)}" title="删除会话" aria-label="删除会话">${AC_ICONS.trash}</button>`
                     }
                   </div>
                 </div>
@@ -5601,6 +5604,24 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   }
 
   function syncSessionPopoverInPlace({ preserveFilterFocus = false, filterCaret = null } = {}) {
+    const railBody = hostEl.querySelector('#acSessionRailBody');
+    if (railBody) {
+      railBody.innerHTML = renderSessionPopoverInnerHtml();
+      bindSessionPopoverEvents(railBody);
+      if (preserveFilterFocus) {
+        const inp = railBody.querySelector('#acSessionFilterInput');
+        if (inp) {
+          inp.focus();
+          if (typeof filterCaret === 'number') {
+            try {
+              inp.setSelectionRange(filterCaret, filterCaret);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+    }
     const popEl = hostEl.querySelector('#acSessionPop');
     const triggerBtn = hostEl.querySelector('#acBtnSessionSwitch');
     if (triggerBtn) {
@@ -5612,19 +5633,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (!sessionPopOpen) return;
     popEl.innerHTML = renderSessionPopoverInnerHtml();
     bindSessionPopoverEvents(popEl);
-    if (preserveFilterFocus) {
-      const inp = popEl.querySelector('#acSessionFilterInput');
-      if (inp) {
-        inp.focus();
-        if (typeof filterCaret === 'number') {
-          try {
-            inp.setSelectionRange(filterCaret, filterCaret);
-          } catch {
-            // ignore
-          }
-        }
-      }
-    }
   }
 
   function toggleSessionPopover(forceState = null) {
@@ -6695,7 +6703,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const msgCount = Number(res?.forkedMessageCount || 0);
       if (forkedRoom?.id) {
         rooms = normalizeRoomsList([forkedRoom, ...rooms.filter((r) => r.id !== forkedRoom.id)]);
-        await switchToRoom(forkedRoom.id, { focusComposer: true });
+        await selectChannelInPlace(forkedRoom.id, { focusComposer: true, roomObj: forkedRoom });
+        fetchSessionsForCurrentGroup({ silent: true });
         toast(`已从此消息分叉新会话（保留 ${msgCount} 条上下文）`, 'ok');
       } else {
         toast('已分叉新会话', 'ok');
@@ -11895,21 +11904,32 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         `
         : '';
 
+    const sessionRailToggleBtnHtml =
+      inAssistant || inDm
+        ? `
+          <button
+            type="button"
+            class="ac-btn subtle sm ac-stage-ico-btn ac-session-rail-toggle ${sessionRailCollapsed ? 'is-collapsed' : 'is-open'}"
+            id="acBtnToggleSessionRail"
+            title="${sessionRailCollapsed ? '展开左侧会话列表' : '收起左侧会话列表'}"
+            aria-label="${sessionRailCollapsed ? '展开左侧会话列表' : '收起左侧会话列表'}"
+          >${AC_ICONS.panelLeft}</button>
+        `
+        : '';
+
     const stageHeadHtml = inAssistant
       ? `
         <div class="ac-pane-head ac-stage-head is-assistant">
           <div class="ac-stage-head-left">
+            ${sessionRailToggleBtnHtml}
             ${renderRoleAvatar({ id: 'chief', name: '小黑', avatar: 'chief' }, '')}
             <div class="ac-pane-title">
               <span class="ac-stage-role-lbl">✦ 小黑</span>
-              ${sessionSwitcherBtnHtml}
               ${renderRoleModelPillHtml(chiefRoleObj)}
             </div>
           </div>
           <div class="ac-stage-ctx-slot" id="acStageCtxSlot">${stageCtxStripHtml}</div>
           <div class="ac-stage-head-actions">
-            ${sessionActionBtnsHtml}
-            <span class="ac-stage-act-sep" aria-hidden="true"></span>
             ${renderStageRightToolsHtml()}
           </div>
         </div>
@@ -11918,16 +11938,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         ? `
         <div class="ac-pane-head ac-stage-head is-dm">
           <div class="ac-stage-head-left">
+            ${sessionRailToggleBtnHtml}
             ${renderRoleAvatar(dmRole, '')}
             <div class="ac-pane-title">
               <span class="ac-stage-role-lbl">${esc(dmRole?.name || room?.name || '角色')}</span>
-              ${sessionSwitcherBtnHtml}
               ${renderRoleModelPillHtml(dmRole)}
             </div>
           </div>
           <div class="ac-stage-ctx-slot" id="acStageCtxSlot">${stageCtxStripHtml}</div>
           <div class="ac-stage-head-actions">
-            ${sessionActionBtnsHtml}
             <button type="button" class="ac-btn subtle sm" data-goto-role-settings="${esc(dmRole?.id || '')}">角色配置 ↗</button>
             <span class="ac-stage-act-sep" aria-hidden="true"></span>
             ${renderStageRightToolsHtml()}
@@ -11990,9 +12009,36 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     roomSwapAnimPending = false;
     rightPaneAnimPending = false;
 
+    const showSessionRail = Boolean(inAssistant || inDm);
+    const sessionRailHtml = showSessionRail
+      ? `
+        <aside
+          class="ac-pane ac-pane-sessions ${sessionRailCollapsed ? 'is-collapsed' : ''}"
+          id="acSessionRail"
+          aria-label="会话列表"
+          aria-hidden="${sessionRailCollapsed ? 'true' : 'false'}"
+        >
+          <div class="ac-pane-head ac-session-rail-head">
+            <span class="ac-session-rail-title">${esc(inAssistant ? '小黑会话' : `${dmRole?.name || '角色'}会话`)}</span>
+            <button
+              type="button"
+              class="ac-btn subtle sm ac-stage-ico-btn"
+              id="acBtnCollapseSessionRail"
+              title="收起会话列表"
+              aria-label="收起会话列表"
+            >${AC_ICONS.panelLeft}</button>
+          </div>
+          <div class="ac-session-rail-body" id="acSessionRailBody">
+            ${renderSessionPopoverInnerHtml()}
+          </div>
+        </aside>
+      `
+      : '';
+
     return `
-      <div class="ac-workbench ac-workbench-2col ${inspectorCollapsed ? 'inspector-collapsed is-right-collapsed' : ''}">
-        <!-- Main Conversation Stage (No Nested Left Room Column, No Redundant Role Strip!) -->
+      <div class="ac-workbench ac-workbench-2col ${showSessionRail ? 'has-session-rail' : ''} ${showSessionRail && sessionRailCollapsed ? 'is-session-rail-collapsed' : ''} ${inspectorCollapsed ? 'inspector-collapsed is-right-collapsed' : ''}">
+        ${sessionRailHtml}
+        <!-- Main Conversation Stage -->
         <section class="ac-pane ac-pane-chat">
           ${stageHeadHtml}
 
@@ -18350,6 +18396,34 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (!rm) return;
       handleArchiveSession(rm.id, false);
     });
+
+    const toggleSessionRail = () => {
+      sessionRailCollapsed = !sessionRailCollapsed;
+      const wb = hostEl.querySelector('.ac-workbench');
+      const rail = hostEl.querySelector('#acSessionRail');
+      const btn = hostEl.querySelector('#acBtnToggleSessionRail');
+      if (wb) wb.classList.toggle('is-session-rail-collapsed', sessionRailCollapsed);
+      if (rail) {
+        rail.classList.toggle('is-collapsed', sessionRailCollapsed);
+        rail.setAttribute('aria-hidden', String(sessionRailCollapsed));
+      }
+      if (btn) {
+        btn.classList.toggle('is-collapsed', sessionRailCollapsed);
+        btn.classList.toggle('is-open', !sessionRailCollapsed);
+        btn.title = sessionRailCollapsed ? '展开左侧会话列表' : '收起左侧会话列表';
+      }
+    };
+    hostEl.querySelector('#acBtnToggleSessionRail')?.addEventListener('click', toggleSessionRail);
+    hostEl.querySelector('#acBtnCollapseSessionRail')?.addEventListener('click', toggleSessionRail);
+
+    const sessionRailBodyEl = hostEl.querySelector('#acSessionRailBody');
+    if (sessionRailBodyEl) {
+      bindSessionPopoverEvents(sessionRailBodyEl);
+      const curGroupId = getRoomSessionGroupId(activeRoom());
+      if (curGroupId && sessionPopData.groupId !== curGroupId && !sessionPopLoading) {
+        fetchSessionsForCurrentGroup({ silent: true });
+      }
+    }
 
     if (sessionPopOpen) {
       bindSessionPopoverEvents(hostEl.querySelector('#acSessionPop'));

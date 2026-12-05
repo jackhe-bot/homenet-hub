@@ -19744,3 +19744,280 @@ select.ac-input option {
   background: rgba(16, 185, 129, 0.16);
   border-color: rgba(52, 211, 153, 0.3);
 }
+
+
+/* ============================================================================
+ * Dedicated Collapsible Left Session Rail inside Chat Workbench (DM & Assistant)
+ * ============================================================================ */
+.ac-workbench.ac-workbench-2col.has-session-rail {
+  grid-template-columns: 232px minmax(0, 1fr) 328px;
+}
+
+.ac-workbench.ac-workbench-2col.has-session-rail.inspector-collapsed {
+  grid-template-columns: 232px minmax(0, 1fr) 0px;
+}
+
+.ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed {
+  grid-template-columns: 0px minmax(0, 1fr) 328px;
+}
+
+.ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed.inspector-collapsed {
+  grid-template-columns: 0px minmax(0, 1fr) 0px;
+}
+
+.ac-pane-sessions {
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: opacity 0.18s ease, border-width 0.18s ease, margin 0.18s ease;
+}
+
+.ac-workbench.is-session-rail-collapsed .ac-pane-sessions {
+  opacity: 0;
+  pointer-events: none;
+  border-width: 0;
+  margin-right: -12px;
+}
+
+.ac-session-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--ios-divider);
+  flex-shrink: 0;
+}
+
+.ac-session-rail-title {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text-primary, #0f172a);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ac-session-rail-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: 10px;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.ac-session-rail-body .ac-sess-pop-head {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 0;
+  border: none;
+}
+
+.ac-session-rail-body .ac-sess-pop-head .ac-btn.primary {
+  width: 100%;
+  justify-content: center;
+}
+
+.ac-session-rail-body .ac-sess-pop-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.045);
+}
+
+.ac-session-rail-body .ac-sess-tab {
+  border: none;
+  background: transparent;
+  border-radius: 8px;
+  padding: 5px 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted, #64748b);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ac-session-rail-body .ac-sess-tab.active {
+  background: #fff;
+  color: var(--text-primary, #0f172a);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.ac-session-rail-body .ac-sess-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 2px;
+}
+
+.ac-session-rail-body .ac-sess-row {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  border-radius: 11px;
+  border: 1px solid transparent;
+  background: transparent;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.ac-session-rail-body .ac-sess-row:hover {
+  background: rgba(15, 23, 42, 0.04);
+}
+
+.ac-session-rail-body .ac-sess-row.is-current {
+  background: rgba(37, 99, 235, 0.09);
+  border-color: rgba(37, 99, 235, 0.22);
+}
+
+.ac-session-rail-body .ac-sess-row-main {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: 8px 9px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ac-session-rail-body .ac-sess-row-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ac-sess-fork-ico {
+  display: inline-flex;
+  color: var(--accent, #2563eb);
+  flex-shrink: 0;
+}
+
+.ac-session-rail-body .ac-sess-row-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary, #0f172a);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ac-session-rail-body .ac-sess-row.is-current .ac-sess-row-title {
+  color: var(--accent, #2563eb);
+}
+
+.ac-session-rail-body .ac-sess-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--text-muted, #94a3b8);
+}
+
+.ac-session-rail-body .ac-sess-row-preview {
+  font-size: 11px;
+  color: var(--text-muted, #64748b);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ac-session-rail-body .ac-sess-row-actions {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+
+.ac-session-rail-body .ac-sess-row:hover .ac-sess-row-actions,
+.ac-session-rail-body .ac-sess-row:focus-within .ac-sess-row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.ac-session-rail-body .ac-sess-act-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted, #64748b);
+  cursor: pointer;
+}
+
+.ac-session-rail-body .ac-sess-act-btn:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--text-primary, #0f172a);
+}
+
+.ac-session-rail-body .ac-sess-act-btn.is-danger:hover {
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+}
+
+[data-theme='dark'] .ac-session-rail-body .ac-sess-pop-tabs {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+[data-theme='dark'] .ac-session-rail-body .ac-sess-tab.active {
+  background: rgba(255, 255, 255, 0.14);
+  color: #f8fafc;
+}
+
+[data-theme='dark'] .ac-session-rail-body .ac-sess-row.is-current {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: rgba(96, 165, 250, 0.35);
+}
+
+[data-theme='dark'] .ac-session-rail-body .ac-sess-row-actions {
+  background: rgba(15, 23, 42, 0.92);
+}
+
+@media (max-width: 1200px) {
+  .ac-workbench.ac-workbench-2col.has-session-rail {
+    grid-template-columns: 204px minmax(0, 1fr) 268px;
+  }
+  .ac-workbench.ac-workbench-2col.has-session-rail.inspector-collapsed {
+    grid-template-columns: 204px minmax(0, 1fr) 0px;
+  }
+}
+
+@media (max-width: 960px) {
+  .ac-workbench.ac-workbench-2col.has-session-rail,
+  .ac-workbench.ac-workbench-2col.has-session-rail.inspector-collapsed,
+  .ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed {
+    grid-template-columns: 1fr;
+  }
+  .ac-workbench.is-session-rail-collapsed .ac-pane-sessions {
+    display: none;
+    margin-right: 0;
+  }
+  .ac-pane-sessions {
+    max-height: 220px;
+  }
+}
