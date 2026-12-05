@@ -107,6 +107,22 @@ test('clipTextUtf8 preserves head and tail within byte budget & parseRelaxedJson
 
   assert.equal(selectAcpTier('hi', { isAuxTask: true }).thoughtLevel, 'low');
   assert.equal(selectAcpTier('请做一次完整的系统架构与根因深度分析').tier, 'deep');
+
+  // Chief / 主助理小黑 floor: never drops below gemini-4-neon + high even on short greetings
+  const chiefShort = selectAcpTier('你好', { roleId: 'chief' });
+  assert.equal(chiefShort.tier, 'default');
+  assert.equal(chiefShort.model, 'gemini-4-neon');
+  assert.equal(chiefShort.thoughtLevel, 'high');
+
+  const chiefDeep = selectAcpTier('请做一次完整的系统架构与根因深度分析', { roleId: 'chief' });
+  assert.equal(chiefDeep.tier, 'deep');
+  assert.equal(chiefDeep.model, 'gemini-4-carbon');
+  assert.equal(chiefDeep.thoughtLevel, 'high');
+
+  const chiefAux = selectAcpTier('你好', { isAuxTask: true, roleId: 'chief' });
+  assert.equal(chiefAux.tier, 'fast');
+  assert.equal(chiefAux.model, 'gemini-4-hydrogen');
+  assert.equal(chiefAux.thoughtLevel, 'low');
 });
 
 test('AcpPoolManager: sessionPool reuse, incremental delta, skip redundant config RPC, xhigh downgrade, cancel & dispatch fence', async () => {

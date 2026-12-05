@@ -6,9 +6,9 @@
  *   同角色多子代理并发、飞书式消息引用回复、OpenBot 风格耗时/上下文/工具/审批/EGM 展示
  */
 
-import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=20261205v2';
-import { closeModal, esc, fmtRelative, openModal, safeUrl, toast } from '../components.js?v=20261205v2';
-import { ASSISTANT_ROOM_ID, isAssistantRoom, isSpawnedChannel } from '../state.js?v=20261205v2';
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=20261205v3';
+import { closeModal, esc, fmtRelative, openModal, safeUrl, toast } from '../components.js?v=20261205v3';
+import { ASSISTANT_ROOM_ID, isAssistantRoom, isSpawnedChannel } from '../state.js?v=20261205v3';
 
 const TONE_CLASS = {
   blue: 'ac-tone-blue',
@@ -772,6 +772,51 @@ function renderGeminiRingTile(label, bucket, gradId) {
   `;
 }
 
+const COMPOSER_SKILLS = Object.freeze([
+  {
+    id: 'inspect',
+    cmd: '/巡检',
+    label: '全网健康快检',
+    desc: '汇总 PVE、VPS 节点、Mesh 组网与反代证书实时状态',
+    teamEgm: false,
+  },
+  {
+    id: 'pve',
+    cmd: '/PVE',
+    label: '宿主机与虚拟机检查',
+    desc: '检查 PVE 宿主机负载、VM/LXC 运行状态与存储池水位',
+    teamEgm: false,
+  },
+  {
+    id: 'ssl',
+    cmd: '/反代证书',
+    label: 'OpenLucky 与 SSL 核查',
+    desc: '核查站点反代规则、公网/内网配对及 SSL 证书到期时间',
+    teamEgm: false,
+  },
+  {
+    id: 'waf',
+    cmd: '/WAF日志',
+    label: '安全异常排查',
+    desc: '排查近 24h WAF 拦截、反代 5xx 异常与高频攻击源 IP',
+    teamEgm: false,
+  },
+  {
+    id: 'note',
+    cmd: '/随手记',
+    label: '快速记录随手记',
+    desc: '将下方内容整理归档到「个人空间 → 随手记」',
+    teamEgm: false,
+  },
+  {
+    id: 'team-egm',
+    cmd: '/团队审核',
+    label: '多角色 + EGM 复核',
+    desc: '拉起多角色协同拆解，并开启 EGM 双路独立审核复核',
+    teamEgm: true,
+  },
+]);
+
 export function renderMarkdownLite(raw) {
   const text = String(raw || '');
   const blocks = text.split(/```([\s\S]*?)```/g);
@@ -783,11 +828,25 @@ export function renderMarkdownLite(raw) {
       const body = lines.length > 1 ? lines.slice(1).join('\n') : blocks[i];
       out += `<div class="ac-code-block"><div class="ac-code-head"><span class="mono">${esc(lang)}</span><button type="button" class="ac-btn subtle sm ac-code-copy-btn" data-ac-copy="${esc(body)}">复制</button></div><pre class="ac-code">${esc(body)}</pre></div>`;
     } else {
-      const escaped = esc(blocks[i])
-        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-        .replace(/`([^`]+)`/g, '<code class="ac-inline-code">$1</code>')
-        .replace(/(@[\u4e00-\u9fa5A-Za-z0-9_-]+)/g, '<span class="ac-mention">$1</span>');
-      const lines = escaped.split('\n');
+      const inlineParts = blocks[i].split(/(`[^`]+`)/g);
+      const renderedText = inlineParts
+        .map((part) => {
+          if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
+            return `<code class="ac-inline-code">${esc(part.slice(1, -1))}</code>`;
+          }
+          return esc(part)
+            .replace(
+              /(^|[\s(（【\[,，。！？:：;；])@([\u4e00-\u9fa5A-Za-z0-9_-]{1,20})/g,
+              '$1<span class="ac-inline-label is-mention">@$2</span>'
+            )
+            .replace(
+              /(^|[\s(（])(\/(?:巡检|PVE|反代证书|WAF日志|随手记|团队审核|[a-zA-Z][\w-]{1,24}))(?=$|[\s)），。！？,;:：])/g,
+              '$1<span class="ac-inline-label is-skill">✦ $2</span>'
+            )
+            .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+        })
+        .join('');
+      const lines = renderedText.split('\n');
       let inUl = false;
       for (const line of lines) {
         if (/^[-•]\s+/.test(line)) {
@@ -865,6 +924,188 @@ export async function patchChannelRoom(roomId, patch) {
     }
     throw err;
   }
+}
+
+const PANEL_TONES = new Set(['blue', 'indigo', 'teal', 'ok', 'warn', 'danger']);
+
+function normalizePanelTone(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'green' || s === 'success') return 'ok';
+  if (s === 'amber' || s === 'warning' || s === 'yellow') return 'warn';
+  if (s === 'red' || s === 'error' || s === 'critical') return 'danger';
+  if (s === 'purple' || s === 'violet') return 'indigo';
+  if (s === 'cyan') return 'teal';
+  return PANEL_TONES.has(s) ? s : 'blue';
+}
+
+export function extractLegacyPanelSnapshot(rawContent) {
+  const text = String(rawContent || '');
+  const markerRe = /(?:^|\n)📊\s*(?:\*\*)?实时面板数据快照(?:\*\*)?[:：]?\s*\n/;
+  const match = text.match(markerRe);
+  if (!match || typeof match.index !== 'number') {
+    return { cleanedContent: text, fallbackCards: [] };
+  }
+
+  const before = text.slice(0, match.index).trimEnd();
+  const afterStart = match.index + match[0].length;
+  const rest = text.slice(afterStart);
+  const restLines = rest.split('\n');
+  const snapLines = [];
+  let consumeCount = 0;
+
+  for (let i = 0; i < restLines.length; i += 1) {
+    const line = restLines[i];
+    const trimmed = line.trim();
+    if (!trimmed) {
+      if (snapLines.length > 0) {
+        consumeCount = i + 1;
+        break;
+      }
+      consumeCount = i + 1;
+      continue;
+    }
+    if (/^[-•*]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed)) {
+      snapLines.push(trimmed.replace(/^(?:[-•*]|\d+\.)\s+/, ''));
+      consumeCount = i + 1;
+    } else if (snapLines.length === 0 && trimmed.length <= 120 && /[:：]/.test(trimmed)) {
+      snapLines.push(trimmed);
+      consumeCount = i + 1;
+    } else {
+      break;
+    }
+  }
+
+  if (snapLines.length === 0) {
+    return { cleanedContent: text, fallbackCards: [] };
+  }
+
+  const trailing = restLines.slice(consumeCount).join('\n').trimStart();
+  const cleanedContent = [before, trailing].filter(Boolean).join('\n\n').trim();
+
+  const kpis = [];
+  const items = [];
+  for (const rawLine of snapLines) {
+    const cleanLine = rawLine.replace(/\*\*/g, '').replace(/`/g, '').trim();
+    const pair = cleanLine.match(/^([^:：]{1,22})[:：]\s*(.+)$/);
+    if (pair && kpis.length < 4 && pair[2].length <= 16) {
+      const lbl = pair[1].trim();
+      const val = pair[2].trim();
+      const lower = `${lbl} ${val}`.toLowerCase();
+      const isZeroAlert = /^0(?:\s*(?:项|条|个|次|台))?$/.test(val);
+      const tone = isZeroAlert
+        ? 'ok'
+        : /异常|告警|失败|离线|错误|拦截|危|danger|error/.test(lower)
+          ? 'warn'
+          : /正常|在线|健康|通过|running|ok/.test(lower)
+            ? 'ok'
+            : 'blue';
+      kpis.push({ label: lbl, value: val, sub: '', tone });
+    } else if (items.length < 5) {
+      if (pair) {
+        items.push({ name: pair[1].trim(), meta: pair[2].trim(), status: '', tone: 'blue' });
+      } else {
+        items.push({ name: cleanLine, meta: '', status: '', tone: 'blue' });
+      }
+    }
+  }
+
+  if (!kpis.length && !items.length) {
+    return { cleanedContent: text, fallbackCards: [] };
+  }
+
+  return {
+    cleanedContent,
+    fallbackCards: [
+      {
+        view: 'home',
+        title: '实时面板数据快照',
+        badge: '面板快照',
+        tone: 'blue',
+        kpis,
+        items,
+        foot: '来自历史消息的实时数据快照',
+        actionLabel: '查看首页 ↗',
+        actionView: 'home',
+      },
+    ],
+  };
+}
+
+export function renderPanelCardsHtml(panelCards, { compact = false } = {}) {
+  if (!Array.isArray(panelCards) || panelCards.length === 0) return '';
+  const cardsHtml = panelCards
+    .filter((c) => c && typeof c === 'object')
+    .map((card) => {
+      const tone = normalizePanelTone(card.tone);
+      const kpis = Array.isArray(card.kpis) ? card.kpis.slice(0, 6) : [];
+      const items = Array.isArray(card.items) ? card.items.slice(0, 5) : [];
+      const actionView = String(card.actionView || card.view || '').trim();
+      const actionLabel = String(card.actionLabel || '查看面板 ↗').trim();
+
+      const kpisHtml = kpis.length
+        ? `
+          <div class="ac-panel-kpis">
+            ${kpis
+              .map((kpi) => {
+                const kt = normalizePanelTone(kpi?.tone || tone);
+                return `
+                  <div class="ac-panel-kpi tone-${esc(kt)}">
+                    <span class="ac-panel-kpi-label">${esc(kpi?.label || '')}</span>
+                    <span class="ac-panel-kpi-val mono">${esc(String(kpi?.value ?? '—'))}</span>
+                    ${kpi?.sub ? `<span class="ac-panel-kpi-sub">${esc(kpi.sub)}</span>` : ''}
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        `
+        : '';
+
+      const itemsHtml = items.length
+        ? `
+          <div class="ac-panel-items">
+            ${items
+              .map((it) => {
+                const itTone = normalizePanelTone(it?.tone || 'blue');
+                return `
+                  <div class="ac-panel-item">
+                    <div class="ac-panel-item-main">
+                      <span class="ac-panel-item-name">${esc(it?.name || '')}</span>
+                      ${it?.meta ? `<span class="ac-panel-item-meta">${esc(it.meta)}</span>` : ''}
+                    </div>
+                    ${it?.status ? `<span class="ac-pill ${esc(itTone)} ac-panel-item-st">${esc(it.status)}</span>` : ''}
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        `
+        : '';
+
+      return `
+        <div class="ac-panel-card tone-${esc(tone)}" data-panel-view="${esc(card.view || '')}">
+          <div class="ac-panel-head">
+            <div class="ac-panel-head-left">
+              <span class="ac-panel-dot tone-${esc(tone)}" aria-hidden="true"></span>
+              <strong class="ac-panel-title">${esc(card.title || '实时面板摘要')}</strong>
+              ${card.badge ? `<span class="ac-pill ${esc(tone)}">${esc(card.badge)}</span>` : ''}
+            </div>
+            ${
+              actionView
+                ? `<button type="button" class="ac-panel-jump" data-panel-nav-view="${esc(actionView)}">${esc(actionLabel)}</button>`
+                : ''
+            }
+          </div>
+          ${kpisHtml}
+          ${itemsHtml}
+          ${card.foot ? `<div class="ac-panel-foot">${esc(card.foot)}</div>` : ''}
+        </div>
+      `;
+    })
+    .join('');
+
+  if (!cardsHtml) return '';
+  return `<div class="ac-panel-cards ${compact ? 'is-compact' : ''}">${cardsHtml}</div>`;
 }
 
 export function renderSpawnedChannelCardHtml(
@@ -1003,6 +1244,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           ? 'settings'
           : 'chat';
   let settingsSection = 'all'; // 'dsh' | 'mcp' | 'all'
+  let focusedRoleId = '';
+  let returnRoomId = '';
+  let roleDetailDraft = null;
+  let roleDetailAvatarGroup = '全部';
+  let roleDetailSaving = false;
   let openRoleAvatarPickerId = '';
   let inlineAvatarGroup = '全部';
   let savingRoleAvatarId = '';
@@ -1013,7 +1259,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let pendingOpenCreateRole = false;
   let pendingOpenCreateChannel = false;
 
-  let rightTab = 'members'; // members | steward | artifacts
+  let rightTab = 'tasks'; // tasks | artifacts | members
   let inspectorCollapsed = false;
   let ctxPopoverOpen = false;
   let composerText = '';
@@ -1025,6 +1271,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let mentionOpen = false;
   let mentionIdx = 0;
   let mentionCandidates = [];
+  let selectedMentionRoleIds = [];
+  let selectedSkillIds = [];
+  let skillMenuOpen = false;
+  let skillMenuIdx = 0;
+  let skillCandidates = [...COMPOSER_SKILLS];
   let openTraceIds = new Set();
   let isImeComposing = false;
 
@@ -1086,6 +1337,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let loadError = '';
   let config = null;
   let connection = null;
+  let aiEngineStatus = null;
   let roles = [];
   let models = [];
   let rooms = [];
@@ -1253,6 +1505,17 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         touched = true;
       } else if (rp.openDrawer === 'connection') {
         settingsSection = 'dsh';
+        touched = true;
+      }
+      if (rp.focusRoleId) {
+        focusedRoleId = String(rp.focusRoleId);
+        roleDetailDraft = null;
+        roleDetailAvatarGroup = '全部';
+        settingsSection = 'dsh';
+        touched = true;
+      }
+      if (rp.returnRoomId) {
+        returnRoomId = String(rp.returnRoomId);
         touched = true;
       }
     }
@@ -1447,6 +1710,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       editingHeaderDraftName = '';
       editingSpawnCardKey = '';
       forceSpawnChannel = false;
+      selectedMentionRoleIds = [];
+      selectedSkillIds = [];
+      mentionOpen = false;
+      skillMenuOpen = false;
       broadcastChannelsSync('agent-chat');
       await fetchRoomMessages({ silent: false, scrollBottom: !jumpMsgId });
       schedulePoll();
@@ -1529,6 +1796,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (destroyed) return;
       config = data.config || {};
       connection = data.connection || { mode: 'demo', connected: false };
+      aiEngineStatus = data.aiEngineStatus || null;
+      if (aiEngineStatus && ctx?.store) {
+        ctx.store.set({ aiEngineStatus });
+      }
       roles = Array.isArray(data.roles) ? data.roles : [];
       models = Array.isArray(data.models) ? data.models : [];
       rooms = normalizeRoomsList(data.rooms);
@@ -1638,6 +1909,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           hasOpenDropdown ||
           ctxPopoverOpen ||
           mentionOpen ||
+          skillMenuOpen ||
           isImeComposing ||
           Boolean(editingHeaderRoomId) ||
           Boolean(editingSpawnCardKey)
@@ -1662,14 +1934,163 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   }
 
+  function findRoleByHandle(rawHandle) {
+    const clean = String(rawHandle || '').replace(/^@/, '').trim().toLowerCase();
+    if (!clean) return null;
+    return (
+      roles.find((r) => String(r.id || '').toLowerCase() === clean) ||
+      roles.find((r) => String(r.name || '').toLowerCase() === clean) ||
+      null
+    );
+  }
+
+  function getComposerActiveRoles() {
+    const rMap = roleMap();
+    const ids = [];
+    const seen = new Set();
+    for (const rid of selectedMentionRoleIds) {
+      if (rid && !seen.has(rid) && rMap.has(rid)) {
+        seen.add(rid);
+        ids.push(rid);
+      }
+    }
+    const inlineMatches = composerText.matchAll(/(?:^|[\s(（【\[,，。！？:：;；])@([\u4e00-\u9fa5A-Za-z0-9_-]{1,20})/g);
+    for (const m of inlineMatches) {
+      const found = findRoleByHandle(m[1]);
+      if (found && !seen.has(found.id)) {
+        seen.add(found.id);
+        ids.push(found.id);
+      }
+    }
+    return ids.map((id) => rMap.get(id)).filter(Boolean);
+  }
+
+  function getComposerActiveSkills() {
+    const seen = new Set();
+    const out = [];
+    for (const sid of selectedSkillIds) {
+      const sk = COMPOSER_SKILLS.find((x) => x.id === sid);
+      if (sk && !seen.has(sk.id)) {
+        seen.add(sk.id);
+        out.push(sk);
+      }
+    }
+    const inlineMatches = composerText.matchAll(/(?:^|[\s(（])(\/(?:巡检|PVE|反代证书|WAF日志|随手记|团队审核))(?=$|[\s)），。！？,;:：])/g);
+    for (const m of inlineMatches) {
+      const sk = COMPOSER_SKILLS.find((x) => x.cmd === m[1]);
+      if (sk && !seen.has(sk.id)) {
+        seen.add(sk.id);
+        out.push(sk);
+      }
+    }
+    return out;
+  }
+
+  function renderComposerLabelsInnerHtml() {
+    const activeRoleObjs = getComposerActiveRoles();
+    const activeSkillObjs = getComposerActiveSkills();
+    if (!activeRoleObjs.length && !activeSkillObjs.length) return '';
+    const roleChips = activeRoleObjs
+      .map(
+        (r) => `
+          <span class="ac-token-label is-mention" data-label-role-id="${esc(r.id)}">
+            <span class="ac-token-label-av">${renderRoleAvatar(r, 'xs')}</span>
+            <span>@${esc(r.name)}</span>
+            <button type="button" class="ac-token-label-x" data-remove-mention-role="${esc(r.id)}" aria-label="移除 @${esc(r.name)}">✕</button>
+          </span>
+        `
+      )
+      .join('');
+    const skillChips = activeSkillObjs
+      .map(
+        (sk) => `
+          <span class="ac-token-label is-skill" data-label-skill-id="${esc(sk.id)}" title="${esc(sk.desc)}">
+            <span>✦ ${esc(sk.cmd)}</span>
+            <span class="ac-token-label-sub">${esc(sk.label)}</span>
+            <button type="button" class="ac-token-label-x" data-remove-skill="${esc(sk.id)}" aria-label="移除 ${esc(sk.cmd)}">✕</button>
+          </span>
+        `
+      )
+      .join('');
+    return `${roleChips}${skillChips}`;
+  }
+
+  function syncComposerLabelsDom() {
+    const box = hostEl.querySelector('#acComposerLabels');
+    if (!box) return;
+    const html = renderComposerLabelsInnerHtml();
+    box.innerHTML = html;
+    box.classList.toggle('is-empty', !html);
+    bindComposerLabelRemoval(box);
+  }
+
+  function bindComposerLabelRemoval(scopeEl) {
+    if (!scopeEl) return;
+    scopeEl.querySelectorAll('[data-remove-mention-role]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rid = btn.getAttribute('data-remove-mention-role') || '';
+        const roleObj = roles.find((r) => r.id === rid);
+        selectedMentionRoleIds = selectedMentionRoleIds.filter((id) => id !== rid);
+        if (roleObj) {
+          const escName = roleObj.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const escId = roleObj.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          composerText = composerText
+            .replace(new RegExp(`(^|[\\s(（【\\[,，。！？:：;；])@(?:${escName}|${escId})(?=$|[\\s)）】\\],，。！？:：;；])`, 'g'), '$1')
+            .replace(/\s{2,}/g, ' ')
+            .trimStart();
+        }
+        render({ preserveFocus: false });
+        hostEl.querySelector('#acComposer')?.focus();
+      });
+    });
+    scopeEl.querySelectorAll('[data-remove-skill]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sid = btn.getAttribute('data-remove-skill') || '';
+        const sk = COMPOSER_SKILLS.find((x) => x.id === sid);
+        selectedSkillIds = selectedSkillIds.filter((id) => id !== sid);
+        if (sk) {
+          const escCmd = sk.cmd.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          composerText = composerText
+            .replace(new RegExp(`(^|[\\s(（])${escCmd}(?=$|[\\s)），。！？,;:：])`, 'g'), '$1')
+            .replace(/\s{2,}/g, ' ')
+            .trimStart();
+        }
+        render({ preserveFocus: false });
+        hostEl.querySelector('#acComposer')?.focus();
+      });
+    });
+  }
+
   async function handleSend() {
-    const text = composerText.trim();
-    if (!text || sending || !activeRoomId) return;
+    const rawText = composerText.trim();
+    const activeRoleObjs = getComposerActiveRoles();
+    const activeSkillObjs = getComposerActiveSkills();
+    if ((!rawText && activeSkillObjs.length === 0) || sending || !activeRoomId) return;
+
+    const explicitRoleIds = activeRoleObjs.map((r) => r.id);
+    const missingRolePrefixes = activeRoleObjs
+      .filter((r) => !rawText.includes(`@${r.name}`) && !rawText.includes(`@${r.id}`))
+      .map((r) => `@${r.name}`);
+    const missingSkillPrefixes = activeSkillObjs
+      .filter((sk) => !rawText.includes(sk.cmd))
+      .map((sk) => sk.cmd);
+    const prefixParts = [...missingRolePrefixes, ...missingSkillPrefixes];
+    const bodyText =
+      rawText ||
+      activeSkillObjs.map((sk) => `请执行${sk.label}（${sk.desc}）`).join('；');
+    const text = prefixParts.length ? `${prefixParts.join(' ')} ${bodyText}`.trim() : bodyText;
+
+    const hasTeamEgmSkill = activeSkillObjs.some((sk) => sk.teamEgm);
+    const prevSelectedRoles = [...selectedMentionRoleIds];
+    const prevSelectedSkills = [...selectedSkillIds];
+
     sending = true;
     mentionOpen = false;
+    skillMenuOpen = false;
     const curRoom = activeRoom();
     const inAssistant = isAssistantRoom(curRoom) || activeRoomId === ASSISTANT_ROOM_ID;
-    const shouldForceSpawn = inAssistant && Boolean(forceSpawnChannel);
+    const shouldForceSpawn = inAssistant && Boolean(forceSpawnChannel || hasTeamEgmSkill);
+    const effectiveTeamEgm = !inAssistant && Boolean(teamEgmMode || hasTeamEgmSkill);
     render({ preserveFocus: false });
 
     try {
@@ -1682,20 +2103,26 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               label: '主助理 · 小黑',
               enabled: true,
             },
+            ...(explicitRoleIds.length ? { explicitRoleIds } : {}),
+            ...(activeSkillObjs.length ? { skills: activeSkillObjs.map((sk) => sk.cmd) } : {}),
             ...(shouldForceSpawn ? { forceSpawnChannel: true } : {}),
             inFlightPolicy,
           }
         : {
             content: text,
             replyToMsgId: replyTarget?.id || null,
-            teamMode: teamEgmMode,
-            autoEgmReview: teamEgmMode || Boolean(curRoom?.autoEgmReview),
+            teamMode: effectiveTeamEgm,
+            autoEgmReview: effectiveTeamEgm || Boolean(curRoom?.autoEgmReview),
+            ...(explicitRoleIds.length ? { explicitRoleIds } : {}),
+            ...(activeSkillObjs.length ? { skills: activeSkillObjs.map((sk) => sk.cmd) } : {}),
             inFlightPolicy,
             forceNewSubagent: inFlightPolicy === 'parallel',
           };
       composerText = '';
       replyTarget = null;
       forceSpawnChannel = false;
+      selectedMentionRoleIds = [];
+      selectedSkillIds = [];
       if (inFlightPolicy === 'parallel') inFlightPolicy = 'auto';
       const res = await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(activeRoomId)}/messages`, payload);
       const spawnedMsg = (Array.isArray(res?.agentMessages) ? res.agentMessages : []).find(
@@ -1719,7 +2146,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       await fetchRoomMessages({ silent: false, scrollBottom: true });
       schedulePoll();
     } catch (err) {
-      composerText = text;
+      composerText = rawText;
+      selectedMentionRoleIds = prevSelectedRoles;
+      selectedSkillIds = prevSelectedSkills;
       if (shouldForceSpawn) forceSpawnChannel = true;
       toast(err?.message || '发送消息失败', 'danger');
     } finally {
@@ -2796,14 +3225,115 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   }
 
+  function ensureRoleDetailDraft(roleObj) {
+    if (!roleObj) return null;
+    if (!roleDetailDraft || roleDetailDraft.roleId !== roleObj.id) {
+      roleDetailDraft = {
+        roleId: roleObj.id,
+        name: String(roleObj.name || roleObj.id || ''),
+        desc: String(roleObj.roleDesc || roleObj.desc || ''),
+        definition: String(roleObj.definition || roleObj.systemPrompt || roleObj.roleDesc || roleObj.desc || ''),
+        model: String(roleObj.model || roleObj.defaultModel || 'dsh-auto'),
+        keywordsText: Array.isArray(roleObj.keywords) ? roleObj.keywords.join(', ') : '',
+        avatar: resolveRoleLookKey(roleObj) || roleObj.avatar || 'custom',
+        enabled: roleObj.enabled !== false,
+      };
+    }
+    return roleDetailDraft;
+  }
+
+  function syncRoleDetailDraftFromDom() {
+    if (!roleDetailDraft) return;
+    const nEl = hostEl.querySelector('#acRdName');
+    const dEl = hostEl.querySelector('#acRdDesc');
+    const defEl = hostEl.querySelector('#acRdDef');
+    const mEl = hostEl.querySelector('#acRdModel');
+    const kEl = hostEl.querySelector('#acRdKeywords');
+    const enEl = hostEl.querySelector('#acRdEnabled');
+    if (nEl) roleDetailDraft.name = nEl.value;
+    if (dEl) roleDetailDraft.desc = dEl.value;
+    if (defEl) roleDetailDraft.definition = defEl.value;
+    if (mEl) roleDetailDraft.model = mEl.value;
+    if (kEl) roleDetailDraft.keywordsText = kEl.value;
+    if (enEl) roleDetailDraft.enabled = Boolean(enEl.checked);
+  }
+
+  async function handleSaveRoleDetail() {
+    if (!focusedRoleId || roleDetailSaving) return;
+    syncRoleDetailDraftFromDom();
+    if (!roleDetailDraft) return;
+    const name = String(roleDetailDraft.name || '').trim();
+    if (!name) {
+      toast('角色名称不能为空', 'warn');
+      return;
+    }
+    const desc = String(roleDetailDraft.desc || '').trim();
+    const definition = String(roleDetailDraft.definition || '').trim() || desc;
+    const modelVal = String(roleDetailDraft.model || '').trim() || 'dsh-auto';
+    const keywords = String(roleDetailDraft.keywordsText || '')
+      .split(/[,，\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const avatar = normalizeRoleLookKey(roleDetailDraft.avatar) || roleDetailDraft.avatar || 'custom';
+    const enabled = Boolean(roleDetailDraft.enabled);
+
+    roleDetailSaving = true;
+    render({ preserveFocus: false });
+    try {
+      const res = await apiPut(`/api/agent-chat/roles/${encodeURIComponent(focusedRoleId)}`, {
+        name,
+        desc,
+        roleDesc: desc,
+        definition,
+        model: modelVal,
+        defaultModel: modelVal === 'dsh-auto' ? '' : modelVal,
+        keywords,
+        avatar,
+        enabled,
+      });
+      if (destroyed) return;
+      const idx = roles.findIndex((r) => r.id === focusedRoleId);
+      const returned = res?.role && typeof res.role === 'object' ? res.role : {};
+      if (idx >= 0) {
+        roles[idx] = {
+          ...roles[idx],
+          ...returned,
+          name,
+          desc,
+          roleDesc: desc,
+          definition,
+          model: modelVal === 'dsh-auto' ? '' : modelVal,
+          defaultModel: modelVal === 'dsh-auto' ? '' : modelVal,
+          keywords,
+          avatar: resolveRoleLookKey(returned) === avatar ? returned.avatar || avatar : avatar,
+          enabled,
+        };
+      }
+      roleDetailDraft = null;
+      broadcastChannelsSync('agent-chat');
+      toast(`已保存角色「${name}」配置`, 'ok');
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '保存角色配置失败', 'danger');
+    } finally {
+      roleDetailSaving = false;
+      if (!destroyed) render({ preserveFocus: false });
+    }
+  }
+
   function renderHeaderBar() {
     const isLive = connection?.mode === 'live' && connection?.connected;
-    const connCls = isLive ? 'live' : 'demo';
+    const isGwReady = aiEngineStatus?.mode === 'model_gateway' || Boolean(aiEngineStatus?.gatewayReady);
+    const isUnconfigured = aiEngineStatus?.mode === 'unconfigured';
+    const connCls = isLive || isGwReady ? 'live' : 'demo';
     const connLabel = isLive
       ? `DSH 12 在线 · ${connection.latencyMs ?? 0}ms`
-      : config?.hasToken
-        ? `DSH 12 异常 · 检查`
-        : `演示模式 · 配置 DSH`;
+      : isGwReady
+        ? `模型网关在线 · 已就绪`
+        : isUnconfigured
+          ? `未连接 AI 引擎 · 去配置`
+          : config?.hasToken
+            ? `DSH 12 异常 · 检查`
+            : `演示模式 · 配置 DSH`;
 
     const pct = Math.min(100, Math.max(0, Number(contextStats?.pct || 0)));
     const ringCls = pct >= 85 ? 'danger' : pct >= 65 ? 'warn' : '';
@@ -2881,10 +3411,18 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
 
     const isUser = m.senderType === 'user';
+    const curRoom = activeRoom();
+    const inAssistant = isAssistantRoom(curRoom) || activeRoomId === ASSISTANT_ROOM_ID;
+    const isChiefInAssistant = !isUser && inAssistant && (!m.roleId || m.roleId === 'chief');
+    const isAiUnconfigured = Boolean(m.meta?.aiNotConfigured);
     const role = rMap.get(m.roleId) || null;
-    const senderName = isUser ? '杰' : m.roleName || m.senderName || role?.name || m.roleId || 'Agent';
+    const senderName = isUser
+      ? '杰'
+      : isChiefInAssistant
+        ? '小黑'
+        : m.roleName || m.senderName || role?.name || m.roleId || 'Agent';
     const subTag = !isUser && m.subagentSeq > 1 ? `<span class="ac-pill blue mono">子代理 #${m.subagentSeq}</span>` : (!isUser && m.subagentSeq === 1 && m.status === 'running' ? `<span class="ac-pill blue mono">#1</span>` : '');
-    const routeBadge = !isUser && m.routeMode && ROUTE_MODE_LABELS[m.routeMode]
+    const routeBadge = !isUser && !isAiUnconfigured && m.routeMode && ROUTE_MODE_LABELS[m.routeMode]
       ? `<span class="ac-pill ${ROUTE_MODE_LABELS[m.routeMode].cls}" title="${esc(m.routeReason || '')}">${esc(ROUTE_MODE_LABELS[m.routeMode].text)}</span>`
       : '';
     const avatarHtml = isUser
@@ -2901,36 +3439,38 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       `
       : '';
 
-    // OpenBot-Style Unified Steps Disclosure (Thinking + Tool Steps in 220px left-rail timeline)
+    // OpenBot-Style Unified Steps Disclosure (suppressed when AI engine is unconfigured)
     const stepItems = [];
     let failedSteps = 0;
-    if (m.thinkingText) {
-      stepItems.push(`
-        <div class="ac-step-item">
-          <div style="display:flex;align-items:center;gap:6px;font-weight:650;color:var(--indigo-text);"><span>✦</span><span>思考与路由推理</span></div>
-          <div>${esc(m.thinkingText).replace(/\n/g, '<br>')}</div>
-        </div>
-      `);
-    }
-    if (Array.isArray(m.traces) && m.traces.length) {
-      for (const tr of m.traces) {
-        if (tr.status === 'error') failedSteps += 1;
-        const stCls = tr.status === 'running' ? 'blue' : tr.status === 'error' ? 'danger' : tr.tool === 'model_switch' ? 'indigo' : 'ok';
-        const stText = tr.status === 'running' ? '执行中…' : tr.status === 'error' ? '失败' : tr.tool === 'model_switch' ? '模型切换' : `${fmtElapsed(tr.durationMs) || '完成'}`;
+    if (!isAiUnconfigured) {
+      if (m.thinkingText) {
         stepItems.push(`
           <div class="ac-step-item">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-              <span class="mono" style="font-weight:650;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${tr.tool === 'model_switch' ? '⇄' : '⌘'} ${esc(tr.name || tr.tool || 'tool')}</span>
-              <span class="ac-pill ${stCls} mono">${esc(stText)}</span>
-            </div>
-            ${tr.args ? `<pre class="ac-code">${esc(tr.args)}</pre>` : ''}
-            ${tr.output ? `<pre class="ac-code">${esc(tr.output)}</pre>` : ''}
+            <div style="display:flex;align-items:center;gap:6px;font-weight:650;color:var(--indigo-text);"><span>✦</span><span>思考与路由推理</span></div>
+            <div>${esc(m.thinkingText).replace(/\n/g, '<br>')}</div>
           </div>
         `);
       }
+      if (Array.isArray(m.traces) && m.traces.length) {
+        for (const tr of m.traces) {
+          if (tr.status === 'error') failedSteps += 1;
+          const stCls = tr.status === 'running' ? 'blue' : tr.status === 'error' ? 'danger' : tr.tool === 'model_switch' ? 'indigo' : 'ok';
+          const stText = tr.status === 'running' ? '执行中…' : tr.status === 'error' ? '失败' : tr.tool === 'model_switch' ? '模型切换' : `${fmtElapsed(tr.durationMs) || '完成'}`;
+          stepItems.push(`
+            <div class="ac-step-item">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                <span class="mono" style="font-weight:650;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${tr.tool === 'model_switch' ? '⇄' : '⌘'} ${esc(tr.name || tr.tool || 'tool')}</span>
+                <span class="ac-pill ${stCls} mono">${esc(stText)}</span>
+              </div>
+              ${tr.args ? `<pre class="ac-code">${esc(tr.args)}</pre>` : ''}
+              ${tr.output ? `<pre class="ac-code">${esc(tr.output)}</pre>` : ''}
+            </div>
+          `);
+        }
+      }
     }
     let stepsHtml = '';
-    if (stepItems.length) {
+    if (!isAiUnconfigured && stepItems.length) {
       const sid = `steps-${m.id}`;
       const isOpen = openTraceIds.has(sid);
       const toolCnt = Array.isArray(m.traces) ? m.traces.length : 0;
@@ -3067,6 +3607,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     const excerpt = String(m.content || '').replace(/\s+/g, ' ').slice(0, 80);
 
+    const hasExplicitPanelCards = Array.isArray(m.panelCards) && m.panelCards.length > 0;
+    const legacySnap = !isUser && !hasExplicitPanelCards ? extractLegacyPanelSnapshot(m.content || '') : null;
+    const displayContent = legacySnap ? legacySnap.cleanedContent : m.content;
+    const effectivePanelCards = hasExplicitPanelCards
+      ? m.panelCards
+      : legacySnap?.fallbackCards || [];
+    const panelCardsHtml = !isUser && effectivePanelCards.length
+      ? renderPanelCardsHtml(effectivePanelCards, { compact: false })
+      : '';
+
     const effectiveModel = m.modelUsed || m.meta?.acpModel || m.usage?.model || '';
     const effectiveThought = m.thoughtLevel || m.meta?.thoughtLevel || '';
     const switchCount = Array.isArray(m.modelSwitches) ? m.modelSwitches.length : 0;
@@ -3085,22 +3635,33 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             <span class="ac-msg-name">${esc(senderName)}</span>
             ${subTag}
             ${
-              !isUser && effectiveModel
+              !isUser && !isAiUnconfigured && effectiveModel
                 ? `<span class="ac-msg-model" title="${esc(effectiveModel)}">${esc(shortModelName(effectiveModel))}${effectiveThought ? ` · ${esc(effectiveThought)}` : ''}</span>`
                 : ''
             }
-            ${!isUser && m.autoModelSelected ? `<span class="ac-pill indigo" title="${esc(m.tierReason || '助理根据复杂度动态选型')}">✦ 助理自动选择</span>` : ''}
-            ${!isUser && switchCount > 0 ? `<span class="ac-pill teal" title="执行过程中动态切换了模型或思考强度">⇄ 切换 ${switchCount} 次</span>` : ''}
+            ${!isUser && !isAiUnconfigured && m.autoModelSelected ? `<span class="ac-pill indigo" title="${esc(m.tierReason || '助理根据复杂度动态选型')}">✦ 助理自动选择</span>` : ''}
+            ${!isUser && !isAiUnconfigured && switchCount > 0 ? `<span class="ac-pill teal" title="执行过程中动态切换了模型或思考强度">⇄ 切换 ${switchCount} 次</span>` : ''}
             ${routeBadge}
             ${statusPill}
             <span class="mono">${esc(fmtClock(m.createdAt))}</span>
             ${!isUser && m.elapsedMs ? `<span class="mono">⏱ ${esc(fmtElapsed(m.elapsedMs))}</span>` : ''}
-            ${!isUser && m.tokenEst ? `<span class="mono">~${esc(fmtTokens(m.tokenEst))} tok</span>` : ''}
+            ${!isUser && !isAiUnconfigured && m.tokenEst ? `<span class="mono">~${esc(fmtTokens(m.tokenEst))} tok</span>` : ''}
           </div>
           <div class="ac-msg-bubble">
             ${quoteHtml}
             ${stepsHtml}
-            <div class="ac-msg-text">${renderMarkdownLite(m.content)}</div>
+            ${displayContent ? `<div class="ac-msg-text">${renderMarkdownLite(displayContent)}</div>` : ''}
+            ${panelCardsHtml}
+            ${
+              isAiUnconfigured
+                ? `
+              <div class="ac-unconfigured-cta">
+                <button type="button" class="ac-btn primary sm" data-go-ai-config="agent-settings">配置 12 号机 DSH / 角色池 ↗</button>
+                <button type="button" class="ac-btn subtle sm" data-go-ai-config="agent-usage">配置模型网关与额度 ↗</button>
+              </div>
+            `
+                : ''
+            }
             ${
               m.spawnedChannel
                 ? renderSpawnedChannelCardHtml(m.spawnedChannel, roles, {
@@ -3123,7 +3684,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               data-reply-time="${esc(fmtClock(m.createdAt))}"
               data-reply-role="${esc(m.roleId || '')}"
             >↩ 引用回复</button>
-            ${!isUser && role ? `<button type="button" class="ac-act-btn" data-insert-at="@${esc(role.name)}">@${esc(role.name)}</button>` : ''}
+            ${!isUser && role && !isChiefInAssistant ? `<button type="button" class="ac-act-btn" data-insert-at="@${esc(role.name)}">@${esc(role.name)}</button>` : ''}
             ${
               !isUser && (m.status === 'running' || m.status === 'queued')
                 ? `
@@ -3183,13 +3744,387 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       `
       : '';
 
+    // Build per-role tasks & completed results for the upgraded right inspector
+    const stripMdExcerpt = (raw, maxLen = 120) => {
+      const plain = String(raw || '')
+        .replace(/```[\s\S]*?```/g, ' [代码片段] ')
+        .replace(/`([^`]+)`/g, '$1')
+        .replace(/\*\*(.+?)\*\*/g, '$1')
+        .replace(/^#+\s*/gm, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return plain.length > maxLen ? `${plain.slice(0, maxLen)}…` : plain;
+    };
+
+    const inspectorTasks = [];
+    const seenTaskMsgIds = new Set();
+    for (let i = 0; i < messages.length; i += 1) {
+      const m = messages[i];
+      if (!m || m.senderType !== 'agent' || m.meta?.aiNotConfigured) continue;
+      seenTaskMsgIds.add(m.id);
+
+      let goal = String(m.replyQuote?.excerpt || '').trim();
+      if (!goal) {
+        for (let j = i - 1; j >= 0; j -= 1) {
+          if (messages[j]?.senderType === 'user' && messages[j]?.content) {
+            goal = stripMdExcerpt(messages[j].content, 68);
+            break;
+          }
+        }
+      }
+      if (!goal) goal = stripMdExcerpt(m.content || '角色协同执行任务', 68);
+
+      const isSpawnRun = Number(m.spawnedChannel?.runningCount || 0) > 0;
+      const isRun = m.status === 'running' || m.status === 'queued' || isSpawnRun;
+      const isPending = m.status === 'approval_required' || m.approval?.state === 'pending';
+      const isFailed = m.status === 'failed';
+      const isCancelled = m.status === 'cancelled';
+      const isDone = !isRun && !isPending && !isFailed && !isCancelled;
+
+      const roleObj = rMap.get(m.roleId) || { id: m.roleId || 'chief', name: m.roleName || m.senderName || 'Agent' };
+      const isChiefInAssistant = inAssistant && (!m.roleId || m.roleId === 'chief');
+      const roleDisplay = isChiefInAssistant ? '小黑' : m.roleName || m.senderName || roleObj.name || m.roleId || 'Agent';
+
+      const ts = Date.parse(m.updatedAt || m.createdAt || '') || i;
+      const priority = isRun ? 0 : isPending ? 1 : 2;
+      inspectorTasks.push({
+        id: m.id,
+        msg: m,
+        role: roleObj,
+        roleDisplay,
+        isChiefInAssistant,
+        goal,
+        isRun,
+        isPending,
+        isFailed,
+        isCancelled,
+        isDone,
+        priority,
+        ts,
+      });
+    }
+
+    for (const s of activeSubagents) {
+      const sid = s.messageId || s.msgId || '';
+      if (sid && seenTaskMsgIds.has(sid)) continue;
+      const roleObj = rMap.get(s.roleId) || { id: s.roleId || 'chief', name: s.roleName || s.senderName || 'Agent' };
+      const isChiefInAssistant = inAssistant && (!s.roleId || s.roleId === 'chief');
+      inspectorTasks.push({
+        id: sid || `sub-${s.roleId}-${s.subagentSeq || 1}`,
+        msg: {
+          id: sid,
+          roleId: s.roleId,
+          subagentSeq: s.subagentSeq || 1,
+          status: 'running',
+          modelUsed: s.model || '',
+          elapsedMs: s.elapsedMs || 0,
+          createdAt: s.startedAt || '',
+        },
+        role: roleObj,
+        roleDisplay: isChiefInAssistant ? '小黑' : s.roleName || s.senderName || roleObj.name || s.roleId || 'Agent',
+        isChiefInAssistant,
+        goal: s.goal || '子代理正在并行执行中…',
+        isRun: true,
+        isPending: false,
+        isFailed: false,
+        isCancelled: false,
+        isDone: false,
+        priority: 0,
+        ts: Date.now(),
+      });
+    }
+
+    inspectorTasks.sort((a, b) => (a.priority !== b.priority ? a.priority - b.priority : b.ts - a.ts));
+
+    const taskSummary = {
+      running: inspectorTasks.filter((t) => t.isRun).length,
+      pending: inspectorTasks.filter((t) => t.isPending).length,
+      completed: inspectorTasks.filter((t) => t.isDone).length,
+      total: inspectorTasks.length,
+    };
+    taskSummary.pct = taskSummary.total > 0 ? Math.round((taskSummary.completed / taskSummary.total) * 100) : 0;
+
+    const completedResults = messages
+      .filter(
+        (m) =>
+          m &&
+          m.senderType === 'agent' &&
+          m.status === 'completed' &&
+          !m.meta?.aiNotConfigured &&
+          (String(m.content || '').trim() || (Array.isArray(m.panelCards) && m.panelCards.length > 0))
+      )
+      .slice()
+      .reverse()
+      .slice(0, 12);
+
+    const deliverableTotal = artifacts.length + completedResults.length;
+
     let rightHtml = '';
-    if (rightTab === 'members') {
+    if (rightTab === 'tasks') {
+      const summaryCardHtml = `
+        <div class="ac-task-summary">
+          <div class="ac-task-stats">
+            <div class="ac-task-stat tone-blue">
+              <span class="ac-task-stat-val mono">${esc(String(taskSummary.running))}</span>
+              <span class="ac-task-stat-lbl">进行中</span>
+            </div>
+            <div class="ac-task-stat tone-warn">
+              <span class="ac-task-stat-val mono">${esc(String(taskSummary.pending))}</span>
+              <span class="ac-task-stat-lbl">待审批</span>
+            </div>
+            <div class="ac-task-stat tone-ok">
+              <span class="ac-task-stat-val mono">${esc(String(taskSummary.completed))}</span>
+              <span class="ac-task-stat-lbl">已完成</span>
+            </div>
+            <div class="ac-task-stat">
+              <span class="ac-task-stat-val mono">${esc(String(taskSummary.total))}</span>
+              <span class="ac-task-stat-lbl">总任务</span>
+            </div>
+          </div>
+          <div class="ac-task-prog-head">
+            <span>整体完成进度</span>
+            <span class="mono">${esc(String(taskSummary.pct))}%</span>
+          </div>
+          <div class="ac-task-progress-track">
+            <div class="ac-task-progress-fill ${taskSummary.running > 0 ? 'is-pulsing' : ''}" style="width:${taskSummary.pct}%;"></div>
+          </div>
+        </div>
+      `;
+
+      const taskCardsHtml = inspectorTasks.length
+        ? inspectorTasks
+            .map((t) => {
+              const m = t.msg;
+              const statusPillHtml = t.isRun
+                ? `<span class="ac-pill blue"><span class="ac-pulse"></span>执行中</span>`
+                : t.isPending
+                  ? `<span class="ac-pill warn">待审批</span>`
+                  : t.isFailed
+                    ? `<span class="ac-pill danger">失败</span>`
+                    : t.isCancelled
+                      ? `<span class="ac-pill">已中止</span>`
+                      : `<span class="ac-pill ok">已完成</span>`;
+
+              const modelTxt = shortModelName(m.modelUsed || m.meta?.acpModel || m.usage?.model || '');
+              const elapsedTxt = fmtElapsed(m.elapsedMs);
+              const roleBadge = t.isChiefInAssistant
+                ? '<span class="ac-pill indigo">小黑</span>'
+                : t.role?.isSteward || m.roleId === 'chief'
+                  ? '<span class="ac-pill indigo">管家</span>'
+                  : '';
+              const seqBadge = m.subagentSeq > 1 || (m.subagentSeq === 1 && t.isRun)
+                ? `<span class="ac-pill blue mono">#${esc(String(m.subagentSeq))}</span>`
+                : '';
+
+              const subStepRows = [];
+              if (Array.isArray(m.traces) && m.traces.length) {
+                for (const tr of m.traces.slice(0, 6)) {
+                  const st = tr.status === 'error' ? 'err' : tr.status === 'running' ? 'run' : 'ok';
+                  const dot = st === 'err' ? '✕' : st === 'run' ? '●' : '✓';
+                  const dur = tr.status === 'running' ? '执行中' : fmtElapsed(tr.durationMs);
+                  subStepRows.push(`
+                    <div class="ac-task-step-row is-${st}">
+                      <span class="ac-task-step-dot">${dot}</span>
+                      <span class="ac-task-step-name mono">${esc(tr.name || tr.tool || 'tool')}</span>
+                      ${dur ? `<span class="ac-task-step-meta mono">${esc(dur)}</span>` : ''}
+                    </div>
+                  `);
+                }
+              }
+
+              const egm = m.egmReview || m.reviewCard;
+              const egmTracks = Array.isArray(egm?.axes) && egm.axes.length
+                ? egm.axes
+                : Array.isArray(egm?.tracks) && egm.tracks.length
+                  ? egm.tracks
+                  : Array.isArray(egm?.checks)
+                    ? egm.checks
+                    : [];
+              for (let idx = 0; idx < egmTracks.length && idx < 4; idx += 1) {
+                const rawAx = egmTracks[idx];
+                const ax = typeof rawAx === 'string' ? { title: rawAx, status: 'passed' } : rawAx || {};
+                const axSt = String(ax.status || '').toLowerCase();
+                const isOk = ['completed', 'passed', 'approved', 'ok'].includes(axSt);
+                const isErr = ['failed', 'rejected', 'error'].includes(axSt);
+                const stCls = isErr ? 'err' : isOk ? 'ok' : 'run';
+                const dot = isErr ? '✕' : isOk ? '✓' : '●';
+                subStepRows.push(`
+                  <div class="ac-task-step-row is-${stCls}">
+                    <span class="ac-task-step-dot">${dot}</span>
+                    <span class="ac-task-step-name">EGM · ${esc(ax.title || ax.name || ax.track || `复核 #${idx + 1}`)}</span>
+                  </div>
+                `);
+              }
+
+              let spawnedSubHtml = '';
+              if (m.spawnedChannel && m.spawnedChannel.roomId) {
+                const sc = m.spawnedChannel;
+                const scRun = Number(sc.runningCount || 0);
+                const scRoles = (Array.isArray(sc.memberRoleIds) ? sc.memberRoleIds : [])
+                  .map((rid) => rMap.get(rid) || { id: rid, name: rid })
+                  .slice(0, 4);
+                spawnedSubHtml = `
+                  <div class="ac-task-spawn-box">
+                    <div class="ac-task-spawn-top">
+                      <span class="ac-task-spawn-title">✦ #${esc(sc.name || '协同频道')}</span>
+                      <span class="ac-pill ${scRun > 0 ? 'blue' : 'ok'}">${scRun > 0 ? `${scRun} 协同中` : `${Number(sc.messageCount || 0)} 条进展`}</span>
+                    </div>
+                    <div class="ac-task-progress-track sm">
+                      <div class="ac-task-progress-fill ${scRun > 0 ? 'is-pulsing' : ''}" style="width:${scRun > 0 ? 64 : 100}%;"></div>
+                    </div>
+                    <div class="ac-task-spawn-foot">
+                      <div class="ac-spawn-avatars">
+                        ${scRoles.map((sr) => `<span class="ac-spawn-av-item" title="${esc(sr.name || sr.id)}">${renderRoleAvatar(sr, 'xs')}</span>`).join('')}
+                      </div>
+                      ${sc.exists !== false ? `<button type="button" class="ac-btn subtle sm" data-enter-spawn-channel="${esc(sc.roomId)}">进入 #频道 ↗</button>` : ''}
+                    </div>
+                  </div>
+                `;
+              }
+
+              const singleRunningBar =
+                t.isRun && subStepRows.length === 0 && !spawnedSubHtml
+                  ? `
+                    <div class="ac-task-live-row">
+                      <div class="ac-task-indeterminate"><span class="ac-task-indeterminate-bar"></span></div>
+                      ${m.id ? `<button type="button" class="ac-btn danger sm" data-cancel-msg="${esc(m.id)}">⏹ 停止</button>` : ''}
+                    </div>
+                  `
+                  : '';
+
+              return `
+                <div class="ac-task-card ${t.isRun ? 'is-running' : t.isPending ? 'is-pending' : ''}">
+                  <div class="ac-task-head">
+                    ${renderRoleAvatar(t.role, '')}
+                    <div class="ac-task-head-main">
+                      <div class="ac-task-head-title">
+                        <strong>${esc(t.roleDisplay)}</strong>
+                        ${seqBadge}
+                        ${roleBadge}
+                      </div>
+                      <div class="ac-task-head-meta mono">
+                        ${modelTxt ? `<span>${esc(modelTxt)}</span>` : ''}
+                        ${elapsedTxt ? `<span>⏱ ${esc(elapsedTxt)}</span>` : ''}
+                      </div>
+                    </div>
+                    ${statusPillHtml}
+                  </div>
+                  <div class="ac-task-goal" title="${esc(t.goal)}">${esc(t.goal)}</div>
+                  ${subStepRows.length ? `<div class="ac-task-steps">${subStepRows.join('')}</div>` : ''}
+                  ${spawnedSubHtml}
+                  ${singleRunningBar}
+                  <div class="ac-task-foot">
+                    <span class="mono" style="font-size:10.5px;color:var(--text-muted);">${esc(fmtClock(m.updatedAt || m.createdAt))}</span>
+                    <div style="display:flex;align-items:center;gap:5px;">
+                      ${t.isRun && m.id && !singleRunningBar ? `<button type="button" class="ac-btn danger sm" data-cancel-msg="${esc(m.id)}">⏹ 停止</button>` : ''}
+                      ${m.id ? `<button type="button" class="ac-btn subtle sm" data-jump-msg="${esc(m.id)}">定位消息 ↗</button>` : ''}
+                    </div>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')
+        : `<div class="ac-inspector-empty">发送指令或拉多角色协同后，这里会实时展示每个角色的任务拆分与执行进度</div>`;
+
+      rightHtml = `${summaryCardHtml}${taskCardsHtml}`;
+    } else if (rightTab === 'artifacts') {
+      const artSectionHtml = `
+        <div class="ac-inspector-sec-head">
+          <span>📦 交付产物</span>
+          <span class="ac-pill mono">${esc(String(artifacts.length))}</span>
+        </div>
+        ${
+          artifacts.length
+            ? artifacts
+                .map(
+                  (a) => `
+              <div class="ac-card">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                  <span class="mono" style="font-size:12px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(a.title)}</span>
+                  <span class="ac-pill">${esc(a.kind || '片段')}</span>
+                </div>
+                <pre class="ac-code" style="max-height:92px;">${esc(a.content || '')}</pre>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                  <span class="mono" style="font-size:10.5px;color:var(--text-muted);">${esc(fmtClock(a.createdAt))}</span>
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                    <button type="button" class="ac-btn subtle sm" data-ac-copy="${esc(a.content || '')}">复制</button>
+                    ${
+                      a.exportedNoteId
+                        ? `<button type="button" class="ac-btn subtle sm" data-go-notes>✓ 已存随手记 ↗</button>`
+                        : `<button type="button" class="ac-btn subtle sm" data-export-art="${esc(a.id)}">存随手记</button>`
+                    }
+                    ${
+                      a.messageId || a.msgId
+                        ? `<button type="button" class="ac-btn subtle sm" data-jump-msg="${esc(a.messageId || a.msgId)}">定位 ↗</button>`
+                        : ''
+                    }
+                  </div>
+                </div>
+              </div>
+            `
+                )
+                .join('')
+            : `<div class="ac-inspector-empty compact">对话中生成的脚本、配置与结构化片段会自动沉淀在这里</div>`
+        }
+      `;
+
+      const resultsSectionHtml = `
+        <div class="ac-inspector-sec-head" style="margin-top:4px;">
+          <span>📋 阶段结果汇报</span>
+          <span class="ac-pill mono">${esc(String(completedResults.length))}</span>
+        </div>
+        ${
+          completedResults.length
+            ? completedResults
+                .map((m) => {
+                  const roleObj = rMap.get(m.roleId) || { id: m.roleId || 'chief', name: m.roleName || m.senderName || 'Agent' };
+                  const isChiefInAssistant = inAssistant && (!m.roleId || m.roleId === 'chief');
+                  const roleDisplay = isChiefInAssistant ? '小黑' : m.roleName || m.senderName || roleObj.name || 'Agent';
+                  const egm = m.egmReview || m.reviewCard;
+                  const egmVerdict = String(egm?.status || egm?.verdict || '').toLowerCase();
+                  const egmPassed = ['completed', 'passed', 'approved', 'ok'].includes(egmVerdict);
+                  const panelTags = Array.isArray(m.panelCards)
+                    ? m.panelCards.slice(0, 2).map((pc) => {
+                        const firstKpi = Array.isArray(pc?.kpis) && pc.kpis[0] ? `${pc.kpis[0].label} ${pc.kpis[0].value}` : pc?.badge || '';
+                        return `<span class="ac-pill teal">📊 ${esc(pc?.title || '面板')}${firstKpi ? ` · ${esc(firstKpi)}` : ''}</span>`;
+                      }).join('')
+                    : '';
+                  const summaryTxt = stripMdExcerpt(m.content || '', 130);
+                  return `
+                    <div class="ac-card ac-result-card">
+                      <div class="ac-result-head">
+                        ${renderRoleAvatar(roleObj, 'xs')}
+                        <strong style="font-size:12px;">${esc(roleDisplay)}</strong>
+                        ${egmPassed ? '<span class="ac-pill ok">✓ EGM 通过</span>' : ''}
+                        <span class="mono" style="margin-left:auto;font-size:10px;color:var(--text-muted);">${esc(fmtClock(m.updatedAt || m.createdAt))}</span>
+                      </div>
+                      ${panelTags ? `<div class="ac-tags">${panelTags}</div>` : ''}
+                      ${summaryTxt ? `<div class="ac-result-excerpt">${esc(summaryTxt)}</div>` : ''}
+                      <div class="ac-task-foot">
+                        <button type="button" class="ac-btn subtle sm" data-ac-copy="${esc(m.content || summaryTxt)}">复制结论</button>
+                        <button type="button" class="ac-btn subtle sm" data-jump-msg="${esc(m.id)}">定位消息 ↗</button>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('')
+            : `<div class="ac-inspector-empty compact">角色完成任务后，核心结论与面板摘要将自动汇总在此</div>`
+        }
+      `;
+
+      rightHtml = `${artSectionHtml}${resultsSectionHtml}`;
+    } else {
       rightHtml = roomMembers
         .map((r) => {
           const runningCnt = activeSubagents.filter((s) => s.roleId === r.id).length;
           return `
-            <div class="ac-card">
+            <div
+              class="ac-card ac-member-card is-clickable"
+              data-open-role-detail="${esc(r.id)}"
+              role="button"
+              tabindex="0"
+              title="点击查看或编辑「${esc(r.name)}」详情与配置"
+            >
               <div style="display:flex;align-items:center;gap:9px;">
                 ${renderRoleAvatar(r, 'lg')}
                 <div style="flex:1;min-width:0;">
@@ -3204,77 +4139,25 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               </div>
               <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
                 <span class="ac-msg-model">${esc(shortModelName(r.model || r.defaultModel || 'dsh-auto'))}</span>
-                <button type="button" class="ac-btn subtle sm" data-insert-at="@${esc(r.name)}">@ 点名</button>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <button type="button" class="ac-btn subtle sm" data-insert-at="@${esc(r.name)}">@ 点名</button>
+                  <span class="ac-member-detail-cue">详情 ›</span>
+                </div>
               </div>
             </div>
           `;
         })
         .join('');
-    } else if (rightTab === 'steward') {
-      rightHtml = `
-        <div class="ac-card">
-          <div style="font-size:13px;font-weight:700;">🧭 助理与频道协同机制</div>
-          <div style="font-size:12px;color:var(--text-secondary);line-height:1.55;">
-            1. <strong>✦ 主助理 · 小黑</strong>：与 Work 右侧悬浮栏共享同一会话；简单指令 1v1 即时应答，复杂巡检/开发自动拉起独立 <code>#频道</code> 多角色并行。<br>
-            2. <strong>显式 @角色</strong>：直接唤醒目标角色；若正忙自动新建并发子代理。<br>
-            3. <strong>连续回复直通（${esc(String(config?.continuousWindowSec || 180))}s 内）</strong>：静默直达当前承接角色（<strong>${esc(defaultRole?.name || '开发员')}</strong>）。
-          </div>
-        </div>
-        <div class="ac-card">
-          <div style="font-size:13px;font-weight:700;">✂️ 后台上下文管家</div>
-          <div style="font-size:12px;color:var(--text-secondary);line-height:1.55;">
-            静默超过 <strong>${esc(String(config?.idleSplitMinutes || 30))} 分钟</strong>或检测到跨领域切题时自动画线（防误切保护：待审批/引用/短追问不切），旧工具输出自动两阶段剪枝（Soft Trim → Hard Clear）。
-          </div>
-          <div class="ac-tags">
-            <span class="ac-pill blue">当前 ${fmtTokens(contextStats?.usedTokens || 0)} / ${fmtTokens(contextStats?.budgetTokens || 4000)}</span>
-            <span class="ac-pill teal">Soft Trim: ${contextStats?.softTrimmed || 0}</span>
-            <span class="ac-pill indigo">Hard Clear: ${contextStats?.hardCleared || 0}</span>
-          </div>
-        </div>
-        <div class="ac-card">
-          <div style="font-size:13px;font-weight:700;">🔍 自动审核角色（EGM）</div>
-          <div style="font-size:12px;color:var(--text-secondary);line-height:1.55;">
-            复用 DSH 12 的 <code>reviewer</code> 与 <code>egm_review_loop</code>（需求完整性 + 可实施性双路独立复核），开启底部「团队 + EGM 审核」即可触发。
-          </div>
-        </div>
-      `;
-    } else {
-      rightHtml = artifacts.length
-        ? artifacts
-            .map(
-              (a) => `
-            <div class="ac-card">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-                <span class="mono" style="font-size:12px;font-weight:700;">${esc(a.title)}</span>
-                <span class="ac-pill">${esc(a.kind || '片段')}</span>
-              </div>
-              <pre class="ac-code" style="max-height:92px;">${esc(a.content || '')}</pre>
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-                <span class="mono" style="font-size:10.5px;color:var(--text-muted);">${esc(fmtClock(a.createdAt))}</span>
-                <div style="display:flex;gap:5px;">
-                  <button type="button" class="ac-btn subtle sm" data-ac-copy="${esc(a.content || '')}">复制</button>
-                  ${
-                    a.exportedNoteId
-                      ? `<button type="button" class="ac-btn subtle sm" data-go-notes>✓ 已存随手记 ↗</button>`
-                      : `<button type="button" class="ac-btn subtle sm" data-export-art="${esc(a.id)}">存随手记</button>`
-                  }
-                </div>
-              </div>
-            </div>
-          `
-            )
-            .join('')
-        : `<div style="padding:28px 10px;text-align:center;color:var(--text-muted);font-size:12px;">对话中生成的脚本、配置与审查结论会自动沉淀在这里</div>`;
     }
 
     const stageHeadHtml = inAssistant
       ? `
         <div class="ac-pane-head ac-stage-head is-assistant">
           <div class="ac-stage-head-left">
-            ${renderRoleAvatar({ id: 'chief', name: '林间向导', avatar: 'chief' }, 'lg')}
+            ${renderRoleAvatar({ id: 'chief', name: '小黑', avatar: 'chief' }, 'lg')}
             <div style="min-width:0;">
               <div class="ac-pane-title">
-                <span>✦ 主助理 · 林间向导</span>
+                <span>✦ 主助理 · 小黑</span>
                 <span class="ac-pill indigo">1v1 常驻助理</span>
               </div>
               <div class="ac-stage-sub">1v1 个人常驻助理 · 与 Work 右侧悬浮栏互通，复杂任务自动拉起 #频道 多角色协同</div>
@@ -3414,6 +4297,25 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 .join('')}
             </div>
 
+            <div class="ac-mention-pop ac-skill-pop ${skillMenuOpen ? 'open' : ''}" id="acSkillPop">
+              ${skillCandidates
+                .map(
+                  (sk, i) => `
+                <button type="button" class="ac-mention-opt ${i === skillMenuIdx ? 'selected' : ''}" data-pick-skill="${esc(sk.id)}">
+                  <span class="ac-skill-pop-badge">✦</span>
+                  <div style="min-width:0;flex:1;">
+                    <div style="font-size:12.5px;font-weight:650;display:flex;align-items:center;gap:6px;">
+                      <span class="mono" style="color:var(--indigo-text);">${esc(sk.cmd)}</span>
+                      <span>${esc(sk.label)}</span>
+                    </div>
+                    <div style="font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sk.desc)}</div>
+                  </div>
+                </button>
+              `
+                )
+                .join('')}
+            </div>
+
             ${
               replyTarget
                 ? `
@@ -3429,14 +4331,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             }
 
             <div class="ac-composer-box">
+              <div class="ac-composer-labels ${renderComposerLabelsInnerHtml() ? '' : 'is-empty'}" id="acComposerLabels">${renderComposerLabelsInnerHtml()}</div>
               <textarea
                 class="ac-textarea"
                 id="acComposer"
                 rows="2"
                 placeholder="${
                   inAssistant
-                    ? '向小黑提问或下达运维指令；复杂任务将自动新建 #频道 多角色协同…（Enter 发送，Shift+Enter 换行）'
-                    : '直接发话由群管家分配（连续回复免唤醒直通），输入 @ 可点名角色…（Enter 发送，Shift+Enter 换行）'
+                    ? '向小黑提问或输入 / 调用技能；复杂任务将自动新建 #频道 多角色协同…（Enter 发送，Shift+Enter 换行）'
+                    : '直接发话由群管家分配，输入 @ 点名角色或 / 调用技能…（Enter 发送，Shift+Enter 换行）'
                 }"
               >${esc(composerText)}</textarea>
               <div class="ac-composer-foot">
@@ -3450,9 +4353,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                       id="acBtnForceSpawnComposer"
                       title="点亮后，本条消息将强制拉起多角色新建独立 #频道 协同执行"
                     >${forceSpawnChannel ? '✓ 多角色建频道 (已开)' : '🤝 多角色建频道'}</button>
+                    <button type="button" class="ac-btn ${skillMenuOpen ? 'primary' : 'subtle'} sm" id="acBtnSkill" title="插入 /技能 快捷标签">✦ 技能</button>
                   `
                       : `
                     <button type="button" class="ac-btn subtle sm" id="acBtnAt">@ 点名角色</button>
+                    <button type="button" class="ac-btn ${skillMenuOpen ? 'primary' : 'subtle'} sm" id="acBtnSkill" title="插入 /技能 快捷标签">✦ 技能</button>
                     <button type="button" class="ac-btn ${teamEgmMode ? 'primary' : 'subtle'} sm" id="acBtnTeamEgm" title="以 DSH chief team + review_mode=egm 提交，触发自动审核角色">
                       ${teamEgmMode ? '✓ 团队 + EGM 审核' : '🔍 团队 + EGM 审核'}
                     </button>
@@ -3477,9 +4382,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         <aside class="ac-pane ac-pane-right">
           <div class="ac-pane-head" style="padding:9px 10px;">
             <div class="ac-seg" style="width:100%;">
-              <button type="button" class="ac-seg-btn ${rightTab === 'members' ? 'active' : ''}" data-rt="members" style="flex:1;padding:0 6px;">角色 (${roomMembers.length})</button>
-              <button type="button" class="ac-seg-btn ${rightTab === 'steward' ? 'active' : ''}" data-rt="steward" style="flex:1;padding:0 6px;">管家规则</button>
-              <button type="button" class="ac-seg-btn ${rightTab === 'artifacts' ? 'active' : ''}" data-rt="artifacts" style="flex:1;padding:0 6px;">产物 (${artifacts.length})</button>
+              <button type="button" class="ac-seg-btn ${rightTab === 'tasks' ? 'active' : ''}" data-rt="tasks" data-right-tab="tasks" style="flex:1;padding:0 5px;">任务进度 (${taskSummary.running > 0 ? `${taskSummary.running}/${taskSummary.total}` : taskSummary.total})</button>
+              <button type="button" class="ac-seg-btn ${rightTab === 'artifacts' ? 'active' : ''}" data-rt="artifacts" data-right-tab="artifacts" style="flex:1;padding:0 5px;">结果与产物 (${deliverableTotal})</button>
+              <button type="button" class="ac-seg-btn ${rightTab === 'members' ? 'active' : ''}" data-rt="members" data-right-tab="members" style="flex:1;padding:0 5px;">角色 (${roomMembers.length})</button>
             </div>
           </div>
           <div class="ac-right-body">${rightHtml}</div>
@@ -4690,10 +5595,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               <div class="ac-tags">
                 ${(r.keywords || []).map((k) => `<span class="ac-pill indigo">#${esc(k)}</span>`).join('')}
               </div>
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:auto;">
-                <button type="button" class="ac-btn ${isPickerOpen ? 'primary' : 'subtle'} sm" data-toggle-role-avatar="${esc(r.id)}" ${savingRoleAvatarId === r.id ? 'disabled' : ''}>
-                  ${savingRoleAvatarId === r.id ? '保存中…' : isPickerOpen ? '✕ 收起小黑库' : '🐾 选一只小黑'}
-                </button>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:auto;flex-wrap:wrap;">
+                <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                  <button type="button" class="ac-btn ${isPickerOpen ? 'primary' : 'subtle'} sm" data-toggle-role-avatar="${esc(r.id)}" ${savingRoleAvatarId === r.id ? 'disabled' : ''}>
+                    ${savingRoleAvatarId === r.id ? '保存中…' : isPickerOpen ? '✕ 收起小黑库' : '🐾 选一只小黑'}
+                  </button>
+                  <button type="button" class="ac-btn subtle sm" data-open-studio-role="${esc(r.id)}">详情配置 ›</button>
+                </div>
                 <button type="button" class="ac-btn subtle sm" data-studio-at="@${esc(r.name)}">去聊天室 @测试 ↗</button>
               </div>
             </div>
@@ -4702,6 +5610,156 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             .join('')}
         </div>
       </div>
+    `;
+  }
+
+  function renderRoleDetailPanel() {
+    if (!focusedRoleId) return '';
+    const roleObj = roles.find((r) => r.id === focusedRoleId);
+    if (!roleObj) return '';
+    const draft = ensureRoleDetailDraft(roleObj);
+    if (!draft) return '';
+
+    const modelOpts = [
+      { id: 'dsh-auto', label: '跟随系统默认模型 (dsh-auto)' },
+      ...models.filter((m) => m.available !== false).map((m) => ({
+        id: m.id,
+        label: `${shortModelName(m.id)}${m.provider ? ` · ${m.provider}` : ''}`,
+      })),
+    ];
+    if (draft.model && draft.model !== 'dsh-auto' && !modelOpts.some((o) => o.id === draft.model)) {
+      modelOpts.push({ id: draft.model, label: shortModelName(draft.model) });
+    }
+
+    const parsedKeywords = String(draft.keywordsText || '')
+      .split(/[,，\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const joinedChannels = rooms.filter(
+      (rm) => !isAssistantRoom(rm) && Array.isArray(rm.members) && rm.members.includes(roleObj.id)
+    );
+    const backRoomObj = returnRoomId ? rooms.find((rm) => rm.id === returnRoomId) : null;
+    const backBtnLabel = returnRoomId
+      ? backRoomObj && !isAssistantRoom(backRoomObj)
+        ? `← 返回 #${backRoomObj.name}`
+        : '← 返回频道'
+      : '← 返回角色列表';
+
+    return `
+      <section class="ac-pane ac-role-detail-page" id="acRoleDetailPage">
+        <div class="ac-rd-top">
+          <div class="ac-rd-top-left">
+            <button type="button" class="ac-btn subtle sm" id="acBtnRoleBackChannel">${esc(backBtnLabel)}</button>
+            <div class="ac-rd-hero">
+              ${renderRoleAvatar({ ...roleObj, name: draft.name || roleObj.name, avatar: draft.avatar }, 'xl')}
+              <div style="min-width:0;">
+                <div class="ac-rd-hero-title">
+                  <span>${esc(draft.name || roleObj.name)}</span>
+                  <span class="mono" style="font-size:11.5px;color:var(--accent-text);">@${esc(roleObj.id)}</span>
+                  ${roleObj.isSteward ? '<span class="ac-pill indigo">群管家</span>' : ''}
+                  ${roleObj.isReviewer ? '<span class="ac-pill ok">EGM 自动审核</span>' : ''}
+                  ${roleObj.builtin ? '<span class="ac-pill">DSH 内置</span>' : '<span class="ac-pill teal">DSH 自定义</span>'}
+                  <span class="ac-pill ${draft.enabled ? 'ok' : 'warn'}">${draft.enabled ? '已启用' : '已停用'}</span>
+                </div>
+                <div style="font-size:12px;color:var(--text-secondary);">${esc(draft.desc || '配置角色人设、默认绑定模型、路由触发词与罗小黑外观')}</div>
+              </div>
+            </div>
+          </div>
+          <div class="ac-rd-top-actions">
+            <button type="button" class="ac-btn subtle sm" data-studio-at="@${esc(draft.name || roleObj.name)}">去聊天室 @点名 ↗</button>
+            <button type="button" class="ac-btn primary" id="acBtnSaveRoleDetail" ${roleDetailSaving ? 'disabled' : ''}>
+              ${roleDetailSaving ? '保存中…' : '保存角色配置'}
+            </button>
+          </div>
+        </div>
+
+        <div class="ac-role-detail-grid">
+          <div class="ac-rd-col">
+            <div class="ac-rd-section-title">核心身份与指令配置</div>
+            <div class="ac-form-grid">
+              <div>
+                <label class="ac-field-label" for="acRdName">角色名称</label>
+                <input class="ac-input" id="acRdName" maxlength="32" value="${esc(draft.name)}" placeholder="例如：开发员 / 夜巡员" />
+              </div>
+              <div>
+                <label class="ac-field-label" for="acRdModel">绑定默认模型</label>
+                <select class="ac-input" id="acRdModel">
+                  ${modelOpts
+                    .map(
+                      (opt) =>
+                        `<option value="${esc(opt.id)}" ${(draft.model || 'dsh-auto') === opt.id ? 'selected' : ''}>${esc(opt.label)}</option>`
+                    )
+                    .join('')}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label class="ac-field-label" for="acRdDesc">定位与职责说明 (desc)</label>
+              <input class="ac-input" id="acRdDesc" maxlength="500" value="${esc(draft.desc)}" placeholder="一句话说明该角色负责哪类问题" />
+            </div>
+
+            <div>
+              <label class="ac-field-label" for="acRdDef">系统提示词 / 行为定义 (definition)</label>
+              <textarea class="ac-input ac-rd-textarea" id="acRdDef" rows="4" maxlength="500" placeholder="描述角色思考风格、输出格式、权限边界与复核规范…">${esc(draft.definition)}</textarea>
+            </div>
+
+            <div>
+              <label class="ac-field-label" for="acRdKeywords">路由触发关键词（逗号或空格分隔）</label>
+              <input class="ac-input" id="acRdKeywords" value="${esc(draft.keywordsText)}" placeholder="例如：pve, 虚拟机, 巡检, 证书, waf" />
+              ${
+                parsedKeywords.length
+                  ? `<div class="ac-tags" style="margin-top:6px;">${parsedKeywords.map((k) => `<span class="ac-pill indigo">#${esc(k)}</span>`).join('')}</div>`
+                  : ''
+              }
+            </div>
+
+            <label class="ac-rd-switch-row">
+              <input type="checkbox" id="acRdEnabled" ${draft.enabled ? 'checked' : ''} />
+              <span>启用该角色（允许群管家自动路由及频道 @点名调用）</span>
+            </label>
+          </div>
+
+          <div class="ac-rd-col">
+            <div class="ac-rd-section-title">🐾 选一只小黑 · 19 款角色外观</div>
+            <div class="ac-rd-avatar-box">
+              ${renderAvatarPickerGrid(
+                draft.avatar,
+                'data-rd-pick-avatar',
+                '',
+                roleDetailAvatarGroup,
+                'data-rd-avatar-group'
+              )}
+            </div>
+
+            <div class="ac-rd-section-title" style="margin-top:4px;">能力与参与频道一览</div>
+            <div class="ac-card" style="gap:8px;">
+              <div class="ac-tags">
+                <span class="ac-pill blue">模型：${esc(shortModelName(draft.model || 'dsh-auto'))}</span>
+                <span class="ac-pill teal">触发词 ${esc(String(parsedKeywords.length))} 个</span>
+                <span class="ac-pill indigo">已加入 ${esc(String(joinedChannels.length))} 个 #频道</span>
+              </div>
+              ${
+                joinedChannels.length
+                  ? `
+                <div class="ac-rd-channels-list">
+                  ${joinedChannels
+                    .slice(0, 8)
+                    .map(
+                      (rm) => `
+                    <button type="button" class="ac-btn subtle sm" data-rd-jump-room="${esc(rm.id)}"># ${esc(rm.name)} ↗</button>
+                  `
+                    )
+                    .join('')}
+                </div>
+              `
+                  : `<div style="font-size:11.5px;color:var(--text-muted);">该角色当前可在主助理与任意多角色频道中通过 @点名 或关键词自动唤醒。</div>`
+              }
+            </div>
+          </div>
+        </div>
+      </section>
     `;
   }
 
@@ -4738,6 +5796,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </div>
         </div>
 
+        ${renderRoleDetailPanel()}
         ${settingsSection === 'dsh' || settingsSection === 'all' ? renderStudioView() : ''}
         ${settingsSection === 'mcp' || settingsSection === 'all' ? renderMcpView() : ''}
       </div>
@@ -5936,9 +6995,17 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   }
 
   function insertAtText(handle) {
-    const curVal = composerText.trim();
-    composerText = curVal ? `${curVal} ${handle} ` : `${handle} `;
+    const matched = findRoleByHandle(handle);
+    if (matched) {
+      if (!selectedMentionRoleIds.includes(matched.id)) {
+        selectedMentionRoleIds = [...selectedMentionRoleIds, matched.id];
+      }
+    } else {
+      const curVal = composerText.trim();
+      composerText = curVal ? `${curVal} ${handle} ` : `${handle} `;
+    }
     mentionOpen = false;
+    skillMenuOpen = false;
     render({ preserveFocus: false });
     const ta = document.getElementById('acComposer');
     if (ta) {
@@ -5948,8 +7015,40 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   }
 
   function applyMentionChoice(handle) {
-    const replaced = composerText.replace(/@[^\s@]*$/, `${handle} `);
-    composerText = replaced === composerText ? `${composerText} ${handle} ` : replaced;
+    const matched = findRoleByHandle(handle);
+    if (matched) {
+      if (!selectedMentionRoleIds.includes(matched.id)) {
+        selectedMentionRoleIds = [...selectedMentionRoleIds, matched.id];
+      }
+      composerText = composerText.replace(/(^|\s)@[^\s@]*$/, '$1');
+    } else {
+      const replaced = composerText.replace(/@[^\s@]*$/, `${handle} `);
+      composerText = replaced === composerText ? `${composerText} ${handle} ` : replaced;
+    }
+    mentionOpen = false;
+    skillMenuOpen = false;
+    render({ preserveFocus: false });
+    const ta = document.getElementById('acComposer');
+    if (ta) {
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    }
+  }
+
+  function applySkillChoice(skillId) {
+    const sk = COMPOSER_SKILLS.find((x) => x.id === skillId);
+    if (!sk) return;
+    if (!selectedSkillIds.includes(sk.id)) {
+      selectedSkillIds = [...selectedSkillIds, sk.id];
+    }
+    composerText = composerText.replace(/(^|\s)\/[^\s/]*$/, '$1');
+    if (sk.teamEgm) {
+      const curRoom = activeRoom();
+      const inAssistant = isAssistantRoom(curRoom) || activeRoomId === ASSISTANT_ROOM_ID;
+      if (inAssistant) forceSpawnChannel = true;
+      else teamEgmMode = true;
+    }
+    skillMenuOpen = false;
     mentionOpen = false;
     render({ preserveFocus: false });
     const ta = document.getElementById('acComposer');
@@ -6879,10 +7978,85 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       render({ preserveFocus: true });
     });
 
-    hostEl.querySelectorAll('[data-rt]').forEach((btn) => {
+    hostEl.querySelectorAll('[data-right-tab], [data-rt]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        rightTab = btn.getAttribute('data-rt');
+        rightTab = btn.getAttribute('data-right-tab') || btn.getAttribute('data-rt') || 'tasks';
         render({ preserveFocus: true });
+      });
+    });
+
+    hostEl.querySelectorAll('[data-open-role-detail]').forEach((card) => {
+      const openDetail = () => {
+        const rid = card.getAttribute('data-open-role-detail') || '';
+        if (!rid) return;
+        ctx?.navigate?.('agent-settings', {
+          section: 'dsh',
+          focusRoleId: rid,
+          returnRoomId: activeRoomId || ASSISTANT_ROOM_ID,
+        });
+      };
+      card.addEventListener('click', openDetail);
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openDetail();
+        }
+      });
+    });
+
+    hostEl.querySelectorAll('[data-open-studio-role]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rid = btn.getAttribute('data-open-studio-role') || '';
+        if (!rid) return;
+        focusedRoleId = rid;
+        roleDetailDraft = null;
+        roleDetailAvatarGroup = '全部';
+        render({ preserveFocus: false });
+        hostEl.querySelector('#acRoleDetailPage')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    });
+
+    hostEl.querySelector('#acBtnRoleBackChannel')?.addEventListener('click', () => {
+      if (returnRoomId && typeof ctx?.navigate === 'function') {
+        const targetRoom = returnRoomId;
+        focusedRoleId = '';
+        returnRoomId = '';
+        roleDetailDraft = null;
+        ctx.navigate('agent-chat', { roomId: targetRoom });
+        return;
+      }
+      focusedRoleId = '';
+      roleDetailDraft = null;
+      render({ preserveFocus: false });
+    });
+
+    hostEl.querySelector('#acBtnSaveRoleDetail')?.addEventListener('click', handleSaveRoleDetail);
+
+    hostEl.querySelectorAll('[data-rd-avatar-group]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        syncRoleDetailDraftFromDom();
+        roleDetailAvatarGroup = btn.getAttribute('data-rd-avatar-group') || '全部';
+        render({ preserveFocus: false });
+      });
+    });
+
+    hostEl.querySelectorAll('[data-rd-pick-avatar]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        syncRoleDetailDraftFromDom();
+        const nextAv = btn.getAttribute('data-rd-pick-avatar') || '';
+        if (roleDetailDraft && nextAv) {
+          roleDetailDraft.avatar = nextAv;
+          render({ preserveFocus: false });
+        }
+      });
+    });
+
+    hostEl.querySelectorAll('[data-rd-jump-room]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rid = btn.getAttribute('data-rd-jump-room') || '';
+        if (rid && typeof ctx?.navigate === 'function') {
+          ctx.navigate('agent-chat', { roomId: rid });
+        }
       });
     });
 
@@ -6941,7 +8115,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
 
     hostEl.querySelectorAll('[data-insert-at]').forEach((btn) => {
-      btn.addEventListener('click', () => insertAtText(btn.getAttribute('data-insert-at')));
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        insertAtText(btn.getAttribute('data-insert-at'));
+      });
     });
 
     hostEl.querySelectorAll('[data-studio-at]').forEach((btn) => {
@@ -6958,6 +8135,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     hostEl.querySelectorAll('[data-pick-mention]').forEach((btn) => {
       btn.addEventListener('click', () => applyMentionChoice(btn.getAttribute('data-pick-mention')));
     });
+
+    hostEl.querySelectorAll('[data-pick-skill]').forEach((btn) => {
+      btn.addEventListener('click', () => applySkillChoice(btn.getAttribute('data-pick-skill')));
+    });
+
+    bindComposerLabelRemoval(hostEl.querySelector('#acComposerLabels'));
 
     hostEl.querySelectorAll('[data-approve-btn]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -6988,12 +8171,30 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       btn.addEventListener('click', () => ctx?.navigate?.('notes'));
     });
 
+    hostEl.querySelectorAll('[data-go-ai-config]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetView = btn.getAttribute('data-go-ai-config') || 'agent-settings';
+        ctx?.navigate?.(targetView, targetView === 'agent-settings' ? { section: 'dsh' } : null);
+      });
+    });
+
+    hostEl.querySelectorAll('[data-panel-nav-view]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetView = btn.getAttribute('data-panel-nav-view') || 'home';
+        ctx?.navigate?.(targetView);
+      });
+    });
+
     const composer = hostEl.querySelector('#acComposer');
     if (composer) {
       composer.addEventListener('input', (e) => {
         composerText = e.target.value;
-        const m = composerText.match(/@([^\s@]*)$/);
+        syncComposerLabelsDom();
+        const m = composerText.match(/(?:^|\s)@([^\s@]*)$/);
+        const skm = !m ? composerText.match(/(?:^|\s)\/([^\s/]*)$/) : null;
         if (m) {
+          skillMenuOpen = false;
+          hostEl.querySelector('#acSkillPop')?.classList.remove('open');
           const q = m[1].toLowerCase();
           mentionCandidates = roles.filter(
             (r) =>
@@ -7024,9 +8225,52 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               b.addEventListener('click', () => applyMentionChoice(b.getAttribute('data-pick-mention')));
             });
           }
-        } else if (mentionOpen) {
+        } else if (skm) {
           mentionOpen = false;
           hostEl.querySelector('#acMentionPop')?.classList.remove('open');
+          const q = skm[1].toLowerCase();
+          skillCandidates = COMPOSER_SKILLS.filter(
+            (sk) =>
+              !q ||
+              sk.cmd.toLowerCase().includes(q) ||
+              sk.label.toLowerCase().includes(q) ||
+              sk.desc.toLowerCase().includes(q) ||
+              sk.id.toLowerCase().includes(q)
+          );
+          skillMenuIdx = 0;
+          skillMenuOpen = skillCandidates.length > 0;
+          const skPop = hostEl.querySelector('#acSkillPop');
+          if (skPop) {
+            skPop.classList.toggle('open', skillMenuOpen);
+            skPop.innerHTML = skillCandidates
+              .map(
+                (sk, i) => `
+              <button type="button" class="ac-mention-opt ${i === skillMenuIdx ? 'selected' : ''}" data-pick-skill="${esc(sk.id)}">
+                <span class="ac-skill-pop-badge">✦</span>
+                <div style="min-width:0;flex:1;">
+                  <div style="font-size:12.5px;font-weight:650;display:flex;align-items:center;gap:6px;">
+                    <span class="mono" style="color:var(--indigo-text);">${esc(sk.cmd)}</span>
+                    <span>${esc(sk.label)}</span>
+                  </div>
+                  <div style="font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sk.desc)}</div>
+                </div>
+              </button>
+            `
+              )
+              .join('');
+            skPop.querySelectorAll('[data-pick-skill]').forEach((b) => {
+              b.addEventListener('click', () => applySkillChoice(b.getAttribute('data-pick-skill')));
+            });
+          }
+        } else {
+          if (mentionOpen) {
+            mentionOpen = false;
+            hostEl.querySelector('#acMentionPop')?.classList.remove('open');
+          }
+          if (skillMenuOpen) {
+            skillMenuOpen = false;
+            hostEl.querySelector('#acSkillPop')?.classList.remove('open');
+          }
         }
       });
 
@@ -7060,6 +8304,35 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             return;
           }
         }
+        if (skillMenuOpen && skillCandidates.length) {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            skillMenuIdx = (skillMenuIdx + 1) % skillCandidates.length;
+            hostEl.querySelectorAll('#acSkillPop .ac-mention-opt').forEach((el, i) => {
+              el.classList.toggle('selected', i === skillMenuIdx);
+            });
+            return;
+          }
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            skillMenuIdx = (skillMenuIdx - 1 + skillCandidates.length) % skillCandidates.length;
+            hostEl.querySelectorAll('#acSkillPop .ac-mention-opt').forEach((el, i) => {
+              el.classList.toggle('selected', i === skillMenuIdx);
+            });
+            return;
+          }
+          if (e.key === 'Enter' || e.key === 'Tab') {
+            e.preventDefault();
+            applySkillChoice(skillCandidates[skillMenuIdx].id);
+            return;
+          }
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            skillMenuOpen = false;
+            hostEl.querySelector('#acSkillPop')?.classList.remove('open');
+            return;
+          }
+        }
         if (e.key === 'Enter' && !e.shiftKey) {
           if (e.isComposing || e.keyCode === 229 || isImeComposing) return;
           e.preventDefault();
@@ -7069,12 +8342,23 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
 
     hostEl.querySelector('#acBtnAt')?.addEventListener('click', () => {
-      if (!composerText.endsWith('@')) {
-        composerText += composerText && !composerText.endsWith(' ') ? ' @' : '@';
-      }
+      skillMenuOpen = false;
       mentionCandidates = [...roles];
       mentionIdx = 0;
-      mentionOpen = true;
+      mentionOpen = !mentionOpen;
+      render({ preserveFocus: false });
+      const ta = hostEl.querySelector('#acComposer');
+      if (ta) {
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      }
+    });
+
+    hostEl.querySelector('#acBtnSkill')?.addEventListener('click', () => {
+      mentionOpen = false;
+      skillCandidates = [...COMPOSER_SKILLS];
+      skillMenuIdx = 0;
+      skillMenuOpen = !skillMenuOpen;
       render({ preserveFocus: false });
       const ta = hostEl.querySelector('#acComposer');
       if (ta) {

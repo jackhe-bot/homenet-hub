@@ -67,6 +67,72 @@
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
+.home-top-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 288px;
+  gap: 14px;
+  align-items: stretch;
+}
+
+.home-top-row > .bento-card {
+  min-width: 0;
+}
+
+.home-notes-card.is-side-card {
+  padding: 14px 15px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.home-notes-quickbar.is-compact-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 9px 10px;
+}
+
+.home-notes-quickbar.is-compact-card textarea {
+  flex: 1;
+  width: 100%;
+  min-height: 78px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--ios-outline-variant);
+  background: var(--ios-surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: none;
+  outline: none !important;
+  transition: border-color 140ms, box-shadow 140ms;
+}
+
+.home-notes-quickbar.is-compact-card textarea:focus {
+  outline: none !important;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-dim);
+}
+
+.home-notes-compact-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+@media (max-width: 1240px) {
+  .home-top-row {
+    grid-template-columns: 1fr;
+  }
+  .home-notes-quickbar.is-compact-card textarea {
+    min-height: 58px;
+  }
+}
+
 .home-notes-quickbar input {
   height: 36px;
   padding: 0 12px;

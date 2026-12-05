@@ -528,9 +528,10 @@ export async function renderView(hostEl, ctx) {
           </section>
         </div>
 
-        <!-- RIGHT COLUMN: Compact Services Card + Larger 6-Card PVE Monitor -->
+        <!-- RIGHT COLUMN: Top Row (Services + Quick Notes Side Card) + Larger 6-Card PVE Monitor -->
         <div class="home-col-right">
-          <!-- Top Card: Pinned Services Grid -->
+          <div class="home-top-row">
+          <!-- Top Card Left: Pinned Services Grid -->
           <section class="bento-card home-svc-card">
             <div class="home-card-head">
               <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -599,6 +600,35 @@ export async function renderView(hostEl, ctx) {
                   </div>`
             }
           </section>
+
+          <!-- Top Card Right: 快速随手记小卡片（与常用服务同行，抬手即记） -->
+          <section class="bento-card home-notes-card is-quick-entry is-side-card" aria-label="快速随手记">
+            <div class="home-card-head">
+              <div class="home-notes-head-left">
+                <span class="pulse-dot ok"></span>
+                <h2 class="home-card-title">快速随手记</h2>
+                <span class="badge badge-indigo mono">${notesTotal}</span>
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" data-home-nav="notes">全部 ↗</button>
+            </div>
+
+            <form class="home-notes-quickbar is-compact-card" id="homeNotesQuickForm">
+              <textarea
+                id="homeQuickNoteBody"
+                rows="3"
+                placeholder="随手记点想法、灵感或备忘…"
+                autocomplete="off"
+                required
+              >${esc(quickBody)}</textarea>
+              <div class="home-notes-compact-foot">
+                <span class="muted" style="font-size:11px;">Enter 发布 · Shift+Enter 换行</span>
+                <button type="submit" class="btn btn-primary btn-sm" id="btnHomeSaveQuickNote" ${quickSaving ? 'disabled' : ''}>
+                  ${quickSaving ? '发布中…' : '发布'}
+                </button>
+              </div>
+            </form>
+          </section>
+          </div>
 
           <!-- Bottom Larger Card: PVE VMs & Containers (3x2 Spacious Ring Cards) -->
           <section class="bento-card home-pve-card">
@@ -674,36 +704,6 @@ export async function renderView(hostEl, ctx) {
           </section>
         </div>
       </div>
-
-      <!-- Personal Space: 快速随手记入口卡片（仅保留快捷入口，不展示历史列表） -->
-      <section class="bento-card home-notes-card is-quick-entry" aria-label="快速随手记">
-        <div class="home-card-head">
-          <div class="home-notes-head-left">
-            <span class="pulse-dot ok"></span>
-            <h2 class="home-card-title">快速随手记</h2>
-            <span class="badge badge-indigo mono">${notesTotal} 条</span>
-          </div>
-          <div class="home-notes-head-actions">
-            <button type="button" class="btn btn-ghost btn-sm" data-home-nav="notes">进入随手记 ↗</button>
-          </div>
-        </div>
-
-        <form class="home-notes-quickbar is-single" id="homeNotesQuickForm">
-          <input
-            type="text"
-            id="homeQuickNoteBody"
-            placeholder="记录此刻的想法、灵感或备忘，按 Enter 立即发布…"
-            value="${esc(quickBody)}"
-            autocomplete="off"
-            required
-          />
-          <div class="home-notes-quickbar-btns">
-            <button type="submit" class="btn btn-primary btn-sm" id="btnHomeSaveQuickNote" ${quickSaving ? 'disabled' : ''}>
-              ${quickSaving ? '发布中…' : '发布'}
-            </button>
-          </div>
-        </form>
-      </section>
       </div>
     `;
 
@@ -782,9 +782,16 @@ export async function renderView(hostEl, ctx) {
       });
     });
 
-    // Home quick-note entry interaction
-    hostEl.querySelector('#homeQuickNoteBody')?.addEventListener('input', (e) => {
+    // Home quick-note entry interaction (Enter submits, Shift+Enter newline, IME-safe)
+    const quickTa = hostEl.querySelector('#homeQuickNoteBody');
+    quickTa?.addEventListener('input', (e) => {
       quickBody = e.target.value;
+    });
+    quickTa?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        hostEl.querySelector('#homeNotesQuickForm')?.requestSubmit?.();
+      }
     });
 
     hostEl.querySelector('#homeNotesQuickForm')?.addEventListener('submit', async (e) => {

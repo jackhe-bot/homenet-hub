@@ -1183,6 +1183,17 @@ export class DshAdapter {
     return Boolean(cfg.url && cfg.apiToken);
   }
 
+  isModelGatewayChatReady(override = null) {
+    const cfg = this.getEffectiveConfig(override);
+    const gwUrl = String(cfg.modelGatewayUrl || '').trim().replace(/\/+$/, '');
+    const apiKey = String(cfg.modelGatewayKey || '').trim();
+    if (override && (override.modelGatewayUrl || override.modelGatewayKey)) {
+      return Boolean(gwUrl && isValidHttpUrl(gwUrl, { allowEmpty: false }) && apiKey);
+    }
+    if (this.config?.demoMode) return false;
+    return Boolean(gwUrl && isValidHttpUrl(gwUrl, { allowEmpty: false }) && apiKey);
+  }
+
   getPublicConfig() {
     const cfg = this.getEffectiveConfig();
     return {
@@ -1576,6 +1587,115 @@ export class DshAdapter {
 
   async _rawHttpGet(targetUrlStr, opts = {}) {
     return this._rawHttpRequest('GET', targetUrlStr, opts);
+  }
+
+  async chatCompletionViaGateway({
+    model = '',
+    messages = [],
+    temperature = 0.4,
+    maxTokens = 2048,
+    timeoutMs = 45000,
+    override = null,
+  } = {}) {
+    const cfg = this.getEffectiveConfig(override);
+    const gwUrl = String(cfg.modelGatewayUrl || '').trim().replace(/\/+$/, '');
+    if (!gwUrl || !isValidHttpUrl(gwUrl, { allowEmpty: false })) {
+      throw createHttpError(400, '模型网关地址无效，需要以 http:// 或 https:// 开头');
+    }
+    const apiKey = String(cfg.modelGatewayKey || '').trim();
+    if (!apiKey) {
+      throw createHttpError(401, '未配置模型网关 API Key，无法发起模型网关对话');
+    }
+
+    const normalizedMessages = (Array.isArray(messages) ? messages : [])
+      .filter((m) => m && typeof m === 'object' && typeof m.role === 'string')
+      .map((m) => ({
+        role: String(m.role).trim(),
+        content: typeof m.content === 'string' ? m.content : String(m.content ?? ''),
+      }))
+      .filter((m) => m.role && m.content.trim().length > 0);
+    if (normalizedMessages.length === 0) {
+      throw createHttpError(400, '模型网关对话消息列表不能为空');
+    }
+
+    const requestedModel = String(model || cfg.defaultAcpModel || DEFAULT_ACP_MODEL).trim();
+    const endpoint = /\/v1$/i.test(gwUrl)
+      ? `${gwUrl}/chat/completions`
+      : `${gwUrl}/v1/chat/completions`;
+    const safeTemp = Number.isFinite(Number(temperature))
+      ? Math.min(2, Math.max(0, Number(temperature)))
+      : 0.4;
+    const safeMaxTokens = parseIntClamped(maxTokens, 2048, 16, 32768);
+    const reqTimeout = parseIntClamped(timeoutMs, 45000, 1000, 120000);
+
+    const res = await this._rawHttpRequest('POST', endpoint, {
+      tlsInsecure: cfg.tlsInsecure,
+      apiKey,
+      body: {
+        model: requestedModel,
+        messages: normalizedMessages,
+        temperature: safeTemp,
+        max_tokens: safeMaxTokens,
+        stream: false,
+      },
+      timeoutMs: reqTimeout,
+    });
+
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      if (res.statusCode === 401 || res.statusCode === 403) {
+        throw createHttpError(res.statusCode, '模型网关鉴权失败，请检查模型网关 API Key 是否正确');
+      }
+      const status = res.statusCode >= 400 && res.statusCode < 600 ? res.statusCode : 502;
+      throw createHttpError(
+        status,
+        this._extractGatewayError(res, `模型网关对话请求失败（HTTP ${res.statusCode}）`)
+      );
+    }
+
+    if (!res.json || typeof res.json !== 'object') {
+      throw createHttpError(502, '模型网关返回了非 JSON 响应，请检查网关地址是否为 OpenAI 兼容接口');
+    }
+
+    const choice = Array.isArray(res.json.choices) ? res.json.choices[0] : null;
+    const rawContent = choice?.message?.content ?? choice?.text ?? '';
+    let content = '';
+    if (typeof rawContent === 'string') {
+      content = rawContent.trim();
+    } else if (Array.isArray(rawContent)) {
+      content = rawContent
+        .map((part) => (typeof part === 'string' ? part : String(part?.text ?? '')))
+        .join('')
+        .trim();
+    }
+    if (!content) {
+      throw createHttpError(502, '模型网关返回了空的回复内容，请检查上游模型配置');
+    }
+
+    const actualModel = String(res.json.model || requestedModel).trim() || requestedModel;
+    const rawUsage = res.json.usage && typeof res.json.usage === 'object' ? res.json.usage : null;
+    const promptTokens = Number(rawUsage?.prompt_tokens ?? rawUsage?.input_tokens ?? 0) || 0;
+    const completionTokens = Number(rawUsage?.completion_tokens ?? rawUsage?.output_tokens ?? 0) || 0;
+    const totalTokens =
+      Number(rawUsage?.total_tokens ?? promptTokens + completionTokens) ||
+      promptTokens + completionTokens;
+
+    return {
+      content,
+      model: actualModel,
+      finishReason: String(choice?.finish_reason || 'stop'),
+      latencyMs: res.latencyMs,
+      usage: rawUsage
+        ? {
+            prompt_tokens: promptTokens,
+            completion_tokens: completionTokens,
+            total_tokens: totalTokens,
+            inputTokens: promptTokens,
+            outputTokens: completionTokens,
+            totalTokens,
+            model: actualModel,
+          }
+        : null,
+    };
   }
 
   _requireGatewayWriteConfig(override = null) {

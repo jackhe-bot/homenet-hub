@@ -260,16 +260,23 @@ test('E2E 1: PVE 页面上下文感知（无 @ 自动路由 operator + 真实 PV
     );
 
     assert.equal(completed.roleId, 'operator');
-    assert.ok(completed.content.includes('router-gateway'), '回复应包含真实 PVE 实例 router-gateway');
-    assert.ok(completed.content.includes('core-services'), '回复应包含真实 PVE 实例 core-services');
-    assert.ok(completed.content.includes('nas-storage'), '回复应包含真实 PVE 实例 nas-storage');
-    assert.ok(completed.content.includes('media-runner'), '回复应包含真实 LXC 实例 media-runner');
+    assert.equal(completed.content.includes('实时面板数据快照'), false, '携带 panelCards 时正文应瘦身，不堆砌旧快照文本墙');
+    assert.ok(Array.isArray(completed.panelCards) && completed.panelCards.length === 1, '应输出结构化 panelCards');
+    const pveCard = completed.panelCards[0];
+    assert.equal(pveCard.view, 'pve');
+    assert.equal(pveCard.actionView, 'pve');
+    assert.ok(Array.isArray(pveCard.kpis) && pveCard.kpis.length >= 2);
+    const pveItemNames = (pveCard.items || []).map((it) => it.name);
+    assert.ok(pveItemNames.includes('router-gateway'), 'PVE panelCard 应包含真实实例 router-gateway');
+    assert.ok(pveItemNames.includes('core-services'), 'PVE panelCard 应包含真实实例 core-services');
+    assert.ok(pveItemNames.includes('nas-storage'), 'PVE panelCard 应包含真实实例 nas-storage');
+    assert.ok(pveItemNames.includes('media-runner'), 'PVE panelCard 应包含真实 LXC 实例 media-runner');
     assert.ok(
       completed.traces.some((tr) => tr.tool === 'mcp_read_snapshot' && tr.output.includes('router-gateway')),
       'trace 必须记录 mcp_read_snapshot 步骤及真实快照摘要'
     );
 
-    // Verify OpenLucky & Logs pageContext also route to guardian and attach real data snapshots
+    // Verify OpenLucky & Logs pageContext also route to guardian and attach structured panelCards + trace
     const olSend = await sendHttp(port, {
       method: 'POST',
       path: `/api/agent-chat/rooms/${DEFAULT_ROOM_ID}/messages`,
@@ -288,11 +295,16 @@ test('E2E 1: PVE 页面上下文感知（无 @ 自动路由 operator + 真实 PV
       olSend.json.agentMessages[0].id,
       (m) => m.status === 'completed'
     );
-    assert.ok(olCompleted.content.includes('OpenLucky 配对站点'));
-    assert.ok(olCompleted.content.includes('WAF 保护站点'));
-    assert.ok(olCompleted.traces.some((tr) => tr.tool === 'mcp_read_snapshot'));
+    assert.ok(Array.isArray(olCompleted.panelCards) && olCompleted.panelCards[0]?.view === 'openlucky');
+    assert.ok(olCompleted.panelCards[0].kpis.some((k) => k.label.includes('配对站点')));
+    assert.ok(olCompleted.panelCards[0].kpis.some((k) => k.label.includes('WAF')));
+    assert.ok(
+      olCompleted.traces.some(
+        (tr) => tr.tool === 'mcp_read_snapshot' && tr.output.includes('OpenLucky 配对站点') && tr.output.includes('WAF 保护站点')
+      )
+    );
 
-    // Verify mesh / logs / homepage / model-gateway pageContext snapshots
+    // Verify mesh / logs / homepage / model-gateway pageContext snapshots produce structured panelCards
     for (const [view, label, expectedRole, keyword] of [
       ['mesh', '组网 Mesh', 'operator', 'Headscale Mesh 节点在线'],
       ['logs', '异常与日志', 'guardian', '近 24h 安全与异常事件'],
@@ -318,9 +330,38 @@ test('E2E 1: PVE 页面上下文感知（无 @ 自动路由 operator + 真实 PV
         subSend.json.agentMessages[0].id,
         (m) => m.status === 'completed'
       );
-      assert.ok(subDone.content.includes(keyword), `view=${view} 回复应包含真实摘要关键词 ${keyword}`);
-      assert.ok(subDone.traces.some((tr) => tr.tool === 'mcp_read_snapshot'));
+      assert.ok(Array.isArray(subDone.panelCards) && subDone.panelCards.length >= 1, `view=${view} 应携带结构化 panelCards`);
+      assert.equal(subDone.panelCards[0].view, view);
+      assert.ok(subDone.panelCards[0].kpis.length >= 2);
+      assert.ok(
+        subDone.traces.some((tr) => tr.tool === 'mcp_read_snapshot' && tr.output.includes(keyword)),
+        `view=${view} trace 应包含真实摘要关键词 ${keyword}`
+      );
     }
+
+    // Casual greeting "你好" MUST NOT trigger homepage snapshot, panelCards or mcp_read_snapshot
+    const hiSend = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${DEFAULT_ROOM_ID}/messages`,
+      headers: authHeaders,
+      body: {
+        content: '你好',
+        pageContext: { view: 'home', label: '首页概览', enabled: true },
+        forceNewSubagent: true,
+      },
+    });
+    assert.equal(hiSend.status, 201);
+    const { msg: hiDone } = await waitForMessageState(
+      port,
+      authHeaders,
+      DEFAULT_ROOM_ID,
+      hiSend.json.agentMessages[0].id,
+      (m) => m.status === 'completed'
+    );
+    assert.equal(hiDone.traces.length, 0, '闲聊不应伪造任何工具调用');
+    assert.equal(hiDone.panelCards.length, 0, '闲聊不应强塞首页面板卡片');
+    assert.equal(hiDone.content.includes('实时面板数据快照'), false);
+    assert.equal(hiDone.content.includes('已处理请求'), false);
   } finally {
     await app.stop();
     fs.rmSync(dir, { recursive: true, force: true });

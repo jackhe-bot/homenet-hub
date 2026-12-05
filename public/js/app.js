@@ -5,8 +5,8 @@
  * Theme Manager, Spotlight & View Lifecycle
  */
 
-import { installUnifiedSelects } from './unified-select.js?v=20261205v2';
-import { apiGet, apiPost } from './api.js?v=20261205v2';
+import { installUnifiedSelects } from './unified-select.js?v=20261205v3';
+import { apiGet, apiPost } from './api.js?v=20261205v3';
 import {
   store,
   ASSISTANT_ROOM_ID,
@@ -19,8 +19,8 @@ import {
   safeSetStorage,
   refreshAuth,
   refreshOverview,
-} from './state.js?v=20261205v2';
-import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v2';
+} from './state.js?v=20261205v3';
+import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v3';
 import {
   esc,
   toast,
@@ -28,8 +28,8 @@ import {
   closeModal,
   hideRichTooltip,
   skeletonCardsHtml,
-} from './components.js?v=20261205v2';
-import { renderAuthView } from './views/auth.js?v=20261205v2';
+} from './components.js?v=20261205v3';
+import { renderAuthView } from './views/auth.js?v=20261205v3';
 import {
   renderRoleAvatar,
   bindAvatarImageFallback,
@@ -41,7 +41,9 @@ import {
   normalizeRoomsList,
   patchChannelRoom,
   renderSpawnedChannelCardHtml,
-} from './views/agent-chat.js?v=20261205v2';
+  renderPanelCardsHtml,
+  extractLegacyPanelSnapshot,
+} from './views/agent-chat.js?v=20261205v3';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
 const GROUP_COLLAPSE_KEY = 'homenet.navGroupCollapsed';
@@ -224,21 +226,21 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 };
 
 const VIEW_LOADERS = {
-  home: () => import('./views/home.js?v=20261205v2'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261205v2'),
-  'agent-schedules': () => import('./views/agent-schedules.js?v=20261205v2'),
-  'agent-usage': () => import('./views/agent-usage.js?v=20261205v2'),
-  'agent-settings': () => import('./views/agent-settings.js?v=20261205v2'),
-  homepage: () => import('./views/homepage.js?v=20261205v2'),
-  iconhub: () => import('./views/iconhub.js?v=20261205v2'),
-  notes: () => import('./views/notes.js?v=20261205v2'),
-  ledger: () => import('./views/ledger.js?v=20261205v2'),
-  pve: () => import('./views/pve.js?v=20261205v2'),
-  'vps-sub': () => import('./views/vps-sub.js?v=20261205v2'),
-  mesh: () => import('./views/mesh.js?v=20261205v2'),
-  openlucky: () => import('./views/openlucky.js?v=20261205v2'),
-  logs: () => import('./views/logs.js?v=20261205v2'),
-  settings: () => import('./views/settings.js?v=20261205v2'),
+  home: () => import('./views/home.js?v=20261205v3'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261205v3'),
+  'agent-schedules': () => import('./views/agent-schedules.js?v=20261205v3'),
+  'agent-usage': () => import('./views/agent-usage.js?v=20261205v3'),
+  'agent-settings': () => import('./views/agent-settings.js?v=20261205v3'),
+  homepage: () => import('./views/homepage.js?v=20261205v3'),
+  iconhub: () => import('./views/iconhub.js?v=20261205v3'),
+  notes: () => import('./views/notes.js?v=20261205v3'),
+  ledger: () => import('./views/ledger.js?v=20261205v3'),
+  pve: () => import('./views/pve.js?v=20261205v3'),
+  'vps-sub': () => import('./views/vps-sub.js?v=20261205v3'),
+  mesh: () => import('./views/mesh.js?v=20261205v3'),
+  openlucky: () => import('./views/openlucky.js?v=20261205v3'),
+  logs: () => import('./views/logs.js?v=20261205v3'),
+  settings: () => import('./views/settings.js?v=20261205v3'),
 };
 
 function readCollapsedGroups() {
@@ -368,6 +370,7 @@ async function refreshAiSummaryQuietly() {
       channelsList: rooms,
       rolesList: adRoles.length ? adRoles : curState.rolesList || [],
       activeChannelId: nextActiveChannelId,
+      ...(bootRes?.aiEngineStatus ? { aiEngineStatus: bootRes.aiEngineStatus } : {}),
       aiSummary: {
         runningCount,
         schedulesLabel,
@@ -851,11 +854,16 @@ async function ensureAssistantBootstrap() {
   const data = await apiGet('/api/agent-chat/bootstrap');
   adBootstrapped = true;
   adRoles = Array.isArray(data?.roles) ? data.roles : [];
+  const patch = {};
   if (Array.isArray(data?.rooms)) {
-    store.set({
-      channelsList: normalizeRoomsList(data.rooms),
-      rolesList: adRoles,
-    });
+    patch.channelsList = normalizeRoomsList(data.rooms);
+    patch.rolesList = adRoles;
+  }
+  if (data?.aiEngineStatus) {
+    patch.aiEngineStatus = data.aiEngineStatus;
+  }
+  if (Object.keys(patch).length) {
+    store.set(patch);
   }
 }
 
@@ -947,13 +955,19 @@ function renderAssistantMessageHtml(m, rMap) {
     return `
       <div class="qa-user-row" data-ad-msg-id="${esc(m.id)}">
         ${pageCtxLabel ? `<span class="qa-ctx-mini">📍 ${esc(pageCtxLabel)}</span>` : ''}
-        <div class="qa-user-bubble">${esc(m.content || '')}</div>
+        <div class="qa-user-bubble ad-user-bubble">${renderMarkdownLite(m.content || '')}</div>
       </div>
     `;
   }
 
-  const role = rMap.get(m.roleId) || { id: m.roleId || 'chief', name: m.roleName || m.senderName || '小黑', avatar: m.roleId || 'chief' };
-  const roleName = m.roleName || m.senderName || role.name || '小黑';
+  const isChief = !m.roleId || m.roleId === 'chief';
+  const role = rMap.get(m.roleId) || {
+    id: m.roleId || 'chief',
+    name: isChief ? '小黑' : m.roleName || m.senderName || '小黑',
+    avatar: m.roleId || 'chief',
+  };
+  const roleName = isChief ? '小黑' : m.roleName || m.senderName || role.name || '小黑';
+  const isAiUnconfigured = Boolean(m.meta?.aiNotConfigured);
   const isRun = m.status === 'queued' || m.status === 'running';
   const statusHtml = isRun
     ? `<span class="ac-pill blue"><span class="ac-pulse"></span>思考执行中…</span>`
@@ -963,33 +977,35 @@ function renderAssistantMessageHtml(m, rMap) {
         ? `<span class="ac-pill warn">待审批</span>`
         : `<span class="mono" style="font-size:10px;color:var(--text-muted);">${esc(fmtClock(m.updatedAt || m.createdAt))}</span>`;
 
-  // Compact Thinking + Tool Steps Disclosure
+  // Compact Thinking + Tool Steps Disclosure (suppressed when AI engine is unconfigured)
   const stepItems = [];
-  if (m.thinkingText) {
-    stepItems.push(`
-      <div class="ac-step-item">
-        <div style="font-weight:650;color:var(--indigo-text);">✦ 思考与路由</div>
-        <div>${esc(m.thinkingText).replace(/\n/g, '<br>')}</div>
-      </div>
-    `);
-  }
-  if (Array.isArray(m.traces) && m.traces.length) {
-    for (const tr of m.traces) {
-      const stCls = tr.status === 'running' ? 'blue' : tr.status === 'error' ? 'danger' : 'ok';
-      const stTxt = tr.status === 'running' ? '执行中…' : tr.status === 'error' ? '失败' : fmtElapsed(tr.durationMs) || '完成';
+  if (!isAiUnconfigured) {
+    if (m.thinkingText) {
       stepItems.push(`
         <div class="ac-step-item">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-            <span class="mono" style="font-weight:650;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">⌘ ${esc(tr.name || tr.tool || 'tool')}</span>
-            <span class="ac-pill ${stCls} mono">${esc(stTxt)}</span>
-          </div>
-          ${tr.output ? `<pre class="ac-code">${esc(tr.output)}</pre>` : ''}
+          <div style="font-weight:650;color:var(--indigo-text);">✦ 思考与路由</div>
+          <div>${esc(m.thinkingText).replace(/\n/g, '<br>')}</div>
         </div>
       `);
     }
+    if (Array.isArray(m.traces) && m.traces.length) {
+      for (const tr of m.traces) {
+        const stCls = tr.status === 'running' ? 'blue' : tr.status === 'error' ? 'danger' : 'ok';
+        const stTxt = tr.status === 'running' ? '执行中…' : tr.status === 'error' ? '失败' : fmtElapsed(tr.durationMs) || '完成';
+        stepItems.push(`
+          <div class="ac-step-item">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <span class="mono" style="font-weight:650;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">⌘ ${esc(tr.name || tr.tool || 'tool')}</span>
+              <span class="ac-pill ${stCls} mono">${esc(stTxt)}</span>
+            </div>
+            ${tr.output ? `<pre class="ac-code">${esc(tr.output)}</pre>` : ''}
+          </div>
+        `);
+      }
+    }
   }
   let stepsHtml = '';
-  if (stepItems.length) {
+  if (!isAiUnconfigured && stepItems.length) {
     const sid = `ad-steps-${m.id}`;
     const isOpen = adOpenTraceIds.has(sid);
     const toolCnt = Array.isArray(m.traces) ? m.traces.length : 0;
@@ -1004,6 +1020,15 @@ function renderAssistantMessageHtml(m, rMap) {
       </div>
     `;
   }
+
+  const unconfiguredCtaHtml = isAiUnconfigured
+    ? `
+      <div class="ac-unconfigured-cta">
+        <button type="button" class="ac-btn primary sm" data-go-ai-config="agent-settings">配置 12 号机 DSH / 角色池 ↗</button>
+        <button type="button" class="ac-btn subtle sm" data-go-ai-config="agent-usage">配置模型网关与额度 ↗</button>
+      </div>
+    `
+    : '';
 
   let approvalHtml = '';
   if (m.approval) {
@@ -1030,6 +1055,16 @@ function renderAssistantMessageHtml(m, rMap) {
     `;
   }
 
+  const hasExplicitPanelCards = Array.isArray(m.panelCards) && m.panelCards.length > 0;
+  const legacySnap = !hasExplicitPanelCards ? extractLegacyPanelSnapshot(m.content || '') : null;
+  const displayContent = legacySnap ? legacySnap.cleanedContent : m.content || '';
+  const effectivePanelCards = hasExplicitPanelCards
+    ? m.panelCards
+    : legacySnap?.fallbackCards || [];
+  const panelCardsHtml = effectivePanelCards.length
+    ? renderPanelCardsHtml(effectivePanelCards, { compact: true })
+    : '';
+
   const spawnedHtml = m.spawnedChannel
     ? renderSpawnedChannelCardHtml(m.spawnedChannel, adRoles, {
         editingKey: adEditingSpawnCardKey,
@@ -1044,12 +1079,18 @@ function renderAssistantMessageHtml(m, rMap) {
         ${renderRoleAvatar(role, '')}
         <div style="min-width:0;flex:1;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
           <strong style="font-size:12px;">${esc(roleName)}</strong>
-          ${m.modelUsed ? `<span class="ac-msg-model">${esc(shortModelName(m.modelUsed))}</span>` : ''}
+          ${!isAiUnconfigured && m.modelUsed ? `<span class="ac-msg-model">${esc(shortModelName(m.modelUsed))}</span>` : ''}
         </div>
         ${statusHtml}
       </div>
       ${stepsHtml}
-      <div class="qa-agent-text ac-msg-text">${renderMarkdownLite(m.content || (isRun ? '小黑正在读取当前页面状态并执行指令…' : ''))}</div>
+      ${
+        displayContent || isRun
+          ? `<div class="qa-agent-text ac-msg-text">${renderMarkdownLite(displayContent || (isRun ? '小黑正在读取当前页面状态并执行指令…' : ''))}</div>`
+          : ''
+      }
+      ${panelCardsHtml}
+      ${unconfiguredCtaHtml}
       ${spawnedHtml}
       ${approvalHtml}
     </div>
@@ -1217,6 +1258,21 @@ function renderAssistantDrawerStream({ scrollBottom = false, stickIfNearBottom =
       );
     });
   });
+
+  streamEl.querySelectorAll('[data-go-ai-config]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetView = btn.getAttribute('data-go-ai-config') || 'agent-settings';
+      closeAssistantDrawer();
+      store.navigate(targetView, targetView === 'agent-settings' ? { section: 'dsh' } : null);
+    });
+  });
+
+  streamEl.querySelectorAll('[data-panel-nav-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetView = btn.getAttribute('data-panel-nav-view') || 'home';
+      store.navigate(targetView);
+    });
+  });
 }
 
 function syncAssistantDrawerChrome(state) {
@@ -1230,6 +1286,10 @@ function syncAssistantDrawerChrome(state) {
     ctxBtn.textContent = ctxEnabled
       ? `📍 当前页：${activeItem.label}`
       : `📍 当前页：${activeItem.label} (已关)`;
+  }
+  const unconfBanner = document.getElementById('adUnconfiguredBanner');
+  if (unconfBanner) {
+    unconfBanner.classList.toggle('visible', state.aiEngineStatus?.mode === 'unconfigured');
   }
   const chipsBar = document.getElementById('adChipsBar');
   if (chipsBar) {
@@ -1421,7 +1481,7 @@ function toggleAssistantDrawer() {
 async function openSettings(options = {}) {
   if (!store.get().authenticated) return;
   try {
-    settingsModPromise = settingsModPromise || import('./views/settings.js?v=20261205v2');
+    settingsModPromise = settingsModPromise || import('./views/settings.js?v=20261205v3');
     const mod = await settingsModPromise;
     if (typeof mod.openSettingsModal === 'function') {
       mod.openSettingsModal(buildViewCtx(), options);
@@ -1724,7 +1784,7 @@ async function handleLogout() {
   renderedViewKey = null;
   runCleanup(currentCleanup);
   currentCleanup = null;
-  store.set({ authenticated: false, user: null, overview: null, aiSummary: null, agentChatSummary: null });
+  store.set({ authenticated: false, user: null, overview: null, aiSummary: null, aiEngineStatus: null, agentChatSummary: null });
   installUnifiedSelects();
   bootstrap();
 }
@@ -1761,7 +1821,6 @@ function resolveTopbarMeta(state) {
 function buildShellHtml(state) {
   const user = state.user || {};
   const username = user.username || 'admin';
-  const topMeta = resolveTopbarMeta(state);
   const activeWorkItem = ALL_NAV_ITEMS.find((i) => i.id === state.currentView) || HOME_NAV_ITEM;
   const isDark = getTheme() === 'dark';
   const isAiSpace = state.navSpace === 'ai';
@@ -1952,14 +2011,23 @@ function buildShellHtml(state) {
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
             </button>
 
-            <!-- Primary Apple Liquid Glass Segmented Switcher: 💬 Chat | 🖥 Work -->
+            <button class="cmd-trigger" id="btnOpenCmdPalette" type="button" title="Spotlight 快捷搜索 (Ctrl+K)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <span class="cmd-trigger-label">搜索或跳转…</span>
+              <span class="kbd">Ctrl K</span>
+            </button>
+            ${state.app?.demoMode ? `<span class="badge badge-indigo mono">DEMO</span>` : ''}
+          </div>
+
+          <!-- Centerpiece Apple Liquid Glass Segmented Switcher: 💬 Chat | 🖥 Work -->
+          <div class="topbar-center">
             <div class="topbar-mode-switch" id="topbarModeSwitch" role="tablist" aria-label="主模块切换">
               <button
                 type="button"
                 role="tab"
                 id="btnModeChat"
                 aria-selected="${String(isAiSpace)}"
-                class="topbar-mode-btn mode-chat ${isAiSpace ? 'active' : ''}"
+                class="topbar-mode-btn mode-chat is-chat ${isAiSpace ? 'active' : ''}"
                 data-mode-switch="chat"
                 title="进入 💬 Chat 多角色协同与主助理空间"
               >
@@ -1972,7 +2040,7 @@ function buildShellHtml(state) {
                 role="tab"
                 id="btnModeWork"
                 aria-selected="${String(!isAiSpace)}"
-                class="topbar-mode-btn mode-work ${!isAiSpace ? 'active' : ''}"
+                class="topbar-mode-btn mode-work is-work ${!isAiSpace ? 'active' : ''}"
                 data-mode-switch="work"
                 title="返回 🖥 Work 基础设施控制平面"
               >
@@ -1980,20 +2048,9 @@ function buildShellHtml(state) {
                 <span>Work</span>
               </button>
             </div>
-
-            <span class="topbar-group-pill ${isAiSpace ? 'is-ai' : ''}" id="topbarGroupPill">${esc(topMeta.groupTitle)}</span>
-            <span class="topbar-page-title" id="topbarBreadcrumb">${esc(topMeta.label)}</span>
-            <span class="topbar-page-sub" id="topbarPageSub">${esc(topMeta.desc)}</span>
-            ${state.app?.demoMode ? `<span class="badge badge-indigo mono">DEMO</span>` : ''}
           </div>
 
           <div class="topbar-right">
-            <button class="cmd-trigger" id="btnOpenCmdPalette" type="button" title="Spotlight 快捷搜索 (Ctrl+K)">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-              <span class="cmd-trigger-label">搜索或跳转…</span>
-              <span class="kbd">Ctrl K</span>
-            </button>
-
             <!-- Forest Xiaohei AI Assistant Trigger (Ctrl+J) -->
             <button
               class="ai-assistant-trigger ${adOpen ? 'active' : ''}"
@@ -2057,6 +2114,15 @@ function buildShellHtml(state) {
             </div>
           </div>
 
+          <button
+            type="button"
+            class="ad-unconfigured-banner ${state.aiEngineStatus?.mode === 'unconfigured' ? 'visible' : ''}"
+            id="adUnconfiguredBanner"
+            title="前往配置 12 号机 DSH 或模型网关"
+          >
+            <span>⚠️ 未连接 AI 引擎 · 点此配置 ↗</span>
+          </button>
+
           <div class="qa-chips-bar ad-chips-bar" id="adChipsBar">
             ${renderAssistantChipsHtml(state)}
           </div>
@@ -2073,10 +2139,10 @@ function buildShellHtml(state) {
               >${adForceSpawn ? '✓ 多角色建频道 (已开)' : '🤝 多角色建频道'}</button>
               <span class="ad-foot-hint mono">Enter 发送 · Shift+Enter 换行</span>
             </div>
-            <div class="ad-input-row">
+            <div class="ad-input-row ad-composer-box">
               <textarea
                 id="adInput"
-                class="qa-input ad-textarea"
+                class="qa-input ad-input ad-textarea"
                 rows="2"
                 placeholder="边看边问小黑，复杂任务自动拉起 #频道 协同…"
               >${esc(adInputText)}</textarea>
@@ -2135,17 +2201,12 @@ function updateShellChrome(state) {
     syncAssistantDrawerChrome(state);
   }
 
-  // Topbar breadcrumbs
-  const topMeta = resolveTopbarMeta(state);
-  const groupPill = document.getElementById('topbarGroupPill');
-  const crumb = document.getElementById('topbarBreadcrumb');
-  const sub = document.getElementById('topbarPageSub');
-  if (groupPill) {
-    groupPill.textContent = topMeta.groupTitle;
-    groupPill.classList.toggle('is-ai', isAiSpace);
+  // Sync unconfigured AI engine banner inside drawer & keep browser tab title updated
+  const unconfBanner = document.getElementById('adUnconfiguredBanner');
+  if (unconfBanner) {
+    unconfBanner.classList.toggle('visible', state.aiEngineStatus?.mode === 'unconfigured');
   }
-  if (crumb) crumb.textContent = topMeta.label;
-  if (sub) sub.textContent = topMeta.desc;
+  const topMeta = resolveTopbarMeta(state);
   document.title = `${topMeta.label} · HomeNet Hub`;
 
   // Active nav buttons (Work views + Chat schedules / usage / settings)
@@ -2433,6 +2494,11 @@ function mountShell(state) {
 
   document.getElementById('adBtnClose')?.addEventListener('click', () => {
     closeAssistantDrawer();
+  });
+
+  document.getElementById('adUnconfiguredBanner')?.addEventListener('click', () => {
+    closeAssistantDrawer();
+    store.navigate('agent-settings', { section: 'dsh' });
   });
 
   document.getElementById('adBtnCtxToggle')?.addEventListener('click', () => {

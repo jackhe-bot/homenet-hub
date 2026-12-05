@@ -78,12 +78,16 @@ export function selectAcpTier(promptText, { isAuxTask = false, roleId = '' } = {
   if (isAuxTask) {
     return { tier: 'fast', model: HERMES_TIER_MODELS.fast, thoughtLevel: 'low' };
   }
-  if (
-    roleId === 'reviewer' ||
-    roleId === 'architect' ||
+  const isDeepPrompt =
     /架构|评审|根因|深度分析|重构|迁移|设计方案|audit|architecture/i.test(text) ||
-    text.length >= 900
-  ) {
+    text.length >= 900;
+  if (roleId === 'chief') {
+    if (isDeepPrompt) {
+      return { tier: 'deep', model: HERMES_TIER_MODELS.deep, thoughtLevel: 'high' };
+    }
+    return { tier: 'default', model: HERMES_TIER_MODELS.default, thoughtLevel: 'high' };
+  }
+  if (roleId === 'reviewer' || roleId === 'architect' || isDeepPrompt) {
     return { tier: 'deep', model: HERMES_TIER_MODELS.deep, thoughtLevel: 'high' };
   }
   if (text.length <= 40) {

@@ -71,7 +71,7 @@ function createTestApp(dir, extraOverrides = {}) {
     HOST: '127.0.0.1',
     PORT: 0,
     DATA_DIR: dir,
-    DEMO_MODE: 'false',
+    DEMO_MODE: 'true',
     ADMIN_USERNAME: 'admin',
     ADMIN_PASSWORD: 'TestPassword123!',
     ENABLE_SCHEDULER: 'false',

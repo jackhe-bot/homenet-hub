@@ -330,7 +330,7 @@ function startMockDshServer(expectedToken = 'dsh-secret-token-123456') {
   });
 }
 
-function startMockModelGatewayServer({ models = ['deepseek/deepseek-chat'], expectedKey = '' } = {}) {
+function startMockModelGatewayServer({ models = ['deepseek/deepseek-chat'], expectedKey = '', chatHandler = null } = {}) {
   const requests = [];
   const deployments = new Map();
   // Seed initial deployments (YAML static by default)
@@ -466,6 +466,39 @@ function startMockModelGatewayServer({ models = ['deepseek/deepseek-chat'], expe
       if (!existing) return respond(404, { detail: 'model not found' });
       existing.model_info.blocked = req.url === '/model/block';
       return respond(200, { id, blocked: existing.model_info.blocked });
+    }
+    if ((req.url === '/v1/chat/completions' || req.url === '/chat/completions') && req.method === 'POST') {
+      if (expectedKey && req.headers.authorization !== `Bearer ${expectedKey}`) {
+        return respond(401, { error: { message: 'invalid api key' } });
+      }
+      if (typeof chatHandler === 'function') {
+        const custom = await chatHandler(body, req);
+        if (custom && typeof custom === 'object') {
+          return respond(custom.status || 200, custom.body ?? {});
+        }
+      }
+      const userMsg = [...(body?.messages || [])].reverse().find((m) => m.role === 'user')?.content || '';
+      const replyModel = String(body?.model || 'deepseek/deepseek-chat');
+      return respond(200, {
+        id: 'chatcmpl-mock-001',
+        object: 'chat.completion',
+        model: replyModel,
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: 'assistant',
+              content: `[Gateway LLM 回复] 已收到：${String(userMsg).slice(0, 60)}`,
+            },
+            finish_reason: 'stop',
+          },
+        ],
+        usage: {
+          prompt_tokens: 88,
+          completion_tokens: 34,
+          total_tokens: 122,
+        },
+      });
     }
 
     return respond(404, { error: 'not found' });
@@ -845,7 +878,7 @@ test('resolveRouting & allocateSubagentSeq & resolveInFlightPolicy: 4-tier routi
 
 test('Agent Chat REST API: auth, config, roles, rooms, inFlight(interrupt_merge/guide/parallel), divider undo, approval, cancel & export-note', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'homenet-agent-chat-e2e-'));
-  const app = createTestApp(dir);
+  const app = createTestApp(dir, { DEMO_MODE: 'true' });
   const { port } = await app.start();
 
   try {
@@ -1799,28 +1832,38 @@ test('QA Regression: role tone/shortLabel, remote role cache across routes, fall
     assert.equal(clearTokRes.json.config.hasToken, false);
     assert.equal(clearTokRes.json.config.mode, 'demo');
 
-    // Subagent fields (msgId + messageId, roleName + senderName, elapsedMs), room counts & approval desc/scopes
-    const sendRun = await sendHttp(port, {
-      method: 'POST',
-      path: `/api/agent-chat/rooms/${DEFAULT_ROOM_ID}/messages`,
-      headers: authHeaders,
-      body: { content: '@operator 重启 nginx 网关服务' },
-    });
-    assert.equal(sendRun.status, 201);
-    const active0 = sendRun.json.activeSubagents[0];
-    assert.equal(active0.msgId, active0.messageId);
-    assert.equal(active0.roleName, active0.senderName);
-    assert.equal(typeof active0.elapsedMs, 'number');
+    // Subagent fields (msgId + messageId, roleName + senderName, elapsedMs), room counts & approval desc/scopes (in demoMode)
+    const demoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homenet-qa-reg-demo-'));
+    const demoApp = createTestApp(demoDir, { DEMO_MODE: 'true' });
+    const { port: demoPort } = await demoApp.start();
+    try {
+      const demoCookie = await loginSession(demoPort);
+      const demoHeaders = { Cookie: demoCookie };
+      const sendRun = await sendHttp(demoPort, {
+        method: 'POST',
+        path: `/api/agent-chat/rooms/${DEFAULT_ROOM_ID}/messages`,
+        headers: demoHeaders,
+        body: { content: '@operator 重启 nginx 网关服务' },
+      });
+      assert.equal(sendRun.status, 201);
+      const active0 = sendRun.json.activeSubagents[0];
+      assert.equal(active0.msgId, active0.messageId);
+      assert.equal(active0.roleName, active0.senderName);
+      assert.equal(typeof active0.elapsedMs, 'number');
 
-    await sleep(70);
-    const roomPoll = await sendHttp(port, {
-      path: `/api/agent-chat/rooms/${DEFAULT_ROOM_ID}/messages`,
-      headers: authHeaders,
-    });
-    assert.equal(roomPoll.json.room.pendingApprovalCount, 1);
-    const pendingMsg = roomPoll.json.messages.find((m) => m.id === active0.messageId);
-    assert.ok(pendingMsg.approval.desc.length > 0);
-    assert.deepEqual(pendingMsg.approval.scopes, ['once', 'session', 'all']);
+      await sleep(70);
+      const roomPoll = await sendHttp(demoPort, {
+        path: `/api/agent-chat/rooms/${DEFAULT_ROOM_ID}/messages`,
+        headers: demoHeaders,
+      });
+      assert.equal(roomPoll.json.room.pendingApprovalCount, 1);
+      const pendingMsg = roomPoll.json.messages.find((m) => m.id === active0.messageId);
+      assert.ok(pendingMsg.approval.desc.length > 0);
+      assert.deepEqual(pendingMsg.approval.scopes, ['once', 'session', 'all']);
+    } finally {
+      await demoApp.stop();
+      fs.rmSync(demoDir, { recursive: true, force: true });
+    }
   } finally {
     await app.stop();
     await mockDsh.close();
@@ -2068,7 +2111,7 @@ test('Main Assistant & #Channel unit: legacy SQLite smooth migration, deriveSpaw
 
 test('Main Assistant & #Channel E2E: bootstrap resident room, PATCH/PUT #rename & archive, 1v1 short chat, auto-spawn multi-role #channel & live card sync', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'homenet-assistant-spawn-'));
-  const app = createTestApp(dir);
+  const app = createTestApp(dir, { DEMO_MODE: 'true' });
   const { port } = await app.start();
 
   try {
@@ -2255,5 +2298,265 @@ test('Main Assistant & #Channel E2E: bootstrap resident room, PATCH/PUT #rename 
   } finally {
     await app.stop();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Production unconfigured guard, direct Model Gateway /v1/chat/completions, chief neon+high floor, chitchat guard & structured panelCards', async () => {
+  // 1) Production mode (DEMO_MODE=false) with NO DSH token & NO model gateway key -> honest unconfigured guidance, zero fake traces/replies
+  const dirUnconf = fs.mkdtempSync(path.join(os.tmpdir(), 'homenet-prod-unconf-'));
+  const appUnconf = createTestApp(dirUnconf, {
+    DEMO_MODE: 'false',
+    DSH_API_TOKEN: '',
+    MODEL_GATEWAY_API_KEY: '',
+  });
+  const { port: portUnconf } = await appUnconf.start();
+  try {
+    const cookie = await loginSession(portUnconf);
+    const authHeaders = { Cookie: cookie };
+
+    const boot = await sendHttp(portUnconf, { path: '/api/agent-chat/bootstrap', headers: authHeaders });
+    assert.equal(boot.status, 200);
+    assert.deepEqual(boot.json.aiEngineStatus, {
+      mode: 'unconfigured',
+      liveReady: false,
+      gatewayReady: false,
+      demoMode: false,
+    });
+
+    const hiRes = await sendHttp(portUnconf, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
+      headers: authHeaders,
+      body: {
+        content: '你好',
+        pageContext: { view: 'home', label: '首页概览', enabled: true },
+      },
+    });
+    assert.equal(hiRes.status, 201);
+    assert.equal(hiRes.json.spawnedChannel, null);
+    const reply = hiRes.json.agentMessages[0];
+    assert.equal(reply.status, 'completed');
+    assert.equal(reply.senderName, '小黑');
+    assert.equal(reply.meta.aiNotConfigured, true);
+    assert.equal(reply.meta.executionMode, 'unconfigured');
+    assert.equal(reply.meta.mode, 'unconfigured');
+    assert.deepEqual(reply.traces, []);
+    assert.equal(reply.modelUsed, '');
+    assert.equal(reply.usage, null);
+    assert.deepEqual(reply.panelCards, []);
+    assert.equal(reply.content.includes('已处理请求'), false);
+    assert.equal(reply.content.includes('实时面板数据快照'), false);
+    assert.ok(reply.content.includes('尚未连接可用的 AI 引擎'));
+
+    // Even a multi-role prompt MUST NOT auto-spawn a fake #channel in unconfigured production mode
+    const complexRes = await sendHttp(portUnconf, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
+      headers: authHeaders,
+      body: {
+        content: '帮我联合排查 PVE 宿主机与 OpenLucky 反代异常，编写自动恢复脚本并做安全审计',
+      },
+    });
+    assert.equal(complexRes.status, 201);
+    assert.equal(complexRes.json.spawnedChannel, null);
+    assert.equal(complexRes.json.agentMessages[0].meta.aiNotConfigured, true);
+  } finally {
+    await appUnconf.stop();
+    fs.rmSync(dirUnconf, { recursive: true, force: true });
+  }
+
+  // 2) Production mode (DEMO_MODE=false) with ONLY Model Gateway URL + API Key (NO DSH Token) -> real /v1/chat/completions + panelCards + error handling
+  let failNextGatewayCall = false;
+  const mockGw = await startMockModelGatewayServer({
+    models: ['deepseek/deepseek-chat'],
+    expectedKey: 'sk-direct-gw-key-999',
+    chatHandler: (body) => {
+      if (failNextGatewayCall) {
+        return { status: 500, body: { error: { message: 'upstream model overloaded' } } };
+      }
+      const userContent = [...(body?.messages || [])].reverse().find((m) => m.role === 'user')?.content || '';
+      return {
+        status: 200,
+        body: {
+          id: 'chatcmpl-real-001',
+          model: body?.model || 'deepseek/deepseek-chat',
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: `真实网关回复：已收到「${userContent}」，一切运行平稳。`,
+              },
+              finish_reason: 'stop',
+            },
+          ],
+          usage: {
+            prompt_tokens: 135,
+            completion_tokens: 42,
+            total_tokens: 177,
+          },
+        },
+      };
+    },
+  });
+  const dirGw = fs.mkdtempSync(path.join(os.tmpdir(), 'homenet-prod-gw-'));
+  const appGw = createTestApp(dirGw, {
+    DEMO_MODE: 'false',
+    DSH_API_TOKEN: '',
+    MODEL_GATEWAY_URL: mockGw.url,
+    MODEL_GATEWAY_API_KEY: 'sk-direct-gw-key-999',
+  });
+  const { port: portGw } = await appGw.start();
+  try {
+    const cookie = await loginSession(portGw);
+    const authHeaders = { Cookie: cookie };
+
+    const bootGw = await sendHttp(portGw, { path: '/api/agent-chat/bootstrap', headers: authHeaders });
+    assert.equal(bootGw.status, 200);
+    assert.deepEqual(bootGw.json.aiEngineStatus, {
+      mode: 'model_gateway',
+      liveReady: false,
+      gatewayReady: true,
+      demoMode: false,
+    });
+
+    // 2a) PVE panel query via direct Model Gateway -> returns real LLM text, real token usage AND structured panelCards
+    const pveSend = await sendHttp(portGw, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
+      headers: authHeaders,
+      body: {
+        content: '帮我看下当前 PVE 状态',
+        pageContext: { view: 'pve', label: '虚拟机 PVE', enabled: true },
+      },
+    });
+    assert.equal(pveSend.status, 201);
+    const pveMsgId = pveSend.json.agentMessages[0].id;
+    assert.equal(pveSend.json.agentMessages[0].senderName, '小黑');
+    assert.equal(pveSend.json.agentMessages[0].thoughtLevel, 'high');
+
+    await sleep(120);
+    const pvePoll = await sendHttp(portGw, {
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
+      headers: authHeaders,
+    });
+    const pveDone = pvePoll.json.messages.find((m) => m.id === pveMsgId);
+    assert.equal(pveDone.status, 'completed');
+    assert.equal(pveDone.meta.executionMode, 'model_gateway');
+    assert.equal(pveDone.modelUsed, 'deepseek/deepseek-chat');
+    assert.ok(pveDone.content.includes('真实网关回复'));
+    assert.equal(pveDone.usage.prompt_tokens, 135);
+    assert.equal(pveDone.usage.completion_tokens, 42);
+    assert.equal(pveDone.usage.total_tokens, 177);
+    assert.equal(pveDone.usage.totalTokens, 177);
+    assert.ok(Array.isArray(pveDone.panelCards) && pveDone.panelCards.length === 1);
+    assert.equal(pveDone.panelCards[0].view, 'pve');
+    assert.ok(pveDone.panelCards[0].kpis.length >= 2);
+    assert.ok(
+      mockGw.requests.some(
+        (r) => r.method === 'POST' && r.url === '/v1/chat/completions' && r.auth === 'Bearer sk-direct-gw-key-999'
+      )
+    );
+
+    // 2b) Casual greeting "你好" via Model Gateway -> does NOT attach homepage snapshot or panelCards
+    const gwHi = await sendHttp(portGw, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
+      headers: authHeaders,
+      body: {
+        content: '你好',
+        pageContext: { view: 'home', label: '首页概览', enabled: true },
+      },
+    });
+    assert.equal(gwHi.status, 201);
+    const gwHiId = gwHi.json.agentMessages[0].id;
+    await sleep(120);
+    const gwHiPoll = await sendHttp(portGw, {
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
+      headers: authHeaders,
+    });
+    const gwHiDone = gwHiPoll.json.messages.find((m) => m.id === gwHiId);
+    assert.equal(gwHiDone.status, 'completed');
+    assert.deepEqual(gwHiDone.panelCards, []);
+    assert.equal(gwHiDone.traces.some((t) => t.tool === 'mcp_read_snapshot'), false);
+    const lastChatReq = [...mockGw.requests].reverse().find((r) => r.url === '/v1/chat/completions');
+    assert.equal(String(lastChatReq?.body?.messages?.[0]?.content || '').includes('门户站点'), false);
+
+    // 2c) Upstream error -> settles to status='failed' with clear Chinese error (never faking a demo reply)
+    failNextGatewayCall = true;
+    const gwErr = await sendHttp(portGw, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
+      headers: authHeaders,
+      body: { content: '帮我查一下异常日志' },
+    });
+    assert.equal(gwErr.status, 201);
+    const gwErrId = gwErr.json.agentMessages[0].id;
+    await sleep(120);
+    const gwErrPoll = await sendHttp(portGw, {
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
+      headers: authHeaders,
+    });
+    const gwErrDone = gwErrPoll.json.messages.find((m) => m.id === gwErrId);
+    assert.equal(gwErrDone.status, 'failed');
+    assert.ok(gwErrDone.content.includes('模型网关调用失败'));
+    assert.ok(gwErrDone.content.includes('upstream model overloaded'));
+  } finally {
+    await appGw.stop();
+    await mockGw.close();
+    fs.rmSync(dirGw, { recursive: true, force: true });
+  }
+
+  // 3) Demo mode (DEMO_MODE=true): chief floor (gemini-4-neon + high), natural chitchat reply, zero fake tools/snapshots
+  const dirDemo = fs.mkdtempSync(path.join(os.tmpdir(), 'homenet-demo-chitchat-'));
+  const appDemo = createTestApp(dirDemo, { DEMO_MODE: 'true' });
+  const { port: portDemo } = await appDemo.start();
+  try {
+    const cookie = await loginSession(portDemo);
+    const authHeaders = { Cookie: cookie };
+
+    const bootDemo = await sendHttp(portDemo, { path: '/api/agent-chat/bootstrap', headers: authHeaders });
+    assert.equal(bootDemo.status, 200);
+    assert.deepEqual(bootDemo.json.aiEngineStatus, {
+      mode: 'demo',
+      liveReady: false,
+      gatewayReady: false,
+      demoMode: true,
+    });
+
+    const demoHi = await sendHttp(portDemo, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
+      headers: authHeaders,
+      body: {
+        content: '你好',
+        pageContext: { view: 'home', label: '首页概览', enabled: true },
+      },
+    });
+    assert.equal(demoHi.status, 201);
+    const hiMsgId = demoHi.json.agentMessages[0].id;
+    assert.equal(demoHi.json.agentMessages[0].senderName, '小黑');
+    assert.equal(demoHi.json.agentMessages[0].modelUsed, 'antigravity/gemini-4-neon');
+    assert.equal(demoHi.json.agentMessages[0].thoughtLevel, 'high');
+
+    await sleep(90);
+    const demoPoll = await sendHttp(portDemo, {
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
+      headers: authHeaders,
+    });
+    const hiDone = demoPoll.json.messages.find((m) => m.id === hiMsgId);
+    assert.equal(hiDone.status, 'completed');
+    assert.equal(hiDone.senderName, '小黑');
+    assert.equal(hiDone.modelUsed, 'antigravity/gemini-4-neon');
+    assert.equal(hiDone.thoughtLevel, 'high');
+    assert.deepEqual(hiDone.traces, []);
+    assert.deepEqual(hiDone.panelCards, []);
+    assert.equal(hiDone.content.includes('已处理请求'), false);
+    assert.equal(hiDone.content.includes('180 秒内群管家自动直通'), false);
+    assert.equal(hiDone.content.includes('实时面板数据快照'), false);
+    assert.ok(hiDone.content.includes('小黑'));
+  } finally {
+    await appDemo.stop();
+    fs.rmSync(dirDemo, { recursive: true, force: true });
   }
 });

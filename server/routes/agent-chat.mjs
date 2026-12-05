@@ -490,7 +490,9 @@ function mapMessageRow(row) {
         : 0;
   const modelUsed = String(meta?.modelUsed || meta?.acpModel || usage?.model || '').trim();
   const thoughtLevel = String(meta?.thoughtLevel || '').trim();
-  const tokenEst = Number(usage?.totalTokens || 0) || (row.sender_type === 'agent' ? estimateTokens(row.content) : 0);
+  const tokenEst = meta?.aiNotConfigured
+    ? 0
+    : Number(usage?.totalTokens || 0) || (row.sender_type === 'agent' ? estimateTokens(row.content) : 0);
   return {
     id: row.id,
     roomId: row.room_id,
@@ -530,6 +532,7 @@ function mapMessageRow(row) {
     spawnedChannel:
       meta?.spawnedChannel && typeof meta.spawnedChannel === 'object' ? meta.spawnedChannel : null,
     mutatedViews: Array.isArray(meta?.mutatedViews) ? meta.mutatedViews : [],
+    panelCards: Array.isArray(meta?.panelCards) ? meta.panelCards : [],
     pageContext: meta?.pageContext && typeof meta.pageContext === 'object' ? meta.pageContext : null,
     modelUsed,
     thoughtLevel,
@@ -645,6 +648,8 @@ function stripMentionsAndBoilerplate(text) {
     .replace(/\n*📊\s*\*\*实时面板数据快照[\s\S]*$/m, ' ')
     .replace(/@[a-zA-Z0-9_\u4e00-\u9fa5-]{1,32}/g, ' ')
     .replace(/可继续直接追问（180\s*秒内群管家自动直通）[。.]?/g, ' ')
+    .replace(/，核心指标与状态明细见下方卡片，如需继续排查或操作可直接追问[。.]?/g, ' ')
+    .replace(/已为你同步采集[^\n，。]{1,60}实时数据(?:（[^）]{1,60}）)?/g, ' ')
     .replace(/核心处理结果：已按[^\n，。]{1,30}职责完成分析与执行建议[，,]?/g, ' ')
     .replace(/【[^】]{1,48}】(?:已处理请求：)?/g, ' ');
 }
@@ -653,6 +658,29 @@ function stripLeadingMentions(text) {
   return String(text || '')
     .replace(/^(?:\s*@[a-zA-Z0-9_\u4e00-\u9fa5-]{1,32}\s*)+/g, '')
     .trim();
+}
+
+const UNCONFIGURED_AI_GUIDANCE =
+  '尚未连接可用的 AI 引擎（12 号主机 DSH Token 与模型网关 API Key 均未配置），当前不会模拟假回复。请点击下方按钮前往配置 12 号机 DSH 或模型网关，保存后即可开始真实 AI 对话。';
+
+const BUSINESS_DOMAIN_CUE_RE =
+  /pve|proxmox|宿主机|节点|虚拟机|容器|反代|反向代理|openlucky|证书|ssl|tls|waf|防火墙|日志|告警|异常|mesh|headscale|tailscale|订阅|clash|mihomo|vps|首页|门户|homepage|服务|随手记|笔记|备忘|往来账|账本|巡检|状态|概览|健康|模型|网关|litellm|配额|额度|备份|重启|关机|开机|代码|脚本|接口|api|bug|报错|排查|审计|路由|dns|端口|磁盘|内存|cpu|docker|nginx|定时|任务|周报|纪要|频道|面板|页面|指标|策略|规则|权限|漏洞|部署|重构|架构|排障/i;
+
+const CASUAL_GREETING_RE =
+  /^(?:(?:你好|您好|哈喽|哈罗|嗨|hi|hello|hey|yo|hola|早安|早上好|早|上午好|中午好|下午好|晚上好|晚安|在吗|在不在|有人吗|小黑|小黑在吗|小黑你好|谢谢|多谢|感谢|thx|thanks|thank\s+you|ok|okay|好的|收到|明白|嗯|嗯嗯|哈哈|哈哈哈|测试|测试一下|test|ping|你是谁|你能做什么|介绍一下你自己|自我介绍)(?:呀|啊|呢|哦|哈|吧|嘛|啦)?[\s!！?？。.，,~～、]*){1,2}$/i;
+
+export function isCasualGreetingOrChitchat(text) {
+  const stripped = stripLeadingMentions(String(text ?? '')).trim();
+  if (!stripped || stripped.length > 28) return false;
+  if (BUSINESS_DOMAIN_CUE_RE.test(stripped)) return false;
+  return CASUAL_GREETING_RE.test(stripped);
+}
+
+function resolveDisplaySenderName(roleObj, room = null) {
+  if (room?.kind === 'assistant' && roleObj?.id === 'chief') {
+    return '小黑';
+  }
+  return roleObj?.name || roleObj?.id || 'Agent';
 }
 
 export function extractMeaningfulTerms(text) {
@@ -1205,10 +1233,15 @@ export function assembleRoomContext({
   );
   let usedTokens = estimateTokens(layer1Text);
 
-  // Layer 1a: Active Page Context Snapshot (when Copilot pageContext is enabled)
+  // Layer 1a: Active Page Context Snapshot (when Copilot pageContext is enabled & not casual chitchat)
   let pageContextText = '';
+  const skipPageContextForChitchat = isCasualGreetingOrChitchat(currentQuery);
   const activePageCtx =
-    pageContext && typeof pageContext === 'object' && pageContext.enabled !== false && pageContext.view
+    !skipPageContextForChitchat &&
+    pageContext &&
+    typeof pageContext === 'object' &&
+    pageContext.enabled !== false &&
+    pageContext.view
       ? pageContext
       : null;
   if (activePageCtx) {
@@ -1734,14 +1767,25 @@ export function resolveRouting({
       LEADING_CONTINUATION_RE.test(cleanText) ||
       INLINE_PRONOUN_CONTINUATION_RE.test(cleanText);
 
+    const lastUserMsgInSeg = [...segment].reverse().find((m) => (m.senderType ?? m.sender_type) === 'user');
+    const lastUserMeta =
+      lastUserMsgInSeg?.meta ?? parseJsonSafe(lastUserMsgInSeg?.meta_json, null);
+    const lastUserPageView = String(lastUserMeta?.pageContext?.view || '').trim().toLowerCase();
+    const switchedPageWithCurrentPageQuery =
+      Boolean(activePageView) &&
+      Boolean(lastUserPageView) &&
+      lastUserPageView !== activePageView &&
+      /当前页面|当前面板|本页|此页|这个页面/i.test(cleanText);
+
     // 3a. If message hits sticky role's keywords OR overlaps sticky role's active topic -> keep sticky!
-    // (Exception: if user switched pageContext to another specialist domain and query has no pronoun/topic overlap with sticky role and only weak generic keyword <= 1.5, allow pageContext evaluation below)
+    // (Exception: if user switched pageContext to another specialist domain and query has no pronoun/topic overlap with sticky role and only weak generic keyword <= 1.5,
+    // or explicitly asks about "当前页面/当前面板" after switching to a different page view with zero sticky keywords, allow pageContext evaluation below)
     const shouldYieldWeakStickyToPage =
       Boolean(pageRoleId) &&
       pageRoleId !== stickyRoleId &&
-      stickyLexOverlap.weight < 2 &&
       !hasContinuationCue &&
-      stickyKwScore <= 1.5;
+      ((stickyLexOverlap.weight < 2 && stickyKwScore <= 1.5) ||
+        (switchedPageWithCurrentPageQuery && stickyKwScore === 0));
     if ((stickyKwScore > 0 || stickyLexOverlap.weight >= 2) && !shouldYieldWeakStickyToPage) {
       return {
         targetRoleIds: [stickyRoleId],
@@ -1756,22 +1800,25 @@ export function resolveRouting({
     }
 
     // 3b. Sticky role has ZERO keyword & ZERO topic overlap -> check Historical Topic Return first!
+    // (Skip topic_return when user explicitly switched pageContext and asks about "当前页面/当前面板")
     let bestHistReturn = null;
-    for (const rId of participatedRoles) {
-      if (rId === stickyRoleId || rId === 'chief') continue;
-      const rTerms = extractMeaningfulTerms((roleHistoryTextMap.get(rId) || []).join('\n'));
-      const overlap = scoreTermOverlap(newTerms, rTerms);
-      const kwEntry = scoreByRoleId.get(rId);
-      const combinedScore = overlap.weight * 1.5 + (kwEntry ? kwEntry.score : 0);
-      if (overlap.weight >= 3 || (overlap.weight >= 2 && (kwEntry?.score || 0) >= 1.5)) {
-        if (!bestHistReturn || combinedScore > bestHistReturn.combinedScore) {
-          bestHistReturn = {
-            roleId: rId,
-            roleName: roleById.get(rId)?.name || rId,
-            overlap,
-            kwScore: kwEntry?.score || 0,
-            combinedScore,
-          };
+    if (!(switchedPageWithCurrentPageQuery && pageRoleId)) {
+      for (const rId of participatedRoles) {
+        if (rId === stickyRoleId || rId === 'chief') continue;
+        const rTerms = extractMeaningfulTerms((roleHistoryTextMap.get(rId) || []).join('\n'));
+        const overlap = scoreTermOverlap(newTerms, rTerms);
+        const kwEntry = scoreByRoleId.get(rId);
+        const combinedScore = overlap.weight * 1.5 + (kwEntry ? kwEntry.score : 0);
+        if (overlap.weight >= 3 || (overlap.weight >= 2 && (kwEntry?.score || 0) >= 1.5)) {
+          if (!bestHistReturn || combinedScore > bestHistReturn.combinedScore) {
+            bestHistReturn = {
+              roleId: rId,
+              roleName: roleById.get(rId)?.name || rId,
+              overlap,
+              kwScore: kwEntry?.score || 0,
+              combinedScore,
+            };
+          }
         }
       }
     }
@@ -2567,10 +2614,15 @@ async function dispatchRoleMessagesInRoom({
   activePageSnapshot = null,
   copilotCtx = null,
   configuredExecMode = 'dsh_acp',
+  demoMode = undefined,
   nowMs = Date.now(),
 }) {
   const agentMessages = [];
   const liveReady = dsh.isLiveReady();
+  const gatewayReady = !liveReady && Boolean(dsh.isModelGatewayChatReady?.());
+  const isDemoMode = demoMode !== undefined ? Boolean(demoMode) : Boolean(dsh?.config?.demoMode);
+  const isAssistantRoom = updatedRoom?.kind === 'assistant' || roomId === ASSISTANT_ROOM_ID;
+  const isChitchat = isCasualGreetingOrChitchat(content);
   let overallInFlightAction = 'normal';
   let overallAffectedMsgId = '';
 
@@ -2741,6 +2793,17 @@ async function dispatchRoleMessagesInRoom({
     const agentTs = nowIso(nowMs + 2 + idx);
     const useTeam = Boolean(routing.useTeam && targetRoleId === 'chief');
     const reviewMode = useTeam ? routing.reviewMode : '';
+    const displaySenderName = resolveDisplaySenderName(roleObj, updatedRoom);
+
+    // 4-tier execution dispatch priority:
+    // 1) DSH liveReady -> dsh_acp / dsh_role
+    // 2) Model Gateway ready -> model_gateway (direct OpenAI-compatible /v1/chat/completions)
+    // 3) Local ACP configured -> local_acp (agy acp)
+    // 4) Unconfigured in production (!isDemoMode) -> honest guidance (never fake!)
+    //    or Demo mode (isDemoMode) -> scheduleDemoExecution
+    const useModelGateway = !liveReady && gatewayReady;
+    const useLocalAcp = !liveReady && !useModelGateway && !useTeam && configuredExecMode === 'local_acp';
+    const isUnconfigured = !liveReady && !useModelGateway && !useLocalAcp && !isDemoMode;
 
     // Dynamic model & thought level decision via selectAcpTier (assistant-driven)
     const tierPlan = selectAcpTier(effectiveUserContent, { roleId: targetRoleId });
@@ -2748,23 +2811,26 @@ async function dispatchRoleMessagesInRoom({
     const tierReason =
       tierPlan.tier === 'deep'
         ? '复杂推理/架构/审核 → 助理动态选用深度档位 (high)'
-        : tierPlan.tier === 'fast'
-          ? '轻量短指令 → 助理动态选用快速档位 (low)'
-          : '常规协作任务 → 助理动态选用均衡档位 (medium)';
+        : targetRoleId === 'chief'
+          ? '总管保底档位 → 最低使用 gemini-4-neon (high)'
+          : tierPlan.tier === 'fast'
+            ? '轻量短指令 → 助理动态选用快速档位 (low)'
+            : '常规协作任务 → 助理动态选用均衡档位 (medium)';
     const isAutoTierEligible =
       roleObj.autoModel !== false &&
       (!roleObj.defaultModel ||
         roleObj.defaultModel.startsWith('antigravity/gemini-4-') ||
         roleObj.defaultModel === DEFAULT_ACP_MODEL);
 
-    const useLocalAcp = !useTeam && configuredExecMode === 'local_acp';
     const shouldUseDshAcp =
+      !isUnconfigured &&
+      !useModelGateway &&
       !useTeam &&
       !useLocalAcp &&
       (configuredExecMode === 'dsh_acp' || isAcpModelId(roleObj.defaultModel));
     let selectedAcpModel = '';
     let autoModelSelected = false;
-    if (useLocalAcp || shouldUseDshAcp) {
+    if (!isUnconfigured && (useLocalAcp || shouldUseDshAcp || useModelGateway)) {
       if (isAutoTierEligible) {
         selectedAcpModel = await dsh.resolveAcpModel({
           dynamicModel: dynamicGeminiModel,
@@ -2775,13 +2841,34 @@ async function dispatchRoleMessagesInRoom({
         selectedAcpModel = await dsh.resolveAcpModel({ roleDefaultModel: roleObj.defaultModel });
       }
     }
-    const effectiveExecMode = useLocalAcp
-      ? 'local_acp'
-      : shouldUseDshAcp && selectedAcpModel
-        ? 'dsh_acp'
-        : 'dsh_role';
-    const effectiveModelUsed = selectedAcpModel || roleObj.defaultModel || DEFAULT_ACP_MODEL;
-    const effectiveThoughtLevel = tierPlan.thoughtLevel || 'medium';
+    const effectiveExecMode = isUnconfigured
+      ? 'unconfigured'
+      : useModelGateway
+        ? 'model_gateway'
+        : useLocalAcp
+          ? 'local_acp'
+          : shouldUseDshAcp && selectedAcpModel
+            ? 'dsh_acp'
+            : 'dsh_role';
+    let effectiveModelUsed = isUnconfigured
+      ? ''
+      : selectedAcpModel || roleObj.defaultModel || DEFAULT_ACP_MODEL;
+    if (
+      !isUnconfigured &&
+      targetRoleId === 'chief' &&
+      isAutoTierEligible &&
+      (!effectiveModelUsed || effectiveModelUsed === 'antigravity/gemini-4-hydrogen')
+    ) {
+      effectiveModelUsed = DEFAULT_ACP_MODEL;
+      if (selectedAcpModel === 'antigravity/gemini-4-hydrogen') {
+        selectedAcpModel = DEFAULT_ACP_MODEL;
+      }
+    }
+    const effectiveThoughtLevel = isUnconfigured
+      ? ''
+      : targetRoleId === 'chief'
+        ? 'high'
+        : tierPlan.thoughtLevel || 'medium';
     const acpRunId = useLocalAcp ? `acp-${agentMsgId}` : '';
     const acpSessionKey = useLocalAcp
       ? buildAcpSessionKey({
@@ -2794,29 +2881,36 @@ async function dispatchRoleMessagesInRoom({
       : '';
 
     let dshTaskId = '';
-    let initialStatus = 'running';
-    let initialContent =
-      interruptedMsgId
-        ? `${roleObj.name} 已中止旧思考并合并最新补充重跑中…`
+    let initialStatus = isUnconfigured ? 'completed' : 'running';
+    let initialContent = isUnconfigured
+      ? UNCONFIGURED_AI_GUIDANCE
+      : interruptedMsgId
+        ? `${displaySenderName} 已中止旧思考并合并最新补充重跑中…`
         : seqAlloc.subagentSeq > 1
-          ? `${roleObj.name} #${seqAlloc.subagentSeq} 并发子代理已启动，正在处理中…`
+          ? `${displaySenderName} #${seqAlloc.subagentSeq} 并发子代理已启动，正在处理中…`
           : useTeam
-            ? `${roleObj.name} 已启动团队协同${reviewMode === 'egm' ? '（含 EGM 双路自动复核）' : ''}，正在调度中…`
-            : `${roleObj.name} 正在思考与执行…`;
-    let initialTraces = [
-      {
-        id: generateId('tr'),
-        tool: 'dispatch',
-        output: `${routing.routeReason}${interruptedMsgId ? `；已打断旧消息 ${interruptedMsgId} 并合并上下文重跑` : ''}${seqAlloc.isConcurrent ? `；同角色并发子代理 #${seqAlloc.subagentSeq}` : ''}${effectiveExecMode === 'dsh_acp' || effectiveExecMode === 'local_acp' ? `；模型=${effectiveModelUsed} (${effectiveThoughtLevel}${autoModelSelected ? ' · 助理自动选择' : ''})` : ''}`,
-        at: agentTs,
-      },
-    ];
+            ? `${displaySenderName} 已启动团队协同${reviewMode === 'egm' ? '（含 EGM 双路自动复核）' : ''}，正在调度中…`
+            : useModelGateway
+              ? `${displaySenderName} 正在通过模型网关思考回复…`
+              : `${displaySenderName} 正在思考与执行…`;
+    const suppressInitialDispatchTrace = isUnconfigured || (isChitchat && !liveReady);
+    let initialTraces = suppressInitialDispatchTrace
+      ? []
+      : [
+          {
+            id: generateId('tr'),
+            tool: 'dispatch',
+            output: `${routing.routeReason}${interruptedMsgId ? `；已打断旧消息 ${interruptedMsgId} 并合并上下文重跑` : ''}${seqAlloc.isConcurrent ? `；同角色并发子代理 #${seqAlloc.subagentSeq}` : ''}${effectiveExecMode === 'dsh_acp' || effectiveExecMode === 'local_acp' || effectiveExecMode === 'model_gateway' ? `；模型=${effectiveModelUsed} (${effectiveThoughtLevel}${autoModelSelected ? ' · 助理自动选择' : ''})` : ''}`,
+            at: agentTs,
+          },
+        ];
 
     const initialModelSwitches = [];
-    if (tierPlan.tier === 'deep' && effectiveModelUsed === 'antigravity/gemini-4-carbon') {
+    if (!isUnconfigured && tierPlan.tier === 'deep' && effectiveModelUsed === 'antigravity/gemini-4-carbon') {
+      const baseThought = targetRoleId === 'chief' ? 'high' : 'medium';
       initialModelSwitches.push({
         fromModel: DEFAULT_ACP_MODEL,
-        fromThought: 'medium',
+        fromThought: baseThought,
         toModel: effectiveModelUsed,
         toThought: effectiveThoughtLevel,
         reason: tierReason,
@@ -2825,12 +2919,12 @@ async function dispatchRoleMessagesInRoom({
       initialTraces.push({
         id: generateId('tr'),
         tool: 'model_switch',
-        output: `model_switch: ${DEFAULT_ACP_MODEL} (medium) → ${effectiveModelUsed} (${effectiveThoughtLevel})`,
+        output: `model_switch: ${DEFAULT_ACP_MODEL} (${baseThought}) → ${effectiveModelUsed} (${effectiveThoughtLevel})`,
         at: agentTs,
       });
     }
 
-    if (!useLocalAcp && liveReady) {
+    if (liveReady) {
       try {
         let spec;
         if (effectiveExecMode === 'dsh_acp') {
@@ -2878,33 +2972,43 @@ async function dispatchRoleMessagesInRoom({
       }
     }
 
-    const msgMeta = {
-      mode: useLocalAcp ? 'local_acp' : liveReady ? 'live' : 'demo',
-      executionMode: effectiveExecMode,
-      modelUsed: effectiveModelUsed,
-      ...(selectedAcpModel ? { acpModel: selectedAcpModel } : {}),
-      ...(acpRunId ? { acpRunId, acpSessionKey } : {}),
-      thoughtLevel: effectiveThoughtLevel,
-      autoModelSelected,
-      tier: tierPlan.tier,
-      tierReason,
-      routeCode: routing.reason || routing.routeMode,
-      ...(pageContext ? { pageContext } : {}),
-      ...(initialModelSwitches.length > 0 ? { modelSwitches: initialModelSwitches } : {}),
-      isConcurrent: seqAlloc.isConcurrent,
-      inFlightAction: inFlightDecision.action,
-      ...(interruptedMsgId ? { interruptedMsgId, mergedPrompt: true } : {}),
-      contextAudit: {
-        targetRoleId,
-        usedTokens: roleContext.contextStats.usedTokens,
-        anchoredQuoteIds: roleContext.contextStats.anchoredQuoteIds,
-        crossDividerQuoteLoaded: roleContext.contextStats.crossDividerQuoteLoaded,
-        highAffinityMessages: roleContext.contextStats.highAffinityMessages,
-        compressedSideTurns: roleContext.contextStats.compressedSideTurns,
-        compressedSideMessages: roleContext.contextStats.compressedSideMessages,
-        pageContextView: roleContext.contextStats.pageContextView || '',
-      },
-    };
+    const msgMeta = isUnconfigured
+      ? {
+          aiNotConfigured: true,
+          executionMode: 'unconfigured',
+          mode: 'unconfigured',
+          modelUsed: '',
+          thoughtLevel: '',
+          routeCode: routing.reason || routing.routeMode,
+          ...(pageContext ? { pageContext } : {}),
+        }
+      : {
+          mode: useModelGateway ? 'model_gateway' : useLocalAcp ? 'local_acp' : liveReady ? 'live' : 'demo',
+          executionMode: effectiveExecMode,
+          modelUsed: effectiveModelUsed,
+          ...(selectedAcpModel && !useModelGateway ? { acpModel: selectedAcpModel } : {}),
+          ...(acpRunId ? { acpRunId, acpSessionKey } : {}),
+          thoughtLevel: effectiveThoughtLevel,
+          autoModelSelected,
+          tier: tierPlan.tier,
+          tierReason,
+          routeCode: routing.reason || routing.routeMode,
+          ...(pageContext ? { pageContext } : {}),
+          ...(initialModelSwitches.length > 0 ? { modelSwitches: initialModelSwitches } : {}),
+          isConcurrent: seqAlloc.isConcurrent,
+          inFlightAction: inFlightDecision.action,
+          ...(interruptedMsgId ? { interruptedMsgId, mergedPrompt: true } : {}),
+          contextAudit: {
+            targetRoleId,
+            usedTokens: roleContext.contextStats.usedTokens,
+            anchoredQuoteIds: roleContext.contextStats.anchoredQuoteIds,
+            crossDividerQuoteLoaded: roleContext.contextStats.crossDividerQuoteLoaded,
+            highAffinityMessages: roleContext.contextStats.highAffinityMessages,
+            compressedSideTurns: roleContext.contextStats.compressedSideTurns,
+            compressedSideMessages: roleContext.contextStats.compressedSideMessages,
+            pageContextView: roleContext.contextStats.pageContextView || '',
+          },
+        };
 
     db.db
       .prepare(`
@@ -2919,7 +3023,7 @@ async function dispatchRoleMessagesInRoom({
         agentMsgId,
         roomId,
         targetRoleId,
-        roleObj.name,
+        displaySenderName,
         targetRoleId,
         seqAlloc.subagentSeq,
         initialContent,
@@ -2943,7 +3047,24 @@ async function dispatchRoleMessagesInRoom({
     agentMessages.push(createdAgentMsg);
     existingMessages.push(createdAgentMsg);
 
-    if (useLocalAcp) {
+    if (useModelGateway) {
+      scheduleModelGatewayExecution(db, dsh, {
+        roomId,
+        room: updatedRoom,
+        messageId: agentMsgId,
+        role: roleObj,
+        displaySenderName,
+        existingMessages: [...existingMessages],
+        promptContext,
+        userContent: effectiveUserContent,
+        selectedModel: effectiveModelUsed,
+        thoughtLevel: effectiveThoughtLevel,
+        copilotCtx,
+        pageContext,
+        activePageSnapshot,
+        isChitchat,
+      });
+    } else if (useLocalAcp) {
       scheduleLocalAcpExecution(db, dsh, {
         roomId,
         messageId: agentMsgId,
@@ -2962,8 +3083,11 @@ async function dispatchRoleMessagesInRoom({
         copilotCtx,
         pageContext,
         preloadedSnapshot: activePageSnapshot,
+        demoMode: isDemoMode,
+        isAssistantRoom,
+        isChitchat,
       });
-    } else if (!liveReady) {
+    } else if (!liveReady && !isUnconfigured) {
       scheduleDemoExecution(db, {
         roomId,
         messageId: agentMsgId,
@@ -2978,6 +3102,8 @@ async function dispatchRoleMessagesInRoom({
         copilotCtx,
         pageContext,
         preloadedSnapshot: activePageSnapshot,
+        isAssistantRoom,
+        isChitchat,
       });
     }
   }
@@ -3263,6 +3389,14 @@ export async function extractPageSnapshot(copilotCtx, rawView = '') {
       const s = ov?.summary || {};
       const nodes = Array.isArray(ov?.nodes) ? ov.nodes : [];
       const vms = Array.isArray(ov?.vms) ? ov.vms : [];
+      const nodesOnline = s.nodesOnline ?? nodes.filter((n) => n.online).length;
+      const nodesTotal = s.nodesTotal ?? nodes.length;
+      const vmsRunning = s.vmsRunning ?? 0;
+      const vmsTotal = s.vmsTotal ?? 0;
+      const lxcRunning = s.lxcRunning ?? 0;
+      const lxcTotal = s.lxcTotal ?? 0;
+      const runningGuests = vmsRunning + lxcRunning;
+      const totalGuests = vmsTotal + lxcTotal || vms.length;
       const nodeText = nodes
         .map((n) => `${n.node}(${n.online ? '在线' : '离线'}, CPU ${n.cpuPct ?? 0}%, 内存 ${n.memPct ?? 0}%)`)
         .join('、');
@@ -3272,8 +3406,33 @@ export async function extractPageSnapshot(copilotCtx, rawView = '') {
             `${g.name} (VMID ${g.vmid}, ${g.type}, ${g.status}${g.protected ? ', 🔒受保护' : ''})`
         )
         .join('；');
-      const summaryText = `PVE 集群状态=${ov?.status || 'unknown'}（模式=${ov?.mode || 'demo'}），在线节点 ${s.nodesOnline ?? nodes.filter((n) => n.online).length}/${s.nodesTotal ?? nodes.length}${nodeText ? ` [${nodeText}]` : ''}，QEMU 虚拟机 ${s.vmsRunning ?? 0}/${s.vmsTotal ?? 0} 运行中，LXC 容器 ${s.lxcRunning ?? 0}/${s.lxcTotal ?? 0} 运行中；实例明细：${guestText || '暂无实例'}`;
-      return { view, label, summaryText };
+      const summaryText = `PVE 集群状态=${ov?.status || 'unknown'}（模式=${ov?.mode || 'demo'}），在线节点 ${nodesOnline}/${nodesTotal}${nodeText ? ` [${nodeText}]` : ''}，QEMU 虚拟机 ${vmsRunning}/${vmsTotal} 运行中，LXC 容器 ${lxcRunning}/${lxcTotal} 运行中；实例明细：${guestText || '暂无实例'}`;
+      const panelCard = {
+        view: 'pve',
+        title: '虚拟机 PVE 实时状态',
+        badge: `运行中 ${runningGuests}/${totalGuests}`,
+        tone: nodesTotal > 0 && nodesOnline < nodesTotal ? 'warn' : 'ok',
+        kpis: [
+          {
+            label: '在线节点',
+            value: `${nodesOnline}/${nodesTotal}`,
+            sub: nodes[0] ? `CPU ${nodes[0].cpuPct ?? 0}% · 内存 ${nodes[0].memPct ?? 0}%` : '宿主机',
+            tone: nodesTotal > 0 && nodesOnline === nodesTotal ? 'ok' : 'warn',
+          },
+          { label: 'QEMU 虚拟机', value: `${vmsRunning}/${vmsTotal}`, sub: '运行中', tone: 'blue' },
+          { label: 'LXC 容器', value: `${lxcRunning}/${lxcTotal}`, sub: '运行中', tone: 'indigo' },
+        ],
+        items: vms.slice(0, 5).map((g) => ({
+          name: g.name,
+          meta: `VMID ${g.vmid} · ${String(g.type || 'qemu').toUpperCase()}${g.protected ? ' · 🔒受保护' : ''}`,
+          status: g.status === 'running' ? '运行中' : g.status || '已停止',
+          tone: g.status === 'running' ? 'ok' : 'warn',
+        })),
+        foot: '实时采集 · 点击右上角直达面板',
+        actionLabel: '打开虚拟机 PVE ↗',
+        actionView: 'pve',
+      };
+      return { view, label, summaryText, panelCard };
     }
 
     if (view === 'openlucky' && copilotCtx.openlucky) {
@@ -3294,8 +3453,52 @@ export async function extractPageSnapshot(copilotCtx, rawView = '') {
         .map((c) => `${c.name}(剩余 ${c.daysLeft ?? '?'} 天)`)
         .join('、');
       const backupsCount = Array.isArray(ov?.backups) ? ov.backups.length : 0;
-      const summaryText = `OpenLucky 配对站点 ${s.domainsTotal ?? (ov?.pairedDomains || []).length} 个（反代规则启用 ${s.rulesEnabled ?? 0}/${s.rulesTotal ?? 0}），WAF 保护站点 ${wafSt?.protectedCount ?? 0} 个（状态=${wafSt?.wafMode || wafSt?.status || 'unconfigured'}），SSL 证书 ${s.certsTotal ?? certs.length} 张（30天内即将到期 ${expiringSoon.length} 张${certText ? `：${certText}` : ''}），本地备份快照 ${backupsCount} 份`;
-      return { view, label, summaryText };
+      const domainsTotal = s.domainsTotal ?? (ov?.pairedDomains || []).length;
+      const certsTotal = s.certsTotal ?? certs.length;
+      const protectedCount = wafSt?.protectedCount ?? 0;
+      const summaryText = `OpenLucky 配对站点 ${domainsTotal} 个（反代规则启用 ${s.rulesEnabled ?? 0}/${s.rulesTotal ?? 0}），WAF 保护站点 ${protectedCount} 个（状态=${wafSt?.wafMode || wafSt?.status || 'unconfigured'}），SSL 证书 ${certsTotal} 张（30天内即将到期 ${expiringSoon.length} 张${certText ? `：${certText}` : ''}），本地备份快照 ${backupsCount} 份`;
+      const panelCard = {
+        view: 'openlucky',
+        title: '反代与 SSL 证书',
+        badge: expiringSoon.length > 0 ? `${expiringSoon.length} 张即将到期` : `${certsTotal} 张证书正常`,
+        tone: expiringSoon.length > 0 ? 'warn' : 'ok',
+        kpis: [
+          {
+            label: '配对站点',
+            value: `${domainsTotal} 个`,
+            sub: `规则启用 ${s.rulesEnabled ?? 0}/${s.rulesTotal ?? 0}`,
+            tone: 'indigo',
+          },
+          {
+            label: 'WAF 保护',
+            value: `${protectedCount} 站`,
+            sub: wafSt?.wafMode || wafSt?.status || '未配置',
+            tone: protectedCount > 0 ? 'ok' : 'blue',
+          },
+          {
+            label: 'SSL 证书',
+            value: `${certsTotal} 张`,
+            sub: expiringSoon.length > 0 ? `30天内到期 ${expiringSoon.length} 张` : '有效期健康',
+            tone: expiringSoon.length > 0 ? 'warn' : 'ok',
+          },
+          { label: '配置备份', value: `${backupsCount} 份`, sub: '本地快照', tone: 'blue' },
+        ],
+        items: sortedCerts.slice(0, 5).map((c) => ({
+          name: c.name,
+          meta: 'SSL 证书',
+          status: `剩余 ${c.daysLeft ?? '?'} 天`,
+          tone:
+            typeof c.daysLeft === 'number' && c.daysLeft <= 15
+              ? 'danger'
+              : typeof c.daysLeft === 'number' && c.daysLeft <= 30
+                ? 'warn'
+                : 'ok',
+        })),
+        foot: '实时采集 · 点击右上角直达面板',
+        actionLabel: '打开反代与证书 ↗',
+        actionView: 'openlucky',
+      };
+      return { view, label, summaryText, panelCard };
     }
 
     if (view === 'vps-sub' && copilotCtx.db) {
@@ -3312,13 +3515,38 @@ export async function extractPageSnapshot(copilotCtx, rawView = '') {
         .map((s) => `${s.name}(${s.status})`)
         .join('、');
       const summaryText = `VPS 节点在线 ${onlineNodes}/${nodes.length} 台${nodeText ? ` [${nodeText}]` : ''}；Clash/Mihomo 订阅活跃 ${activeSubs}/${subs.length} 个${subText ? ` [${subText}]` : ''}`;
-      return { view, label, summaryText };
+      const panelCard = {
+        view: 'vps-sub',
+        title: 'VPS 节点与订阅规则',
+        badge: `节点在线 ${onlineNodes}/${nodes.length}`,
+        tone: nodes.length > 0 && onlineNodes < nodes.length ? 'warn' : 'ok',
+        kpis: [
+          {
+            label: '在线节点',
+            value: `${onlineNodes}/${nodes.length}`,
+            sub: 'VPS 连通性',
+            tone: nodes.length > 0 && onlineNodes === nodes.length ? 'ok' : 'warn',
+          },
+          { label: '活跃订阅', value: `${activeSubs}/${subs.length}`, sub: 'Clash / Mihomo', tone: 'indigo' },
+        ],
+        items: nodes.slice(0, 5).map((n) => ({
+          name: n.name,
+          meta: n.region || n.host || 'VPS 节点',
+          status: `${n.status === 'online' ? '在线' : n.status} · ${n.latencyMs || 0}ms`,
+          tone: n.status === 'online' ? 'ok' : 'danger',
+        })),
+        foot: '实时采集 · 点击右上角直达面板',
+        actionLabel: '打开订阅与规则 ↗',
+        actionView: 'vps-sub',
+      };
+      return { view, label, summaryText, panelCard };
     }
 
     if (view === 'mesh' && copilotCtx.headscale) {
       const ov = await copilotCtx.headscale.getOverview();
       const s = ov?.summary || {};
-      const nodeText = (ov?.nodes || [])
+      const meshNodes = Array.isArray(ov?.nodes) ? ov.nodes : [];
+      const nodeText = meshNodes
         .slice(0, 6)
         .map(
           (n) =>
@@ -3326,20 +3554,87 @@ export async function extractPageSnapshot(copilotCtx, rawView = '') {
         )
         .join('、');
       const summaryText = `Headscale Mesh 节点在线 ${s.online ?? 0}/${s.total ?? 0} 台，已批路由 ${s.approvedRoutes ?? 0} 条，待审批路由 ${s.pendingRoutes ?? 0} 条；设备明细：${nodeText || '暂无设备'}`;
-      return { view, label, summaryText };
+      const panelCard = {
+        view: 'mesh',
+        title: 'Headscale Mesh 组网',
+        badge: `在线 ${s.online ?? 0}/${s.total ?? 0}`,
+        tone: (s.pendingRoutes ?? 0) > 0 ? 'warn' : 'ok',
+        kpis: [
+          { label: '在线设备', value: `${s.online ?? 0}/${s.total ?? 0}`, sub: 'Mesh 节点', tone: 'ok' },
+          { label: '已批路由', value: `${s.approvedRoutes ?? 0} 条`, sub: '子网路由', tone: 'blue' },
+          {
+            label: '待批路由',
+            value: `${s.pendingRoutes ?? 0} 条`,
+            sub: (s.pendingRoutes ?? 0) > 0 ? '待确认' : '已全部就绪',
+            tone: (s.pendingRoutes ?? 0) > 0 ? 'warn' : 'ok',
+          },
+        ],
+        items: meshNodes.slice(0, 5).map((n) => ({
+          name: n.givenName || n.name,
+          meta: n.ipv4 || '-',
+          status: n.online ? '在线' : '离线',
+          tone: n.online ? 'ok' : 'warn',
+        })),
+        foot: '实时采集 · 点击右上角直达面板',
+        actionLabel: '打开组网 Mesh ↗',
+        actionView: 'mesh',
+      };
+      return { view, label, summaryText, panelCard };
     }
 
     if (view === 'logs' && copilotCtx.db) {
       const sec = copilotCtx.db.getSecuritySummary24h();
-      const recent = copilotCtx.db.listSecurityEvents({ hours: 24, limit: 3 });
-      const recentTitles = (recent?.items || [])
+      const recent = copilotCtx.db.listSecurityEvents({ hours: 24, limit: 5 });
+      const recentItems = Array.isArray(recent?.items) ? recent.items : [];
+      const recentTitles = recentItems
+        .slice(0, 3)
         .map((i) => `${i.title}[${i.severity}]`)
         .join('；');
       const summaryText = `近 24h 安全与异常事件 ${sec.anomalyHits24h} 条（WAF/攻击拦截 ${sec.attackHits24h} 条，反代 502/504 异常 ${sec.proxyErrors24h} 条，认证与设施异常 ${sec.infraAuthErrors24h} 条），永久留存事件累计 ${sec.permanentTotal} 条${recentTitles ? `；近期事件：${recentTitles}` : ''}`;
-      return { view, label, summaryText };
+      const panelCard = {
+        view: 'logs',
+        title: '近 24h 安全与异常日志',
+        badge: sec.anomalyHits24h > 0 ? `异常 ${sec.anomalyHits24h} 条` : '无异常',
+        tone: sec.attackHits24h > 0 ? 'danger' : sec.anomalyHits24h > 0 ? 'warn' : 'ok',
+        kpis: [
+          {
+            label: '24h 异常',
+            value: `${sec.anomalyHits24h}`,
+            sub: '汇总事件',
+            tone: sec.anomalyHits24h > 0 ? 'warn' : 'ok',
+          },
+          {
+            label: 'WAF 拦截',
+            value: `${sec.attackHits24h}`,
+            sub: '攻击防护',
+            tone: sec.attackHits24h > 0 ? 'danger' : 'ok',
+          },
+          {
+            label: '反代 502/504',
+            value: `${sec.proxyErrors24h}`,
+            sub: '上游异常',
+            tone: sec.proxyErrors24h > 0 ? 'warn' : 'ok',
+          },
+          { label: '永久留存', value: `${sec.permanentTotal}`, sub: '历史事件', tone: 'indigo' },
+        ],
+        items: recentItems.slice(0, 5).map((i) => ({
+          name: i.title,
+          meta: i.source || i.category || '安全事件',
+          status: String(i.severity || 'info').toUpperCase(),
+          tone: /crit|high|err/i.test(String(i.severity))
+            ? 'danger'
+            : /warn/i.test(String(i.severity))
+              ? 'warn'
+              : 'blue',
+        })),
+        foot: '实时采集 · 点击右上角直达面板',
+        actionLabel: '打开异常与日志 ↗',
+        actionView: 'logs',
+      };
+      return { view, label, summaryText, panelCard };
     }
 
-    if ((view === 'homepage' || view === 'home') && copilotCtx.db) {
+    if ((view === 'homepage' || view === 'home' || view === 'overview') && copilotCtx.db) {
       let portalRevision = 0;
       let portalGroupsCount = 0;
       let portalServicesCount = 0;
@@ -3363,16 +3658,78 @@ export async function extractPageSnapshot(copilotCtx, rawView = '') {
       }
       const settings = copilotCtx.db.getSettings();
       const summaryText = `门户站点「${settings.siteName || 'HomeNet Hub'}」（revision=${portalRevision}），导航分组 ${portalGroupsCount} 个，服务卡片 ${portalServicesCount} 个${serviceNames.length ? ` [${serviceNames.join('、')}]` : ''}；默认分流模板=${settings.defaultRuleTemplate || 'standard'}，证书自动续签=${settings.certAutoRenewEnabled ? '开启' : '关闭'}（提前 ${settings.certRenewBeforeDays ?? 15} 天），日志保留 ${settings.logRetentionDays ?? 7} 天`;
-      return { view, label, summaryText };
+      const actionView = view === 'homepage' ? 'homepage' : 'home';
+      const panelCard = {
+        view,
+        title: view === 'homepage' ? 'Homepage 门户管理' : '首页门户概览',
+        badge: `${portalServicesCount} 项服务`,
+        tone: 'indigo',
+        kpis: [
+          {
+            label: '门户服务',
+            value: `${portalServicesCount} 项`,
+            sub: `${portalGroupsCount} 个分组`,
+            tone: 'indigo',
+          },
+          {
+            label: '站点配置',
+            value: `rev.${portalRevision}`,
+            sub: settings.siteName || 'HomeNet Hub',
+            tone: 'blue',
+          },
+          {
+            label: '证书续签',
+            value: settings.certAutoRenewEnabled ? '已开启' : '未开启',
+            sub: `提前 ${settings.certRenewBeforeDays ?? 15} 天`,
+            tone: settings.certAutoRenewEnabled ? 'ok' : 'warn',
+          },
+          {
+            label: '日志保留',
+            value: `${settings.logRetentionDays ?? 7} 天`,
+            sub: `模板 ${settings.defaultRuleTemplate || 'standard'}`,
+            tone: 'blue',
+          },
+        ],
+        items: serviceNames.slice(0, 5).map((name) => ({
+          name,
+          meta: '门户卡片',
+          status: '正常',
+          tone: 'ok',
+        })),
+        foot: '实时采集 · 点击右上角直达面板',
+        actionLabel: view === 'homepage' ? '打开 Homepage 管理 ↗' : '打开首页概览 ↗',
+        actionView,
+      };
+      return { view, label, summaryText, panelCard };
     }
 
     if (view === 'notes' && copilotCtx.db) {
       const res = copilotCtx.db.listPersonalNotes({ limit: 5 });
-      const noteText = (res.notes || [])
+      const notesList = Array.isArray(res.notes) ? res.notes : [];
+      const noteText = notesList
         .map((n) => `「${n.title || String(n.body || '').slice(0, 24)}」`)
         .join('、');
       const summaryText = `个人随手记活跃 ${res.total ?? 0} 条（已归档 ${res.archivedCount ?? 0} 条）${noteText ? `；最近记录：${noteText}` : '；当前暂无随手记'}`;
-      return { view, label, summaryText };
+      const panelCard = {
+        view: 'notes',
+        title: '个人随手记',
+        badge: `活跃 ${res.total ?? 0} 条`,
+        tone: 'indigo',
+        kpis: [
+          { label: '活跃记录', value: `${res.total ?? 0} 条`, sub: '当前有效', tone: 'indigo' },
+          { label: '已归档', value: `${res.archivedCount ?? 0} 条`, sub: '历史存档', tone: 'blue' },
+        ],
+        items: notesList.slice(0, 5).map((n) => ({
+          name: n.title || String(n.body || '').slice(0, 28),
+          meta: n.location || '随手记',
+          status: '活跃',
+          tone: 'ok',
+        })),
+        foot: '实时采集 · 点击右上角直达面板',
+        actionLabel: '打开随手记 ↗',
+        actionView: 'notes',
+      };
+      return { view, label, summaryText, panelCard };
     }
 
     if ((view === 'model-gateway' || view === 'agent-usage') && copilotCtx.db) {
@@ -3382,21 +3739,56 @@ export async function extractPageSnapshot(copilotCtx, rawView = '') {
           ? copilotCtx.dsh.listGatewayModels().catch(() => ({ synced: false, models: [] }))
           : Promise.resolve({ synced: false, models: [] }),
       ]);
-      const availCount = (Array.isArray(catalog) ? catalog : []).filter(
-        (m) => m.available !== false
-      ).length;
+      const safeCatalog = Array.isArray(catalog) ? catalog : [];
+      const availCount = safeCatalog.filter((m) => m.available !== false).length;
       const { localUsage } = aggregateLocalUsage(copilotCtx.db, BUILTIN_DSH_ROLES, 7);
       const gwUsage = copilotCtx.dsh?.isLiveReady()
         ? await copilotCtx.dsh.fetchGatewayUsage(7).catch(() => buildDemoGatewayUsage(7))
         : buildDemoGatewayUsage(7);
-      const summaryText = `模型网关目录可用 ${availCount}/${catalog.length} 个模型，LiteLLM 双向同步=${gwModels?.synced ? `已同步(${(gwModels.models || []).length}个)` : gwModels?.configured ? '同步异常' : '未配置管理密钥'}；近 7 天网关请求 ${gwUsage?.totals?.requests ?? 0} 次、总消耗 ${gwUsage?.totals?.totalTokens ?? 0} Tokens，本室调用 ${localUsage?.totals?.messages ?? 0} 次`;
-      return { view, label, summaryText };
+      const summaryText = `模型网关目录可用 ${availCount}/${safeCatalog.length} 个模型，LiteLLM 双向同步=${gwModels?.synced ? `已同步(${(gwModels.models || []).length}个)` : gwModels?.configured ? '同步异常' : '未配置管理密钥'}；近 7 天网关请求 ${gwUsage?.totals?.requests ?? 0} 次、总消耗 ${gwUsage?.totals?.totalTokens ?? 0} Tokens，本室调用 ${localUsage?.totals?.messages ?? 0} 次`;
+      const panelCard = {
+        view: 'model-gateway',
+        title: '模型网关与用量配额',
+        badge: `可用 ${availCount}/${safeCatalog.length}`,
+        tone: gwModels?.synced ? 'ok' : gwModels?.configured ? 'warn' : 'indigo',
+        kpis: [
+          {
+            label: '目录模型',
+            value: `${availCount}/${safeCatalog.length}`,
+            sub: gwModels?.synced ? `网关同步 ${(gwModels.models || []).length} 个` : '可用模型',
+            tone: 'indigo',
+          },
+          {
+            label: '7日请求',
+            value: `${gwUsage?.totals?.requests ?? 0} 次`,
+            sub: `${gwUsage?.totals?.totalTokens ?? 0} Tokens`,
+            tone: 'blue',
+          },
+          {
+            label: '本室调用',
+            value: `${localUsage?.totals?.messages ?? 0} 次`,
+            sub: '近 7 天',
+            tone: 'ok',
+          },
+        ],
+        items: safeCatalog.slice(0, 5).map((m) => ({
+          name: m.id,
+          meta: m.provider || m.executor || 'model',
+          status: m.available !== false ? '可用' : '不可用',
+          tone: m.available !== false ? 'ok' : 'warn',
+        })),
+        foot: '实时采集 · 点击右上角直达面板',
+        actionLabel: '打开模型网关 ↗',
+        actionView: 'model-gateway',
+      };
+      return { view, label, summaryText, panelCard };
     }
   } catch (err) {
     return {
       view,
       label,
       summaryText: `读取「${label}」实时快照时出现异常：${err?.message || 'unavailable'}`,
+      panelCard: null,
     };
   }
 
@@ -3404,10 +3796,14 @@ export async function extractPageSnapshot(copilotCtx, rawView = '') {
     view,
     label,
     summaryText: `用户当前正在查看「${label}」(${view}) 页面`,
+    panelCard: null,
   };
 }
 
 function inferQueriedPanelViews(userContent, pageContext = null) {
+  const str = String(userContent || '').trim();
+  if (!str || isCasualGreetingOrChitchat(str)) return [];
+
   const views = [];
   const addView = (v) => {
     if (v && !views.includes(v)) views.push(v);
@@ -3419,8 +3815,7 @@ function inferQueriedPanelViews(userContent, pageContext = null) {
     addView(String(pageContext.view).trim().toLowerCase());
   }
 
-  const str = String(userContent || '').trim();
-  if (!str || isCodeAuthoringPrompt(str)) return views;
+  if (isCodeAuthoringPrompt(str)) return views;
 
   // When no pageContext is attached, avoid polluting explicit @developer/@researcher/@creator discussions
   if (!hasActivePage && /^\s*@(?:developer|开发员|researcher|调研员|creator|创作者)\b/i.test(str)) {
@@ -4024,14 +4419,54 @@ function buildDemoCompletionPayload({
   tier = 'default',
   snapshots = [],
   safeWriteResult = null,
+  isAssistantRoom = false,
+  isChitchat = false,
 }) {
+  const displayName = isAssistantRoom && role.id === 'chief' ? '小黑' : role.name;
   const tag = subagentSeq > 1 ? `（并发子代理 #${subagentSeq}）` : '';
   const excerpt = String(userContent || '').trim().slice(0, 120);
+  const modelSwitches = [];
+  let finalModel = selectedModel || role.defaultModel || DEFAULT_ACP_MODEL;
+  if (role.id === 'chief' && finalModel === 'antigravity/gemini-4-hydrogen') {
+    finalModel = DEFAULT_ACP_MODEL;
+  }
+  let finalThought = role.id === 'chief' ? 'high' : thoughtLevel || 'medium';
+
+  if (isChitchat && !useTeam && !safeWriteResult) {
+    const content = isAssistantRoom
+      ? /谢谢|多谢|感谢|thx|thanks/i.test(excerpt)
+        ? '不客气，杰！随时有需要直接告诉我，我可以帮你查看当前页面的 PVE、反代、Mesh、日志状态，或把复杂任务拉起多角色 #频道 协同推进。'
+        : /晚安/i.test(excerpt)
+          ? '晚安，杰！HomeNet 中枢会继续值守，有需要随时叫我。'
+          : '你好，杰！我是你的 HomeNet AI 助理小黑（当前处于演示模式）。你可以直接问我当前页面的 PVE、反代、Mesh、日志状态，或把需要多角色协作的复杂任务丢给我自动建 #频道 推进。'
+      : `你好，杰！我是 ${displayName}（当前处于演示模式）。你可以直接把需要协助的具体任务发给我，我会按职责为你推进。`;
+
+    const usage = {
+      inputTokens: Math.max(24, estimateTokens(userContent) * 2),
+      outputTokens: Math.max(32, estimateTokens(content)),
+      totalTokens: Math.max(56, estimateTokens(userContent) * 2 + estimateTokens(content)),
+      model: finalModel,
+      thoughtLevel: finalThought,
+    };
+
+    return {
+      content,
+      traces: [],
+      reviewCard: null,
+      usage,
+      artifactSpec: null,
+      finalModel,
+      finalThought,
+      modelSwitches: [],
+      panelCards: [],
+    };
+  }
+
   const traces = [
     {
       id: generateId('tr'),
       tool: 'context_loader',
-      output: `已装载房间有效上下文窗口，由 ${role.name}${tag} 使用 ${selectedModel} (${thoughtLevel}) 执行任务：${excerpt}`,
+      output: `已装载房间有效上下文窗口，由 ${displayName}${tag} 使用 ${finalModel} (${finalThought}) 执行任务：${excerpt}`,
       at: nowIso(),
     },
   ];
@@ -4039,6 +4474,7 @@ function buildDemoCompletionPayload({
   const validSnapshots = Array.isArray(snapshots)
     ? snapshots.filter((s) => s && s.summaryText)
     : [];
+  const panelCards = validSnapshots.map((s) => s.panelCard).filter(Boolean);
   for (const snap of validSnapshots) {
     traces.push({
       id: generateId('tr'),
@@ -4057,12 +4493,9 @@ function buildDemoCompletionPayload({
   traces.push({
     id: generateId('tr'),
     tool: role.id === 'operator' ? 'host_probe' : role.id === 'guardian' ? 'waf_audit' : 'workspace_analyzer',
-    output: `${role.name}${tag} 完成关键指标采集与规则比对，未发现阻断性异常。详细数据：${'✓'.repeat(40)}`,
+    output: `${displayName}${tag} 完成关键指标采集与规则比对，未发现阻断性异常。详细数据：${'✓'.repeat(40)}`,
     at: nowIso(),
   });
-  const modelSwitches = [];
-  let finalModel = selectedModel || role.defaultModel || DEFAULT_ACP_MODEL;
-  let finalThought = thoughtLevel || 'medium';
 
   if ((useTeam || reviewMode === 'egm' || tier === 'deep') && (finalModel !== 'antigravity/gemini-4-carbon' || finalThought !== 'high')) {
     const switchAt = nowIso();
@@ -4102,7 +4535,7 @@ function buildDemoCompletionPayload({
       summary: 'EGM 双路复核一致通过，结论已签发。',
     };
     content = [
-      `【${role.name}${tag} · 团队协同交付】`,
+      `【${displayName}${tag} · 团队协同交付】`,
       `针对「${excerpt}」，已完成多角色拆解与执行，并由自动审核员完成 EGM 双路复核：`,
       `1. 方案拆解：明确目标边界与回退策略；`,
       `2. 执行验证：关键检查项全部通过；`,
@@ -4113,28 +4546,39 @@ function buildDemoCompletionPayload({
       kind: 'markdown',
       filename: `team-report-${Date.now().toString(36)}.md`,
       summary: 'Chief 团队协同输出（含 EGM 双路复核结论）',
-      content: `# ${excerpt.slice(0, 40) || '团队协同交付'}\n\n- 主责角色：${role.name}\n- 复核模式：EGM 双路复核（通过）\n\n## 核心结论\n\n${content}\n`,
+      content: `# ${excerpt.slice(0, 40) || '团队协同交付'}\n\n- 主责角色：${displayName}\n- 复核模式：EGM 双路复核（通过）\n\n## 核心结论\n\n${content}\n`,
     };
+  } else if (panelCards.length > 0) {
+    const titles = panelCards.map((c) => `「${c.title}」`).join('、');
+    const badges = panelCards.map((c) => c.badge).filter(Boolean).join('；');
+    content = [
+      ...(safeWriteResult?.actionSummary ? [`✅ **执行结果**：${safeWriteResult.actionSummary}`] : []),
+      `已为你同步采集${titles}实时数据${badges ? `（${badges}）` : ''}，核心指标与状态明细见下方卡片，如需继续排查或操作可直接追问。`,
+    ].join('\n');
+    if (excerpt.length >= 12) {
+      artifactSpec = {
+        title: `${displayName}巡检：${excerpt.slice(0, 26)}`,
+        kind: 'markdown',
+        filename: `${role.id}-note-${Date.now().toString(36)}.md`,
+        summary: `${displayName}${tag} 生成的实时面板巡检结论`,
+        content: `# ${displayName} 巡检纪要\n\n> 需求：${excerpt}\n\n${content}\n\n${validSnapshots.map((s) => `- **${s.label || s.view}**：${s.summaryText}`).join('\n')}\n`,
+      };
+    }
   } else {
     content = [
-      `【${role.name}${tag}】已处理请求：「${excerpt}」`,
       ...(safeWriteResult?.actionSummary ? [`✅ **执行结果**：${safeWriteResult.actionSummary}`] : []),
-      `核心处理结果：已按 ${role.title || role.name} 职责完成分析与执行建议，可继续直接追问（180 秒内群管家自动直通）。`,
+      `【${displayName}${tag}】已针对「${excerpt}」完成分析与执行建议，你可以直接继续追问。`,
       ...(validSnapshots.length > 0
-        ? [
-            `📊 **实时面板数据快照**：\n${validSnapshots
-              .map((s) => `- **${s.label || s.view}**：${s.summaryText}`)
-              .join('\n')}`,
-          ]
+        ? validSnapshots.map((s) => `- **${s.label || s.view}**：${s.summaryText}`)
         : []),
     ].join('\n');
     if (excerpt.length >= 12) {
       artifactSpec = {
-        title: `${role.name}结论：${excerpt.slice(0, 26)}`,
+        title: `${displayName}结论：${excerpt.slice(0, 26)}`,
         kind: 'markdown',
         filename: `${role.id}-note-${Date.now().toString(36)}.md`,
-        summary: `${role.name}${tag} 生成的结构化结论`,
-        content: `# ${role.name} 执行纪要\n\n> 需求：${excerpt}\n\n${content}\n`,
+        summary: `${displayName}${tag} 生成的结构化结论`,
+        content: `# ${displayName} 执行纪要\n\n> 需求：${excerpt}\n\n${content}\n`,
       };
     }
   }
@@ -4147,7 +4591,7 @@ function buildDemoCompletionPayload({
     thoughtLevel: finalThought,
   };
 
-  return { content, traces, reviewCard, usage, artifactSpec, finalModel, finalThought, modelSwitches };
+  return { content, traces, reviewCard, usage, artifactSpec, finalModel, finalThought, modelSwitches, panelCards };
 }
 
 function scheduleDemoExecution(
@@ -4166,9 +4610,11 @@ function scheduleDemoExecution(
     copilotCtx = null,
     pageContext = null,
     preloadedSnapshot = null,
+    isAssistantRoom = false,
+    isChitchat = false,
   }
 ) {
-  const needsApproval = isDemoHighRiskPrompt(userContent, pageContext);
+  const needsApproval = !isChitchat && isDemoHighRiskPrompt(userContent, pageContext);
   const customDelay = clampInt(readAgentChatConfigValue(db, 'demo_exec_delay_ms'), 0, 0, 10000);
   const delayMs = customDelay > 0 ? customDelay : needsApproval ? 30 : 45;
 
@@ -4189,7 +4635,9 @@ function scheduleDemoExecution(
           ? `${userContent}\n（运行中已吸收补充上下文：${guidedNotes.map((g) => g.text).join('；')}）`
           : userContent;
 
-      const highRiskPlan = await detectHighRiskAction(copilotCtx, effectiveContent, pageContext);
+      const highRiskPlan = isChitchat
+        ? null
+        : await detectHighRiskAction(copilotCtx, effectiveContent, pageContext);
       if (highRiskPlan) {
         let snapForApproval = null;
         if (highRiskPlan.snapshotView && copilotCtx) {
@@ -4258,17 +4706,16 @@ function scheduleDemoExecution(
           },
         ];
         const latestMeta = parseJsonSafe(latestBeforeWrite.meta_json, {});
+        const approvalPanelCards = snapForApproval?.panelCard ? [snapForApproval.panelCard] : [];
         const nextMeta = {
           ...latestMeta,
           approval,
           mutatedViews: [],
+          ...(approvalPanelCards.length > 0 ? { panelCards: approvalPanelCards } : {}),
         };
         const cardMessageText = [
           `【${role.name}】检测到高危受控操作，已生成内联审批卡（状态：\`waiting_approval\`），请在确认风险后点击「批准执行」或「拒绝」：`,
           `- **待执行动作**：${summary}`,
-          ...(snapForApproval?.summaryText
-            ? [`📊 **实时面板数据快照**：\n- **${snapForApproval.label || snapForApproval.view}**：${snapForApproval.summaryText}`]
-            : []),
         ].join('\n');
 
         db.db
@@ -4288,12 +4735,12 @@ function scheduleDemoExecution(
         return;
       }
 
-      const safeWriteSpec = detectSafeWriteAction(effectiveContent, pageContext);
+      const safeWriteSpec = isChitchat ? null : detectSafeWriteAction(effectiveContent, pageContext);
       const safeWriteResult = safeWriteSpec
         ? await executeSafeWriteAction(copilotCtx, safeWriteSpec)
         : null;
 
-      const targetViews = inferQueriedPanelViews(effectiveContent, pageContext);
+      const targetViews = isChitchat ? [] : inferQueriedPanelViews(effectiveContent, pageContext);
       if (safeWriteResult?.targetView && !targetViews.includes(safeWriteResult.targetView)) {
         targetViews.unshift(safeWriteResult.targetView);
       }
@@ -4334,7 +4781,8 @@ function scheduleDemoExecution(
         selectedModel ||
         role.defaultModel ||
         DEFAULT_ACP_MODEL;
-      const effectiveThought = latestMeta?.thoughtLevel || thoughtLevel || 'medium';
+      const effectiveThought =
+        latestMeta?.thoughtLevel || thoughtLevel || (role.id === 'chief' ? 'high' : 'medium');
       const completed = buildDemoCompletionPayload({
         role,
         userContent: effectiveContent,
@@ -4346,9 +4794,11 @@ function scheduleDemoExecution(
         tier,
         snapshots,
         safeWriteResult,
+        isAssistantRoom,
+        isChitchat,
       });
       const existingTraces = parseJsonSafe(latestBeforeComplete.traces_json, []);
-      const mergedTraces = [...existingTraces, ...completed.traces];
+      const mergedTraces = isChitchat ? [] : [...existingTraces, ...completed.traces];
       const existingSwitches = Array.isArray(latestMeta?.modelSwitches)
         ? latestMeta.modelSwitches
         : [];
@@ -4361,6 +4811,7 @@ function scheduleDemoExecution(
         acpModel: completed.finalModel,
         thoughtLevel: completed.finalThought,
         ...(mutatedViews.length > 0 ? { mutatedViews } : {}),
+        ...(completed.panelCards.length > 0 ? { panelCards: completed.panelCards } : {}),
         ...(existingSwitches.length + completed.modelSwitches.length > 0
           ? { modelSwitches: [...existingSwitches, ...completed.modelSwitches] }
           : {}),
@@ -4399,6 +4850,260 @@ function scheduleDemoExecution(
   activeDemoTimers.set(messageId, timer);
 }
 
+async function resolveGatewayChatModel(dsh, preferredModel = '', roleDefaultModel = '') {
+  const cleanPref = String(preferredModel || '').trim();
+  const cleanRole = String(roleDefaultModel || '').trim();
+  const cfgDefault = String(dsh?.getEffectiveConfig?.()?.defaultAcpModel || '').trim();
+  try {
+    const gwInfo = await dsh.listGatewayModels({ forceRefresh: false });
+    if (gwInfo?.synced && Array.isArray(gwInfo.models)) {
+      const active = gwInfo.models.filter((m) => m && !m.blocked && m.modelName);
+      if (active.length > 0) {
+        const findMatch = (cand) =>
+          cand ? active.find((m) => m.modelName === cand || m.providerModel === cand) : null;
+        const matched = findMatch(cleanPref) || findMatch(cleanRole) || findMatch(cfgDefault);
+        return matched ? matched.modelName : active[0].modelName;
+      }
+    }
+  } catch {
+    // Fallback to direct requested model if gateway does not expose /model/info
+  }
+  return cleanPref || cleanRole || cfgDefault || DEFAULT_ACP_MODEL;
+}
+
+function scheduleModelGatewayExecution(
+  db,
+  dsh,
+  {
+    roomId,
+    room = null,
+    messageId,
+    role,
+    displaySenderName = '',
+    existingMessages = [],
+    promptContext = '',
+    userContent = '',
+    selectedModel = DEFAULT_ACP_MODEL,
+    thoughtLevel = 'medium',
+    copilotCtx = null,
+    pageContext = null,
+    activePageSnapshot = null,
+    isChitchat = false,
+  }
+) {
+  const speakerName = displaySenderName || resolveDisplaySenderName(role, room);
+
+  void (async () => {
+    try {
+      const current = db.db
+        .prepare('SELECT id, status, meta_json, traces_json FROM agent_chat_messages WHERE id = ?')
+        .get(messageId);
+      if (!current || TERMINAL_STATUSES.has(current.status) || current.status === 'cancelling') {
+        return;
+      }
+
+      const currentMeta = parseJsonSafe(current.meta_json, {});
+      const guidedNotes = Array.isArray(currentMeta?.guided_notes) ? currentMeta.guided_notes : [];
+      const effectiveContent =
+        guidedNotes.length > 0
+          ? `${userContent}\n（补充上下文：${guidedNotes.map((g) => g.text).join('；')}）`
+          : userContent;
+
+      // Gather real panel snapshots on demand (skip for casual greetings/chitchat)
+      const snapshots = [];
+      if (!isChitchat && copilotCtx) {
+        const targetViews = inferQueriedPanelViews(effectiveContent, pageContext);
+        for (const v of targetViews.slice(0, 2)) {
+          if (activePageSnapshot && activePageSnapshot.view === v && activePageSnapshot.summaryText) {
+            snapshots.push(activePageSnapshot);
+          } else {
+            const snap = await extractPageSnapshot(copilotCtx, v);
+            if (snap) snapshots.push(snap);
+          }
+        }
+      }
+      const panelCards = snapshots.map((s) => s.panelCard).filter(Boolean);
+
+      const sysLines = [
+        `你是 HomeNet Hub 中的「${speakerName}」（${role.title || role.name}）。`,
+      ];
+      if (role.definition || role.desc) {
+        sysLines.push(`职责：${role.definition || role.desc}`);
+      }
+      sysLines.push(
+        '请使用自然、清晰、简洁的中文直接回复用户；不要编造未执行的工具调用或虚构实时指标。'
+      );
+      if (panelCards.length > 0) {
+        sysLines.push(
+          '前端会在你的回复下方自动渲染结构化实时状态卡片（panelCards），因此请直接给出 1~3 句简洁精准的结论与建议，无需重复堆砌冗长字段清单。'
+        );
+      }
+      if (snapshots.length > 0) {
+        sysLines.push(
+          `[当前面板实时数据快照]\n${snapshots
+            .map((s) => `- ${s.label || s.view}: ${s.summaryText}`)
+            .join('\n')}`
+        );
+      } else if (!isChitchat && promptContext) {
+        sysLines.push(String(promptContext).slice(0, 3000));
+      }
+
+      // Build recent OpenAI chat history from active segment after last divider
+      const { segment } = getActiveSegmentAfterLastDivider(existingMessages, room?.dividerMsgId || '');
+      const historyTurns = [];
+      for (const m of segment) {
+        if (!m || m.id === messageId) continue;
+        const mType = m.senderType ?? m.sender_type;
+        if (mType === 'divider') continue;
+        if (m.status === 'cancelled' || m.status === 'failed' || m.status === 'running') continue;
+        if (m.meta?.aiNotConfigured) continue;
+        const txt = String(m.content || '').trim();
+        if (!txt) continue;
+        historyTurns.push({
+          role: mType === 'user' ? 'user' : 'assistant',
+          content: txt.slice(0, 2000),
+        });
+      }
+      const recentHistory = historyTurns.slice(-10);
+      const lastTurn = recentHistory[recentHistory.length - 1];
+      if (lastTurn && lastTurn.role === 'user' && lastTurn.content === String(userContent || '').trim()) {
+        recentHistory.pop();
+      }
+
+      const llmMessages = [
+        { role: 'system', content: sysLines.join('\n\n') },
+        ...recentHistory,
+        { role: 'user', content: effectiveContent },
+      ];
+
+      const targetModel = await resolveGatewayChatModel(dsh, selectedModel, role.defaultModel);
+      const gwRes = await dsh.chatCompletionViaGateway({
+        model: targetModel,
+        messages: llmMessages,
+        temperature: 0.4,
+        maxTokens: 2048,
+        timeoutMs: 45000,
+      });
+
+      const latest = db.db
+        .prepare('SELECT id, status, meta_json, traces_json FROM agent_chat_messages WHERE id = ?')
+        .get(messageId);
+      if (!latest || TERMINAL_STATUSES.has(latest.status) || latest.status === 'cancelling') {
+        return;
+      }
+
+      const ts = nowIso();
+      const latestMeta = parseJsonSafe(latest.meta_json, {});
+      const existingTraces = parseJsonSafe(latest.traces_json, []);
+      const snapshotTraces = snapshots.map((snap) => ({
+        id: generateId('tr'),
+        tool: 'mcp_read_snapshot',
+        name: 'mcp_read_snapshot',
+        status: 'ok',
+        output: `[${snap.label || snap.view}] ${snap.summaryText}`,
+        at: ts,
+      }));
+      const mergedTraces = [
+        ...existingTraces,
+        ...snapshotTraces,
+        ...(isChitchat
+          ? []
+          : [
+              {
+                id: generateId('tr'),
+                tool: 'model_gateway_chat',
+                output: `模型网关直连回复完成（model=${gwRes.model}, ${gwRes.latencyMs}ms）`,
+                at: ts,
+              },
+            ]),
+      ];
+
+      const nextUsage = gwRes.usage
+        ? { ...gwRes.usage, thoughtLevel }
+        : {
+            prompt_tokens: estimateTokens(llmMessages.map((x) => x.content).join('\n')),
+            completion_tokens: estimateTokens(gwRes.content),
+            total_tokens:
+              estimateTokens(llmMessages.map((x) => x.content).join('\n')) +
+              estimateTokens(gwRes.content),
+            inputTokens: estimateTokens(llmMessages.map((x) => x.content).join('\n')),
+            outputTokens: estimateTokens(gwRes.content),
+            totalTokens:
+              estimateTokens(llmMessages.map((x) => x.content).join('\n')) +
+              estimateTokens(gwRes.content),
+            model: gwRes.model,
+            thoughtLevel,
+          };
+
+      const nextMeta = {
+        ...latestMeta,
+        mode: 'model_gateway',
+        executionMode: 'model_gateway',
+        modelUsed: gwRes.model,
+        thoughtLevel,
+        latencyMs: gwRes.latencyMs,
+        ...(panelCards.length > 0 ? { panelCards } : {}),
+      };
+
+      db.db
+        .prepare(`
+          UPDATE agent_chat_messages
+          SET status = 'completed', content = ?, traces_json = ?, usage_json = ?, meta_json = ?, updated_at = ?
+          WHERE id = ?
+        `)
+        .run(
+          gwRes.content,
+          JSON.stringify(mergedTraces),
+          JSON.stringify(nextUsage),
+          JSON.stringify(nextMeta),
+          ts,
+          messageId
+        );
+    } catch (err) {
+      try {
+        const latest = db.db
+          .prepare('SELECT id, status, meta_json, traces_json FROM agent_chat_messages WHERE id = ?')
+          .get(messageId);
+        if (!latest || TERMINAL_STATUSES.has(latest.status) || latest.status === 'cancelling') {
+          return;
+        }
+        const ts = nowIso();
+        const latestMeta = parseJsonSafe(latest.meta_json, {});
+        const existingTraces = parseJsonSafe(latest.traces_json, []);
+        const errText = `模型网关调用失败：${err?.message || '未知错误'}`;
+        db.db
+          .prepare(`
+            UPDATE agent_chat_messages
+            SET status = 'failed', content = ?, traces_json = ?, usage_json = 'null', meta_json = ?, updated_at = ?
+            WHERE id = ?
+          `)
+          .run(
+            errText,
+            JSON.stringify([
+              ...existingTraces,
+              {
+                id: generateId('tr'),
+                tool: 'model_gateway_error',
+                output: errText,
+                at: ts,
+              },
+            ]),
+            JSON.stringify({
+              ...latestMeta,
+              mode: 'model_gateway',
+              executionMode: 'model_gateway',
+              gatewayError: String(err?.message || err),
+            }),
+            ts,
+            messageId
+          );
+      } catch {
+        // Ignore if DB already closed during test teardown
+      }
+    }
+  })();
+}
+
 function scheduleLocalAcpExecution(
   db,
   dsh,
@@ -4420,6 +5125,9 @@ function scheduleLocalAcpExecution(
     copilotCtx = null,
     pageContext = null,
     preloadedSnapshot = null,
+    demoMode = false,
+    isAssistantRoom = false,
+    isChitchat = false,
   }
 ) {
   const localModel = String(selectedModel || DEFAULT_ACP_MODEL)
@@ -4488,6 +5196,7 @@ function scheduleLocalAcpExecution(
         model: confirmedFullModel,
         thoughtLevel: confirmedThought,
       };
+      const panelCards = !isChitchat && preloadedSnapshot?.panelCard ? [preloadedSnapshot.panelCard] : [];
       const nextMeta = {
         ...currentMeta,
         executionMode: 'local_acp',
@@ -4497,6 +5206,7 @@ function scheduleLocalAcpExecution(
         acpSessionId: acpRes.sessionId || '',
         acpWireSource: acpRes.wireSource || '',
         usedIncrementalDelta: Boolean(acpRes.usedIncrementalDelta),
+        ...(panelCards.length > 0 ? { panelCards } : {}),
       };
 
       db.db
@@ -4525,7 +5235,7 @@ function scheduleLocalAcpExecution(
         const existingTraces = parseJsonSafe(current.traces_json, []);
         const currentMeta = parseJsonSafe(current.meta_json, {});
 
-        if (err instanceof AcpDispatchUncertainError || localAcpRuntimeOpts.onUnavailable === 'error') {
+        if (err instanceof AcpDispatchUncertainError || localAcpRuntimeOpts.onUnavailable === 'error' || !demoMode) {
           const errMsg = `本地 ACP 引擎执行失败：${err?.message || 'CLI unavailable'}`;
           const traces = [
             ...existingTraces,
@@ -4552,7 +5262,7 @@ function scheduleLocalAcpExecution(
           return;
         }
 
-        // Smooth fallback when local CLI binary is unavailable on host
+        // Smooth fallback when local CLI binary is unavailable on host (demo mode only)
         const guidedNotes = Array.isArray(currentMeta?.guided_notes) ? currentMeta.guided_notes : [];
         const effectiveContent =
           guidedNotes.length > 0
@@ -4565,7 +5275,9 @@ function scheduleLocalAcpExecution(
           at: ts,
         };
 
-        const highRiskPlan = await detectHighRiskAction(copilotCtx, effectiveContent, pageContext);
+        const highRiskPlan = isChitchat
+          ? null
+          : await detectHighRiskAction(copilotCtx, effectiveContent, pageContext);
         if (highRiskPlan) {
           const digest = crypto
             .createHash('sha256')
@@ -4624,11 +5336,11 @@ function scheduleLocalAcpExecution(
           return;
         }
 
-        const safeWriteSpec = detectSafeWriteAction(effectiveContent, pageContext);
+        const safeWriteSpec = isChitchat ? null : detectSafeWriteAction(effectiveContent, pageContext);
         const safeWriteResult = safeWriteSpec
           ? await executeSafeWriteAction(copilotCtx, safeWriteSpec)
           : null;
-        const targetViews = inferQueriedPanelViews(effectiveContent, pageContext);
+        const targetViews = isChitchat ? [] : inferQueriedPanelViews(effectiveContent, pageContext);
         if (safeWriteResult?.targetView && !targetViews.includes(safeWriteResult.targetView)) {
           targetViews.unshift(safeWriteResult.targetView);
         }
@@ -4660,6 +5372,8 @@ function scheduleLocalAcpExecution(
           tier,
           snapshots,
           safeWriteResult,
+          isAssistantRoom,
+          isChitchat,
         });
         const mutatedViews = Array.isArray(safeWriteResult?.mutatedViews)
           ? safeWriteResult.mutatedViews
@@ -4672,7 +5386,7 @@ function scheduleLocalAcpExecution(
           `)
           .run(
             completed.content,
-            JSON.stringify([...existingTraces, fallbackTrace, ...completed.traces]),
+            JSON.stringify(isChitchat ? [] : [...existingTraces, fallbackTrace, ...completed.traces]),
             JSON.stringify(completed.reviewCard),
             JSON.stringify(completed.usage),
             JSON.stringify({
@@ -4682,6 +5396,7 @@ function scheduleLocalAcpExecution(
               modelUsed: completed.finalModel,
               thoughtLevel: completed.finalThought,
               ...(mutatedViews.length > 0 ? { mutatedViews } : {}),
+              ...(completed.panelCards.length > 0 ? { panelCards: completed.panelCards } : {}),
             }),
             ts,
             messageId
@@ -5646,9 +6361,22 @@ export async function handleAgentChatRoutes(ctx) {
     let planModels = null;
     let models = [];
     const publicConfig = getEnrichedPublicConfig(db, dsh);
-    let connection = { mode: publicConfig.mode, connected: false, latencyMs: 0 };
+    const liveReady = dsh.isLiveReady();
+    const gatewayReady = Boolean(dsh.isModelGatewayChatReady?.());
+    const demoMode = Boolean(ctx?.config?.demoMode);
+    const aiEngineStatus = {
+      mode: liveReady ? 'dsh' : gatewayReady ? 'model_gateway' : demoMode ? 'demo' : 'unconfigured',
+      liveReady,
+      gatewayReady,
+      demoMode,
+    };
+    let connection = {
+      mode: liveReady ? 'live' : gatewayReady ? 'model_gateway' : publicConfig.mode,
+      connected: gatewayReady,
+      latencyMs: 0,
+    };
 
-    if (dsh.isLiveReady()) {
+    if (liveReady) {
       const start = Date.now();
       try {
         planModels = await dsh.listPlanModels();
@@ -5677,6 +6405,7 @@ export async function handleAgentChatRoutes(ctx) {
       ok: true,
       config: publicConfig,
       connection,
+      aiEngineStatus,
       mode: publicConfig.mode,
       roles,
       rooms,
@@ -6785,8 +7514,9 @@ export async function handleAgentChatRoutes(ctx) {
           : Date.now();
 
       const copilotCtx = buildCopilotCtx(ctx, actor);
+      const isChitchatMsg = isCasualGreetingOrChitchat(content);
       const activePageSnapshot =
-        pageContext && pageContext.enabled !== false && pageContext.view
+        !isChitchatMsg && pageContext && pageContext.enabled !== false && pageContext.view
           ? await extractPageSnapshot(copilotCtx, pageContext.view)
           : null;
 
@@ -6854,7 +7584,17 @@ export async function handleAgentChatRoutes(ctx) {
       }
 
       // Step 1b: In resident main assistant session, evaluate multi-role collaboration & auto-spawn #channel
-      if (room.kind === 'assistant' && !disableAutoSpawn) {
+      const liveReadyForSpawn = dsh.isLiveReady();
+      const gatewayReadyForSpawn = !liveReadyForSpawn && Boolean(dsh.isModelGatewayChatReady?.());
+      const demoModeFlag = Boolean(ctx?.config?.demoMode);
+      const configuredExecModeForSpawn = getEffectiveExecutionMode(db, dsh);
+      const isUnconfiguredProdForSpawn =
+        !liveReadyForSpawn &&
+        !gatewayReadyForSpawn &&
+        configuredExecModeForSpawn !== 'local_acp' &&
+        !demoModeFlag;
+
+      if (room.kind === 'assistant' && !disableAutoSpawn && !isUnconfiguredProdForSpawn) {
         const spawnPlan = evaluateAssistantChannelSpawn({
           content,
           roles,
@@ -6958,11 +7698,15 @@ export async function handleAgentChatRoutes(ctx) {
               at: spawnReplyTs,
             },
           ];
+          const spawnModelUsed =
+            chiefRole.defaultModel && chiefRole.defaultModel !== 'antigravity/gemini-4-hydrogen'
+              ? chiefRole.defaultModel
+              : DEFAULT_ACP_MODEL;
           const spawnMeta = {
-            mode: dsh.isLiveReady() ? 'live' : 'demo',
-            executionMode: configuredExecMode,
-            modelUsed: chiefRole.defaultModel || DEFAULT_ACP_MODEL,
-            thoughtLevel: 'low',
+            mode: liveReadyForSpawn ? 'live' : gatewayReadyForSpawn ? 'model_gateway' : 'demo',
+            executionMode: gatewayReadyForSpawn ? 'model_gateway' : configuredExecMode,
+            modelUsed: spawnModelUsed,
+            thoughtLevel: 'high',
             routeCode: 'assistant_spawn',
             spawnedChannel: spawnedChannelPayload,
             ...(pageContext ? { pageContext } : {}),
@@ -6980,7 +7724,7 @@ export async function handleAgentChatRoutes(ctx) {
             .run(
               assistantMsgId,
               roomId,
-              chiefRole.name,
+              resolveDisplaySenderName(chiefRole, room),
               replyContent,
               userMsgId,
               spawnPlan.reason,
@@ -7060,6 +7804,7 @@ export async function handleAgentChatRoutes(ctx) {
             activePageSnapshot,
             copilotCtx,
             configuredExecMode,
+            demoMode: demoModeFlag,
             nowMs: nowMs + 3,
           });
 
@@ -7198,6 +7943,7 @@ export async function handleAgentChatRoutes(ctx) {
           activePageSnapshot,
           copilotCtx,
           configuredExecMode,
+          demoMode: demoModeFlag,
           nowMs,
         });
 
@@ -7214,6 +7960,7 @@ export async function handleAgentChatRoutes(ctx) {
         room: getRoomById(db, roomId),
         messages: finalMessages,
         roles,
+        currentQuery: content,
         pageContext,
         pageSnapshotText: activePageSnapshot?.summaryText || '',
         nowMs,
@@ -7547,7 +8294,7 @@ export async function handleAgentChatRoutes(ctx) {
     }
 
     const fromModel = msg.modelUsed || msg.meta?.acpModel || DEFAULT_ACP_MODEL;
-    const fromThought = msg.thoughtLevel || 'medium';
+    const fromThought = msg.thoughtLevel || (msg.roleId === 'chief' ? 'high' : 'medium');
     const toModel = reqModel || fromModel;
     const toThought = reqThought || fromThought;
     const ts = nowIso();
