@@ -125,7 +125,7 @@ function renderProxyItem(node, subscription) {
 }
 
 function renderBaseHeaderAndDns(subscription, settings = {}) {
-  const siteName = stripCrlf(settings.siteName || 'HomeNet Hub') || 'HomeNet Hub';
+  const siteName = stripCrlf(settings.siteName || 'Kuro Hub') || 'Kuro Hub';
   const subName = stripCrlf(subscription.name || subscription.id || 'Subscription');
   const subId = stripCrlf(subscription.id || '');
   const subStatus = stripCrlf(subscription.status || 'active');

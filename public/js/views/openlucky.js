@@ -2271,7 +2271,7 @@ export async function renderView(containerEl, ctx = {}) {
   function renderAuthProtectionBadgeHtml(rule, gwRoute) {
     const sec = getRuleSecurity(rule);
     if (gwRoute && gwRoute.authMode === 'gateway' && gwRoute.enabled) {
-      const tip = `经 HomeNet 面板登录代理保护 · 真实内网：${gwRoute.upstreamUrl || '—'}${gwRoute.useLanAutologin ? ' · 已串接自动填密' : ''}`;
+      const tip = `经 Kuro Hub 面板登录代理保护 · 真实内网：${gwRoute.upstreamUrl || '—'}${gwRoute.useLanAutologin ? ' · 已串接自动填密' : ''}`;
       return `<span class="ol-micro-badge ol-auth-chip is-gateway" style="display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 7.5px;border-radius:999px;font-size:11px;font-weight:600;line-height:1;white-space:nowrap;flex-shrink:0;background:var(--teal-dim, var(--accent-dim));color:var(--teal-text, var(--accent-text));border:1px solid color-mix(in srgb, var(--teal, var(--accent)) 28%, transparent);" title="${esc(tip)}">${OL_SVG_LOCK_SM}<span>登录代理</span></span>`;
     }
     if ((gwRoute && gwRoute.authMode === 'oidc') || sec.sso) {

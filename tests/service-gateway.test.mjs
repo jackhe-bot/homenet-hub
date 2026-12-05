@@ -428,7 +428,7 @@ test('Gateway routes CRUD, IconHub rename/delete sync, auth login/logout cross-s
     });
     assert.equal(hubSelfRes.status, 200);
     const hubSelfJson = JSON.parse(hubSelfRes.text);
-    assert.equal(hubSelfJson.app.name, 'HomeNet Hub');
+    assert.equal(hubSelfJson.app.name, 'Kuro Hub');
 
     // 7. Unauthenticated browser request to proxied host -> 302 with safe next
     const unauthPage = await sendRawHttp(port, {

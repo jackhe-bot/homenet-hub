@@ -12,7 +12,7 @@ import {
   getBlockedReason,
   parseNodeImport,
 } from '../clash-builder.mjs';
-import { generateId, generateToken } from '../db.mjs';
+import { generateId, generateToken, maskSecret } from '../db.mjs';
 import {
   API_CSP,
   SECURITY_HEADERS,
@@ -121,6 +121,9 @@ const SAFE_NON_SECRET_KEY_SET = new Set([
   'clearmodelgatewaykey',
   'cleartoken',
   'clearapitoken',
+  'clearauthtoken',
+  'hasauthtoken',
+  'authtokenmask',
   'contextbudgettokens',
   'inputtokens',
   'outputtokens',
@@ -772,8 +775,15 @@ const MCP_TOOLS = [
     annotations: { readOnlyHint: true },
     async handler(_args, ctx) {
       const { config, db, startedAt } = ctx;
+      const rawSettings = db.getSettings();
+      if (Array.isArray(rawSettings[MCP_CUSTOM_SERVERS_KEY])) {
+        const iconMap = readMcpServerIcons(db);
+        rawSettings[MCP_CUSTOM_SERVERS_KEY] = rawSettings[MCP_CUSTOM_SERVERS_KEY].map((s) =>
+          toPublicCustomMcpServer(s, iconMap)
+        );
+      }
       return {
-        settings: db.getSettings(),
+        settings: rawSettings,
         system: {
           nodeVersion: process.version,
           version: config?.version || '1.0.0',
@@ -3250,6 +3260,8 @@ export async function handleMcpProtocolRoutes(ctx) {
 
 const DSH_MCP_CONTROL_PORT = 4429;
 const MCP_HOMENET_ALLOWED_ROLES_KEY = 'mcp_homenet_allowed_roles';
+const MCP_SERVER_ICONS_KEY = 'mcp_server_icons';
+const MCP_CUSTOM_SERVERS_KEY = 'mcp_custom_servers';
 const STANDARD_DSH_ROLES = Object.freeze([
   'chief',
   'operator',
@@ -3261,11 +3273,354 @@ const STANDARD_DSH_ROLES = Object.freeze([
   'guardian',
 ]);
 const SAFE_MCP_ROLE_ID_RE = /^[a-z0-9_-]{1,32}$/;
+const SAFE_MCP_SERVER_ID_RE = /^[a-z0-9_-]{1,64}$/i;
+const SAFE_MCP_AUTH_HEADER_RE = /^[A-Za-z0-9-]{1,64}$/;
+const BUILTIN_OR_REMOTE_MCP_IDS = new Set([
+  'homenet',
+  'fnos',
+  'home-assets',
+  'connected-services',
+  'dsh-remote-mcp',
+]);
 const REMOTE_MCP_SERVER_PRIORITY = new Map([
   ['fnos', 0],
   ['home-assets', 1],
   ['connected-services', 2],
 ]);
+
+function normalizeMcpServerId(raw) {
+  const id = String(raw ?? '').trim();
+  if (!id || !SAFE_MCP_SERVER_ID_RE.test(id) || DANGEROUS_JSON_KEYS.has(id)) {
+    throw makeHttpError(400, '无效的 MCP 服务 ID（仅允许 1~64 位字母、数字、下划线或连字符）');
+  }
+  return id;
+}
+
+function normalizeMcpIconUrl(raw, { required = false } = {}) {
+  if (raw === undefined || raw === null) {
+    if (required) {
+      throw makeHttpError(400, 'iconUrl 必须为字符串');
+    }
+    return '';
+  }
+  if (typeof raw !== 'string') {
+    throw makeHttpError(400, 'iconUrl 必须为字符串');
+  }
+  if (raw === '') {
+    return '';
+  }
+  if (raw.length > 512) {
+    throw makeHttpError(400, 'iconUrl 长度不能超过 512 个字符');
+  }
+  if (/[\x00-\x1f\x7f\s]/.test(raw)) {
+    throw makeHttpError(400, 'iconUrl 不能包含空白或控制字符');
+  }
+  if (raw.startsWith('/i/') || raw.startsWith('/avatars/') || raw.startsWith('/icons/')) {
+    return raw;
+  }
+  if (raw.startsWith('http://') || raw.startsWith('https://')) {
+    let parsed;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      throw makeHttpError(400, 'iconUrl 不是合法的 HTTP/HTTPS 地址');
+    }
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+      throw makeHttpError(400, 'iconUrl 必须为合法的 http:// 或 https:// 地址');
+    }
+    return raw;
+  }
+  throw makeHttpError(
+    400,
+    'iconUrl 必须以 /i/、/avatars/、/icons/、http:// 或 https:// 开头'
+  );
+}
+
+function readMcpServerIcons(db) {
+  if (!db) return {};
+  let raw;
+  try {
+    const row = db.db
+      ?.prepare('SELECT value_json FROM settings WHERE key = ?')
+      .get(MCP_SERVER_ICONS_KEY);
+    if (row && typeof row.value_json === 'string') {
+      raw = JSON.parse(row.value_json);
+    }
+  } catch {
+    raw = undefined;
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+  const clean = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (DANGEROUS_JSON_KEYS.has(k) || !SAFE_MCP_SERVER_ID_RE.test(k)) continue;
+    if (typeof v !== 'string' || !v) continue;
+    try {
+      const normalized = normalizeMcpIconUrl(v, { required: true });
+      if (normalized) clean[k] = normalized;
+    } catch {
+      // ignore invalid legacy entries
+    }
+  }
+  return clean;
+}
+
+function writeMcpServerIcons(db, iconMap) {
+  if (!db?.db) {
+    throw makeHttpError(500, '数据库未初始化，无法保存服务图标');
+  }
+  db.db
+    .prepare(
+      `INSERT INTO settings (key, value_json) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`
+    )
+    .run(MCP_SERVER_ICONS_KEY, JSON.stringify(iconMap || {}));
+}
+
+function normalizeCustomMcpName(raw) {
+  if (typeof raw !== 'string') {
+    throw makeHttpError(400, 'name 必填且必须为 1~64 个字符');
+  }
+  const val = raw.trim();
+  if (!val || val.length > 64 || /[\x00-\x1f\x7f]/.test(val)) {
+    throw makeHttpError(400, 'name 必填且必须为 1~64 个字符，不能包含控制字符');
+  }
+  return val;
+}
+
+function normalizeCustomMcpDescription(raw) {
+  if (raw === undefined || raw === null) return '';
+  if (typeof raw !== 'string') {
+    throw makeHttpError(400, 'description 必须为字符串');
+  }
+  const val = raw.trim();
+  if (val.length > 300) {
+    throw makeHttpError(400, 'description 长度不能超过 300 个字符');
+  }
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(val)) {
+    throw makeHttpError(400, 'description 不能包含控制字符');
+  }
+  return val;
+}
+
+function normalizeCustomMcpEndpoint(raw) {
+  if (typeof raw !== 'string') {
+    throw makeHttpError(400, 'endpoint 必填且必须为合法的 http:// 或 https:// URL');
+  }
+  const val = raw.trim();
+  if (!val || val.length > 512 || /[\x00-\x1f\x7f\s]/.test(val)) {
+    throw makeHttpError(400, 'endpoint 必须为合法的 http:// 或 https:// URL（不超过 512 字符）');
+  }
+  let parsed;
+  try {
+    parsed = new URL(val);
+  } catch {
+    throw makeHttpError(400, 'endpoint 不是合法的 URL');
+  }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+    throw makeHttpError(400, 'endpoint 必须为 http:// 或 https:// 协议且包含有效主机名');
+  }
+  return val;
+}
+
+function normalizeCustomMcpAuthHeaderName(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return 'Authorization';
+  }
+  if (typeof raw !== 'string') {
+    throw makeHttpError(400, 'authHeaderName 必须为字符串');
+  }
+  const val = raw.trim();
+  if (!SAFE_MCP_AUTH_HEADER_RE.test(val)) {
+    throw makeHttpError(400, 'authHeaderName 仅允许 1~64 位字母、数字和连字符');
+  }
+  return val;
+}
+
+function normalizeCustomMcpAuthToken(raw) {
+  if (raw === undefined || raw === null) return '';
+  if (typeof raw !== 'string') {
+    throw makeHttpError(400, 'authToken 必须为字符串');
+  }
+  if (/[\x00-\x1f\x7f]/.test(raw)) {
+    throw makeHttpError(400, 'authToken 不能包含控制字符');
+  }
+  const val = raw.trim();
+  if (val.length > 512) {
+    throw makeHttpError(400, 'authToken 长度不能超过 512 个字符');
+  }
+  return val;
+}
+
+function normalizeCustomMcpToolsSummary(raw) {
+  if (raw === undefined || raw === null || raw === '') return [];
+  let parts;
+  if (Array.isArray(raw)) {
+    parts = raw;
+  } else if (typeof raw === 'string') {
+    parts = raw.split(/[,，\n]+/);
+  } else {
+    throw makeHttpError(400, 'toolsSummary 必须为字符串数组或逗号分隔字符串');
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of parts) {
+    const text = String(item ?? '')
+      .replace(/[\x00-\x1f\x7f]+/g, '')
+      .trim()
+      .slice(0, 64);
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+function formatCustomMcpStatusLabel(endpoint) {
+  try {
+    const u = new URL(endpoint);
+    const pathPart = u.pathname && u.pathname !== '/' ? u.pathname.replace(/\/+$/, '') : '';
+    const compact = `${u.host}${pathPart}`;
+    if (compact) {
+      return compact.length > 48 ? `${compact.slice(0, 45)}...` : compact;
+    }
+  } catch {
+    // fallback
+  }
+  return '已配置 · HTTP';
+}
+
+function readCustomMcpServers(db) {
+  if (!db) return [];
+  let raw;
+  try {
+    const row = db.db
+      ?.prepare('SELECT value_json FROM settings WHERE key = ?')
+      .get(MCP_CUSTOM_SERVERS_KEY);
+    if (row && typeof row.value_json === 'string') {
+      raw = JSON.parse(row.value_json);
+    }
+  } catch {
+    raw = undefined;
+  }
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const id = String(item.id || '').trim();
+    if (!id || !SAFE_MCP_SERVER_ID_RE.test(id) || DANGEROUS_JSON_KEYS.has(id) || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    const headerCandidate = String(item.authHeaderName || '').trim();
+    const allowedRoles = Array.isArray(item.allowedRoles)
+      ? [
+          ...new Set(
+            item.allowedRoles
+              .map((r) => String(r ?? '').trim())
+              .filter((r) => r === '*' || SAFE_MCP_ROLE_ID_RE.test(r))
+          ),
+        ]
+      : ['*'];
+    out.push({
+      id,
+      name: String(item.name || id).trim().slice(0, 64),
+      description: String(item.description || '').trim().slice(0, 300),
+      endpoint: String(item.endpoint || '').trim().slice(0, 512),
+      authHeaderName: SAFE_MCP_AUTH_HEADER_RE.test(headerCandidate)
+        ? headerCandidate
+        : 'Authorization',
+      authToken: typeof item.authToken === 'string' ? item.authToken.slice(0, 512) : '',
+      allowedRoles: allowedRoles.includes('*') ? ['*'] : allowedRoles,
+      toolsSummary: Array.isArray(item.toolsSummary)
+        ? item.toolsSummary
+            .map((t) => String(t ?? '').trim())
+            .filter(Boolean)
+            .slice(0, 12)
+        : [],
+      iconUrl: typeof item.iconUrl === 'string' ? item.iconUrl.trim().slice(0, 512) : '',
+      createdAt: typeof item.createdAt === 'string' ? item.createdAt : '',
+      updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : '',
+    });
+  }
+  return out;
+}
+
+function writeCustomMcpServers(db, servers) {
+  if (!db?.db) {
+    throw makeHttpError(500, '数据库未初始化，无法保存自定义 MCP 服务');
+  }
+  db.db
+    .prepare(
+      `INSERT INTO settings (key, value_json) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`
+    )
+    .run(MCP_CUSTOM_SERVERS_KEY, JSON.stringify(Array.isArray(servers) ? servers : []));
+}
+
+function toPublicCustomMcpServer(server, iconMap = {}) {
+  const id = String(server?.id || '').trim();
+  const endpoint = String(server?.endpoint || '').trim();
+  const rawToken = typeof server?.authToken === 'string' ? server.authToken : '';
+  const iconUrl = String((iconMap && iconMap[id]) || server?.iconUrl || '');
+  return {
+    id,
+    name: String(server?.name || id).trim(),
+    description: String(server?.description || '').trim(),
+    source: '自定义 MCP',
+    isCustom: true,
+    status: 'online',
+    statusLabel: formatCustomMcpStatusLabel(endpoint),
+    editableRoles: true,
+    endpoint,
+    authHeaderName: String(server?.authHeaderName || 'Authorization').trim() || 'Authorization',
+    hasAuthToken: Boolean(rawToken),
+    authTokenMask: rawToken ? maskSecret(rawToken) : '',
+    allowedRoles: Array.isArray(server?.allowedRoles) ? [...server.allowedRoles] : ['*'],
+    toolsSummary: Array.isArray(server?.toolsSummary) ? [...server.toolsSummary] : [],
+    iconUrl,
+    policyNote: '自定义 HTTP MCP 服务，受本站角色白名单管理',
+    createdAt: server?.createdAt || '',
+    updatedAt: server?.updatedAt || '',
+  };
+}
+
+function finalizeInstalledMcpServers(db, baseServers) {
+  const iconMap = readMcpServerIcons(db);
+  const customCards = readCustomMcpServers(db).map((s) => toPublicCustomMcpServer(s, iconMap));
+
+  const merged = [];
+  let inserted = false;
+  for (const item of baseServers) {
+    merged.push(item);
+    if (item && item.id === 'homenet') {
+      merged.push(...customCards);
+      inserted = true;
+    }
+  }
+  if (!inserted) {
+    merged.push(...customCards);
+  }
+
+  return merged.map((item) => ({
+    ...item,
+    iconUrl: String(iconMap[item.id] || item.iconUrl || ''),
+  }));
+}
+
+async function isBuiltinOrRemoteMcpServer(serverId, ctx) {
+  if (BUILTIN_OR_REMOTE_MCP_IDS.has(serverId)) return true;
+  if (serverId.startsWith('custom-')) return false;
+  try {
+    const installed = await listInstalledMcpServers(ctx);
+    return installed.some((item) => item.id === serverId && !item.isCustom);
+  } catch {
+    return false;
+  }
+}
 
 function normalizeAllowedRolesInput(raw) {
   if (!Array.isArray(raw)) {
@@ -3348,9 +3703,9 @@ function writeHomenetAllowedRoles(db, roles) {
 function buildBuiltinHomenetMcpServer(db) {
   return {
     id: 'homenet',
-    name: 'HomeNet Hub 内置工具',
+    name: 'Kuro Hub 内置工具',
     description: '管理家庭网络节点、反代规则、PVE 虚拟机、随手记与往来账等全站工具',
-    source: 'HomeNet Hub 内置',
+    source: 'Kuro Hub 内置',
     status: 'online',
     statusLabel: `运行中 · ${MCP_TOOLS.length} 项工具`,
     editableRoles: true,
@@ -3512,11 +3867,11 @@ export async function listInstalledMcpServers(ctx) {
       toolsSummary: ['系统状态', '存储卷', '文件检索', '应用服务'],
       policyNote: 'Demo 模式模拟数据；连接 12 号机后将实时同步 fnOS 角色白名单',
     };
-    return [demoFnos, homenetServer];
+    return finalizeInstalledMcpServers(ctx?.db, [demoFnos, homenetServer]);
   }
 
   if (!dshUrl || !dshToken) {
-    return [
+    return finalizeInstalledMcpServers(ctx?.db, [
       homenetServer,
       {
         id: 'dsh-remote-mcp',
@@ -3530,14 +3885,14 @@ export async function listInstalledMcpServers(ctx) {
         toolsSummary: ['fnos', 'home-assets', 'connected-services'],
         policyNote: '请先在 AI 群聊 / DSH 设置中配置 12 号机连接信息',
       },
-    ];
+    ]);
   }
 
   let hostname = '';
   try {
     hostname = new URL(dshUrl).hostname;
   } catch {
-    return [
+    return finalizeInstalledMcpServers(ctx?.db, [
       homenetServer,
       {
         id: 'dsh-remote-mcp',
@@ -3551,7 +3906,7 @@ export async function listInstalledMcpServers(ctx) {
         toolsSummary: ['fnos', 'home-assets', 'connected-services'],
         policyNote: `当前配置地址：${dshUrl}`,
       },
-    ];
+    ]);
   }
 
   try {
@@ -3590,7 +3945,7 @@ export async function listInstalledMcpServers(ctx) {
           })
           .map((entry) => entry.item);
 
-        return [...remoteServers, homenetServer];
+        return finalizeInstalledMcpServers(ctx?.db, [...remoteServers, homenetServer]);
       }
     }
 
@@ -3598,7 +3953,7 @@ export async function listInstalledMcpServers(ctx) {
       resp.data?.error ||
       resp.data?.message ||
       (resp.statusCode ? `HTTP ${resp.statusCode}` : '响应格式无效');
-    return [
+    return finalizeInstalledMcpServers(ctx?.db, [
       homenetServer,
       {
         id: 'dsh-remote-mcp',
@@ -3612,9 +3967,9 @@ export async function listInstalledMcpServers(ctx) {
         toolsSummary: ['fnos', 'home-assets', 'connected-services'],
         policyNote: `同步失败：${String(detail).slice(0, 120)}`,
       },
-    ];
+    ]);
   } catch (err) {
-    return [
+    return finalizeInstalledMcpServers(ctx?.db, [
       homenetServer,
       {
         id: 'dsh-remote-mcp',
@@ -3628,7 +3983,7 @@ export async function listInstalledMcpServers(ctx) {
         toolsSummary: ['fnos', 'home-assets', 'connected-services'],
         policyNote: `连接异常：${String(err?.message || '未知错误').slice(0, 120)}`,
       },
-    ];
+    ]);
   }
 }
 
@@ -3721,11 +4076,127 @@ export async function handleMcpAdminRoutes(ctx) {
     });
   }
 
-  // GET /api/mcp-admin/servers
-  if (method === 'GET' && pathname === '/api/mcp-admin/servers') {
+  // GET / POST /api/mcp-admin/servers
+  if (pathname === '/api/mcp-admin/servers') {
+    if (method === 'GET') {
+      const mcpServers = await listInstalledMcpServers(ctx);
+      return sendJson(res, 200, {
+        ok: true,
+        mcpServers,
+      });
+    }
+
+    if (method === 'POST') {
+      const body = await readJsonBody(req);
+      const name = normalizeCustomMcpName(body.name);
+      const endpoint = normalizeCustomMcpEndpoint(body.endpoint);
+      const description = normalizeCustomMcpDescription(body.description);
+      const rawRoles = body.allowedRoles !== undefined ? body.allowedRoles : body.allowed_roles;
+      const allowedRoles = rawRoles !== undefined ? normalizeAllowedRolesInput(rawRoles) : ['*'];
+      const rawTools = body.toolsSummary !== undefined ? body.toolsSummary : body.tools_summary;
+      const toolsSummary = normalizeCustomMcpToolsSummary(rawTools);
+      const iconUrl =
+        body.iconUrl !== undefined ? normalizeMcpIconUrl(body.iconUrl, { required: true }) : '';
+      const authHeaderName = normalizeCustomMcpAuthHeaderName(body.authHeaderName);
+      const authToken = normalizeCustomMcpAuthToken(body.authToken);
+
+      const existing = readCustomMcpServers(db);
+      const existingIds = new Set(existing.map((item) => item.id));
+      let id = `custom-${crypto.randomBytes(4).toString('hex')}`;
+      while (existingIds.has(id)) {
+        id = `custom-${crypto.randomBytes(4).toString('hex')}`;
+      }
+
+      const ts = nowIso();
+      const record = {
+        id,
+        name,
+        description,
+        endpoint,
+        authHeaderName,
+        authToken,
+        allowedRoles,
+        toolsSummary,
+        iconUrl,
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      existing.push(record);
+      writeCustomMcpServers(db, existing);
+
+      if (iconUrl) {
+        const iconMap = readMcpServerIcons(db);
+        iconMap[id] = iconUrl;
+        writeMcpServerIcons(db, iconMap);
+      }
+
+      db.addAudit({
+        actor: user.username,
+        module: 'mcp',
+        action: 'create_mcp_server',
+        target: `${record.name} (${record.id})`,
+        detail: `endpoint=${record.endpoint}, authHeader=${record.authHeaderName}, hasAuthToken=${Boolean(record.authToken)}, allowedRoles=[${record.allowedRoles.join(',')}]`,
+        status: 'ok',
+      });
+
+      const mcpServers = await listInstalledMcpServers(ctx);
+      const iconMap = readMcpServerIcons(db);
+      const server =
+        mcpServers.find((item) => item.id === record.id) ||
+        toPublicCustomMcpServer(record, iconMap);
+      return sendJson(res, 201, {
+        ok: true,
+        server,
+        mcpServers,
+      });
+    }
+
+    return sendError(res, 405, 'Method not allowed');
+  }
+
+  // PUT /api/mcp-admin/servers/:id/icon
+  const serverIconMatch = pathname.match(/^\/api\/mcp-admin\/servers\/([^/]+)\/icon$/);
+  if (serverIconMatch) {
+    if (method !== 'PUT') {
+      return sendError(res, 405, 'Method not allowed');
+    }
+    const serverId = normalizeMcpServerId(safeDecodeURIComponent(serverIconMatch[1]));
+    const body = await readJsonBody(req);
+    const iconUrl = normalizeMcpIconUrl(body.iconUrl, { required: true });
+
+    const iconMap = readMcpServerIcons(db);
+    if (iconUrl) {
+      iconMap[serverId] = iconUrl;
+    } else {
+      delete iconMap[serverId];
+    }
+    writeMcpServerIcons(db, iconMap);
+
+    const customServers = readCustomMcpServers(db);
+    const customIdx = customServers.findIndex((item) => item.id === serverId);
+    if (customIdx >= 0) {
+      customServers[customIdx] = {
+        ...customServers[customIdx],
+        iconUrl,
+        updatedAt: nowIso(),
+      };
+      writeCustomMcpServers(db, customServers);
+    }
+
+    db.addAudit({
+      actor: user.username,
+      module: 'mcp',
+      action: 'update_mcp_server_icon',
+      target: serverId,
+      detail: iconUrl ? `iconUrl=${iconUrl}` : 'iconUrl=(default)',
+      status: 'ok',
+    });
+
     const mcpServers = await listInstalledMcpServers(ctx);
     return sendJson(res, 200, {
       ok: true,
+      serverId,
+      iconUrl,
       mcpServers,
     });
   }
@@ -3825,6 +4296,35 @@ export async function handleMcpAdminRoutes(ctx) {
       });
     }
 
+    const customServers = readCustomMcpServers(db);
+    const customIdx = customServers.findIndex((item) => item.id === serverId);
+    if (customIdx >= 0) {
+      customServers[customIdx] = {
+        ...customServers[customIdx],
+        allowedRoles: cleanRoles,
+        updatedAt: nowIso(),
+      };
+      writeCustomMcpServers(db, customServers);
+      db.addAudit({
+        actor: user.username,
+        module: 'mcp',
+        action: 'update_mcp_server_roles',
+        target: `${customServers[customIdx].name} (${serverId})`,
+        detail: `allowedRoles=[${cleanRoles.join(',')}]`,
+        status: 'ok',
+      });
+      const mcpServers = await listInstalledMcpServers(ctx);
+      const iconMap = readMcpServerIcons(db);
+      const server =
+        mcpServers.find((item) => item.id === serverId) ||
+        toPublicCustomMcpServer(customServers[customIdx], iconMap);
+      return sendJson(res, 200, {
+        ok: true,
+        server,
+        mcpServers,
+      });
+    }
+
     if (serverId === 'home-assets' || serverId === 'connected-services') {
       return sendError(
         res,
@@ -3836,8 +4336,144 @@ export async function handleMcpAdminRoutes(ctx) {
     return sendError(
       res,
       400,
-      `MCP 服务 "${serverId}" 不支持修改角色授权（仅支持 homenet 与 fnos，其余服务由 12 号机策略文件托管）`
+      `MCP 服务 "${serverId}" 不支持修改角色授权（仅支持 homenet、fnos 与自定义 MCP 服务）`
     );
+  }
+
+  // PUT / DELETE /api/mcp-admin/servers/:id
+  const serverMatch = pathname.match(/^\/api\/mcp-admin\/servers\/([^/]+)$/);
+  if (serverMatch) {
+    const serverId = normalizeMcpServerId(safeDecodeURIComponent(serverMatch[1]));
+
+    if (method === 'PUT') {
+      const customServers = readCustomMcpServers(db);
+      const idx = customServers.findIndex((item) => item.id === serverId);
+      if (idx < 0) {
+        if (await isBuiltinOrRemoteMcpServer(serverId, ctx)) {
+          return sendError(res, 400, `MCP 服务 "${serverId}" 为内置或 12 号机托管服务，不支持直接编辑`);
+        }
+        return sendError(res, 404, `自定义 MCP 服务不存在: ${serverId}`);
+      }
+
+      const body = await readJsonBody(req);
+      const prev = customServers[idx];
+      const name = body.name !== undefined ? normalizeCustomMcpName(body.name) : prev.name;
+      const endpoint =
+        body.endpoint !== undefined ? normalizeCustomMcpEndpoint(body.endpoint) : prev.endpoint;
+      const description =
+        body.description !== undefined
+          ? normalizeCustomMcpDescription(body.description)
+          : prev.description;
+      const rawRoles = body.allowedRoles !== undefined ? body.allowedRoles : body.allowed_roles;
+      const allowedRoles =
+        rawRoles !== undefined ? normalizeAllowedRolesInput(rawRoles) : prev.allowedRoles;
+      const rawTools = body.toolsSummary !== undefined ? body.toolsSummary : body.tools_summary;
+      const toolsSummary =
+        rawTools !== undefined ? normalizeCustomMcpToolsSummary(rawTools) : prev.toolsSummary;
+      const authHeaderName =
+        body.authHeaderName !== undefined
+          ? normalizeCustomMcpAuthHeaderName(body.authHeaderName)
+          : prev.authHeaderName || 'Authorization';
+
+      let authToken = prev.authToken || '';
+      if (body.clearAuthToken === true) {
+        authToken = '';
+      } else if (body.authToken !== undefined) {
+        const nextToken = normalizeCustomMcpAuthToken(body.authToken);
+        if (nextToken) {
+          authToken = nextToken;
+        }
+      }
+
+      let iconUrl = prev.iconUrl || '';
+      const hasIconPatch = body.iconUrl !== undefined;
+      if (hasIconPatch) {
+        iconUrl = normalizeMcpIconUrl(body.iconUrl, { required: true });
+      }
+
+      const updated = {
+        ...prev,
+        name,
+        description,
+        endpoint,
+        authHeaderName,
+        authToken,
+        allowedRoles,
+        toolsSummary,
+        iconUrl,
+        updatedAt: nowIso(),
+      };
+      customServers[idx] = updated;
+      writeCustomMcpServers(db, customServers);
+
+      if (hasIconPatch) {
+        const iconMap = readMcpServerIcons(db);
+        if (iconUrl) {
+          iconMap[serverId] = iconUrl;
+        } else {
+          delete iconMap[serverId];
+        }
+        writeMcpServerIcons(db, iconMap);
+      }
+
+      db.addAudit({
+        actor: user.username,
+        module: 'mcp',
+        action: 'update_mcp_server',
+        target: `${updated.name} (${updated.id})`,
+        detail: `endpoint=${updated.endpoint}, authHeader=${updated.authHeaderName}, hasAuthToken=${Boolean(updated.authToken)}, allowedRoles=[${updated.allowedRoles.join(',')}]`,
+        status: 'ok',
+      });
+
+      const mcpServers = await listInstalledMcpServers(ctx);
+      const iconMap = readMcpServerIcons(db);
+      const server =
+        mcpServers.find((item) => item.id === serverId) ||
+        toPublicCustomMcpServer(updated, iconMap);
+      return sendJson(res, 200, {
+        ok: true,
+        server,
+        mcpServers,
+      });
+    }
+
+    if (method === 'DELETE') {
+      const customServers = readCustomMcpServers(db);
+      const idx = customServers.findIndex((item) => item.id === serverId);
+      if (idx < 0) {
+        if (await isBuiltinOrRemoteMcpServer(serverId, ctx)) {
+          return sendError(res, 400, `MCP 服务 "${serverId}" 为内置或 12 号机托管服务，不支持删除`);
+        }
+        return sendError(res, 404, `自定义 MCP 服务不存在: ${serverId}`);
+      }
+
+      const [removed] = customServers.splice(idx, 1);
+      writeCustomMcpServers(db, customServers);
+
+      const iconMap = readMcpServerIcons(db);
+      if (Object.prototype.hasOwnProperty.call(iconMap, serverId)) {
+        delete iconMap[serverId];
+        writeMcpServerIcons(db, iconMap);
+      }
+
+      db.addAudit({
+        actor: user.username,
+        module: 'mcp',
+        action: 'delete_mcp_server',
+        target: `${removed.name} (${removed.id})`,
+        detail: `Deleted custom MCP server ${removed.endpoint}`,
+        status: 'ok',
+      });
+
+      const mcpServers = await listInstalledMcpServers(ctx);
+      return sendJson(res, 200, {
+        ok: true,
+        deletedId: serverId,
+        mcpServers,
+      });
+    }
+
+    return sendError(res, 405, 'Method not allowed');
   }
 
   // POST /api/mcp-admin/tokens

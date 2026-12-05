@@ -5929,7 +5929,7 @@ export async function extractPageSnapshot(copilotCtx, rawView = '') {
         }
       }
       const settings = copilotCtx.db.getSettings();
-      const summaryText = `门户站点「${settings.siteName || 'HomeNet Hub'}」（revision=${portalRevision}），导航分组 ${portalGroupsCount} 个，服务卡片 ${portalServicesCount} 个${serviceNames.length ? ` [${serviceNames.join('、')}]` : ''}；默认分流模板=${settings.defaultRuleTemplate || 'standard'}，证书自动续签=${settings.certAutoRenewEnabled ? '开启' : '关闭'}（提前 ${settings.certRenewBeforeDays ?? 15} 天），日志保留 ${settings.logRetentionDays ?? 7} 天`;
+      const summaryText = `门户站点「${settings.siteName || 'Kuro Hub'}」（revision=${portalRevision}），导航分组 ${portalGroupsCount} 个，服务卡片 ${portalServicesCount} 个${serviceNames.length ? ` [${serviceNames.join('、')}]` : ''}；默认分流模板=${settings.defaultRuleTemplate || 'standard'}，证书自动续签=${settings.certAutoRenewEnabled ? '开启' : '关闭'}（提前 ${settings.certRenewBeforeDays ?? 15} 天），日志保留 ${settings.logRetentionDays ?? 7} 天`;
       const actionView = view === 'homepage' ? 'homepage' : 'home';
       const panelCard = {
         view,
@@ -5946,7 +5946,7 @@ export async function extractPageSnapshot(copilotCtx, rawView = '') {
           {
             label: '站点配置',
             value: `rev.${portalRevision}`,
-            sub: settings.siteName || 'HomeNet Hub',
+            sub: settings.siteName || 'Kuro Hub',
             tone: 'blue',
           },
           {
@@ -6739,8 +6739,8 @@ function buildDemoCompletionPayload({
       ? /谢谢|多谢|感谢|thx|thanks/i.test(excerpt)
         ? '不客气，杰！随时有需要直接告诉我，我可以帮你查看当前页面的 PVE、反代、Mesh、日志状态，或把复杂任务拉起多角色 #频道 协同推进。'
         : /晚安/i.test(excerpt)
-          ? '晚安，杰！HomeNet 中枢会继续值守，有需要随时叫我。'
-          : '你好，杰！我是你的 HomeNet AI 助理小黑（当前处于演示模式）。你可以直接问我当前页面的 PVE、反代、Mesh、日志状态，或把需要多角色协作的复杂任务丢给我自动建 #频道 推进。'
+          ? '晚安，杰！Kuro Hub 中枢会继续值守，有需要随时叫我。'
+          : '你好，杰！我是你的 Kuro Hub AI 助理小黑（当前处于演示模式）。你可以直接问我当前页面的 PVE、反代、Mesh、日志状态，或把需要多角色协作的复杂任务丢给我自动建 #频道 推进。'
       : `你好，杰！我是 ${displayName}（当前处于演示模式）。你可以直接把需要协助的具体任务发给我，我会按职责为你推进。`;
 
     const usage = {
@@ -7309,7 +7309,7 @@ function scheduleModelGatewayExecution(
       const panelCards = snapshots.map((s) => s.panelCard).filter(Boolean);
 
       const sysLines = [
-        `你是 HomeNet Hub 中的「${speakerName}」（${role.title || role.name}）。`,
+        `你是 Kuro Hub 中的「${speakerName}」（${role.title || role.name}）。`,
       ];
       if (role.definition || role.desc) {
         sysLines.push(`职责：${role.definition || role.desc}`);

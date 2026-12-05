@@ -6,10 +6,10 @@
  *   同角色多子代理并发、飞书式消息引用回复、OpenBot 风格耗时/上下文/工具/审批/EGM 展示
  */
 
-import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=20261205v8';
-import { closeDrawer, closeModal, esc, fmtRelative, openDrawer, openModal, safeUrl, toast } from '../components.js?v=20261205v8';
-import { ASSISTANT_ROOM_ID, isAssistantRoom, isDmRoom, isSpawnedChannel } from '../state.js?v=20261205v8';
-import { renderGenUiBlocksHtml, bindGenUiInteractions } from '../gen-ui.js?v=20261205v8';
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=20261205v9';
+import { closeDrawer, closeModal, confirmAction, esc, fmtRelative, openDrawer, openModal, safeUrl, toast } from '../components.js?v=20261205v9';
+import { ASSISTANT_ROOM_ID, isAssistantRoom, isDmRoom, isSpawnedChannel } from '../state.js?v=20261205v9';
+import { renderGenUiBlocksHtml, bindGenUiInteractions } from '../gen-ui.js?v=20261205v9';
 
 export function renderHashLabel(text, { tone = '', prefix = '#', extraCls = '' } = {}) {
   const clean = String(text || '').replace(/^#\s*/, '').trim();
@@ -61,6 +61,12 @@ const AC_ICONS = Object.freeze({
   sliders: `<svg class="ac-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/></svg>`,
   download: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>`,
   panelRight: `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>`,
+  search: `<svg class="ac-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>`,
+  check: `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5 9.8 17.5 19.5 7"/></svg>`,
+  hardDrive: `<svg class="ac-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" x2="2" y1="12" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" x2="6.01" y1="16" y2="16"/><line x1="10" x2="10.01" y1="16" y2="16"/></svg>`,
+  cloud: `<svg class="ac-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/><path d="M9.5 14.5h5"/></svg>`,
+  network: `<svg class="ac-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="5.5" rx="1.4"/><rect x="2.5" y="16" width="6" height="5.5" rx="1.4"/><rect x="15.5" y="16" width="6" height="5.5" rx="1.4"/><path d="M12 8v4"/><path d="M5.5 16v-2a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v2"/></svg>`,
+  plug: `<svg class="ac-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v4a6 6 0 0 1-12 0V8Z"/></svg>`,
 });
 
 const TONE_CLASS = {
@@ -1586,6 +1592,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let mcpTestArgsText = '{}';
   let mcpTestingTool = false;
   let mcpTestResult = null;
+  let mcpIconList = [];
+  let mcpIconsLoaded = false;
+  let mcpIconsLoadingPromise = null;
+  let activeMcpRolePop = null;
 
   function roleMap() {
     const m = new Map();
@@ -4560,6 +4570,820 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       Array.from(curIds),
       willAllow ? `已为「${roleName}」接入 ${srv.name}` : `已取消「${roleName}」的 ${srv.name} 授权`
     );
+  }
+
+  function getMcpServerIconMeta(srv) {
+    const id = String(srv?.id || '').toLowerCase();
+    const name = String(srv?.name || '').toLowerCase();
+    if (id === 'fnos' || /\b(fnos|nas)\b/.test(id) || name.includes('飞牛') || name.includes('nas')) {
+      return { tone: 'teal', svg: AC_ICONS.hardDrive };
+    }
+    if (id === 'home-assets' || id.includes('asset') || name.includes('资产')) {
+      return { tone: 'amber', svg: AC_ICONS.package };
+    }
+    if (id === 'connected-services' || id.includes('connected') || id.includes('cloud')) {
+      return { tone: 'indigo', svg: AC_ICONS.cloud };
+    }
+    if (id === 'homenet' || id.includes('homenet')) {
+      return { tone: 'blue', svg: AC_ICONS.network };
+    }
+    return { tone: 'violet', svg: AC_ICONS.plug };
+  }
+
+  async function ensureMcpIconList(force = false) {
+    if (!force && mcpIconsLoaded) return mcpIconList;
+    if (mcpIconsLoadingPromise) return mcpIconsLoadingPromise;
+    mcpIconsLoadingPromise = (async () => {
+      try {
+        const res = await apiGet('/api/iconhub/icons');
+        if (destroyed) return mcpIconList;
+        mcpIconList = Array.isArray(res?.icons) ? res.icons : [];
+        mcpIconsLoaded = true;
+        return mcpIconList;
+      } catch (err) {
+        if (!destroyed) toast(err?.message || '加载 IconHub 图标库失败', 'warn');
+        return mcpIconList;
+      } finally {
+        mcpIconsLoadingPromise = null;
+      }
+    })();
+    return mcpIconsLoadingPromise;
+  }
+
+  async function handleUpdateMcpServerIcon(serverId, iconUrl) {
+    if (!serverId) return false;
+    const cleanUrl = String(iconUrl || '').trim();
+    mcpSavingServerId = serverId;
+    render({ preserveFocus: true });
+    try {
+      const res = await apiPut(`/api/mcp-admin/servers/${encodeURIComponent(serverId)}/icon`, {
+        iconUrl: cleanUrl,
+      });
+      if (destroyed) return false;
+      if (Array.isArray(res?.mcpServers)) {
+        mcpData = { ...(mcpData || {}), mcpServers: res.mcpServers };
+      } else if (res?.server && Array.isArray(mcpData?.mcpServers)) {
+        mcpData = {
+          ...mcpData,
+          mcpServers: mcpData.mcpServers.map((s) => (s.id === serverId ? { ...s, ...res.server } : s)),
+        };
+      } else if (Array.isArray(mcpData?.mcpServers)) {
+        mcpData = {
+          ...mcpData,
+          mcpServers: mcpData.mcpServers.map((s) => (s.id === serverId ? { ...s, iconUrl: cleanUrl } : s)),
+        };
+      }
+      toast('已更新 MCP 图标', 'ok');
+      return true;
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '更新 MCP 图标失败', 'danger');
+      return false;
+    } finally {
+      mcpSavingServerId = '';
+      if (!destroyed) render({ preserveFocus: true });
+    }
+  }
+
+  async function handleAddRoleToMcpServer(serverId, roleId) {
+    const srv = (mcpData?.mcpServers || []).find((s) => s.id === serverId);
+    if (!srv || !srv.editableRoles || !roleId) return false;
+    const curIds = new Set(getMcpServerAllowedRoleIds(srv));
+    if (curIds.has(roleId)) return true;
+    curIds.add(roleId);
+    const roleName = roles.find((r) => r.id === roleId)?.name || roleId;
+    return handleUpdateMcpServerRoles(
+      serverId,
+      Array.from(curIds),
+      `已为「${roleName}」接入 ${srv.name || serverId}`
+    );
+  }
+
+  async function handleRemoveRoleFromMcpServer(serverId, roleId) {
+    const srv = (mcpData?.mcpServers || []).find((s) => s.id === serverId);
+    if (!srv || !srv.editableRoles || !roleId) return false;
+    const nextIds = getMcpServerAllowedRoleIds(srv).filter((id) => id !== roleId);
+    const roleName = roles.find((r) => r.id === roleId)?.name || roleId;
+    return handleUpdateMcpServerRoles(
+      serverId,
+      nextIds,
+      `已取消「${roleName}」的 ${srv.name || serverId} 授权`
+    );
+  }
+
+  async function handleDeleteCustomMcpServer(srv) {
+    if (!srv?.id) return false;
+    const confirmed = await confirmAction({
+      title: '删除自定义 MCP 服务',
+      message: `确定删除「${srv.name || srv.id}」吗？删除后已授权角色将不再调用该端点。`,
+      confirmLabel: '确认删除',
+      danger: true,
+    });
+    if (!confirmed || destroyed) return false;
+    mcpSavingServerId = srv.id;
+    render({ preserveFocus: true });
+    try {
+      const res = await apiDelete(`/api/mcp-admin/servers/${encodeURIComponent(srv.id)}`);
+      if (destroyed) return false;
+      if (Array.isArray(res?.mcpServers)) {
+        mcpData = { ...(mcpData || {}), mcpServers: res.mcpServers };
+      } else if (Array.isArray(mcpData?.mcpServers)) {
+        mcpData = {
+          ...mcpData,
+          mcpServers: mcpData.mcpServers.filter((s) => s.id !== srv.id),
+        };
+      }
+      toast(`已删除自定义 MCP「${srv.name || srv.id}」`, 'ok');
+      return true;
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '删除自定义 MCP 失败', 'danger');
+      return false;
+    } finally {
+      mcpSavingServerId = '';
+      if (!destroyed) render({ preserveFocus: true });
+    }
+  }
+
+  function closeMcpAddRolePopover() {
+    if (!activeMcpRolePop) return;
+    const { el, anchor, onOutside, onKey, onScroll } = activeMcpRolePop;
+    activeMcpRolePop = null;
+    if (anchor) anchor.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('mousedown', onOutside, true);
+    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('scroll', onScroll, true);
+    window.removeEventListener('resize', onScroll);
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+  }
+
+  function openMcpAddRolePopover(anchorBtn, serverId) {
+    if (!anchorBtn || !serverId) return;
+    if (activeMcpRolePop && activeMcpRolePop.anchor === anchorBtn) {
+      closeMcpAddRolePopover();
+      return;
+    }
+    closeMcpAddRolePopover();
+
+    const srv = (mcpData?.mcpServers || []).find((s) => s.id === serverId);
+    if (!srv || !srv.editableRoles) return;
+    const allowedSet = new Set(getMcpServerAllowedRoleIds(srv));
+    const unassignedRoles = roles.filter((r) => !allowedSet.has(r.id));
+    if (!unassignedRoles.length) return;
+
+    const pop = document.createElement('div');
+    pop.id = 'acMcpAddRolePopover';
+    pop.className = 'ac-role-assign-pop ac-mcp-role-pop';
+    pop.setAttribute('role', 'menu');
+    pop.setAttribute('aria-label', `为 ${srv.name || serverId} 添加授权角色`);
+
+    pop.innerHTML = `
+      <div class="ac-rap-head ac-mcp-pop-head">
+        <span>添加授权角色 (${unassignedRoles.length})</span>
+        <button type="button" class="ac-mcp-pop-all-btn" data-mcp-pop-add-all="1">全部添加</button>
+      </div>
+      <div class="ac-rap-list ac-mcp-pop-list">
+        ${unassignedRoles
+          .map((r) => {
+            const desc = String(r.roleDesc || r.desc || r.title || '协作角色').trim();
+            return `
+              <button
+                type="button"
+                class="ac-rap-item ac-mcp-pop-item"
+                role="menuitem"
+                data-mcp-pop-role="${esc(r.id)}"
+              >
+                <span class="ac-rap-av">${renderRoleAvatar(r, 'xs')}</span>
+                <span class="ac-rap-info">
+                  <span class="ac-rap-name">${esc(r.name || r.id)}</span>
+                  <span class="ac-mcp-pop-desc">${esc(desc)}</span>
+                </span>
+                <span class="ac-mcp-pop-plus" aria-hidden="true">+</span>
+              </button>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+
+    document.body.appendChild(pop);
+    anchorBtn.setAttribute('aria-expanded', 'true');
+
+    const rect = anchorBtn.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const gap = 6;
+    let top = rect.bottom + gap;
+    let flipUp = false;
+    if (top + popRect.height > vh - 12 && rect.top - gap - popRect.height >= 12) {
+      top = rect.top - gap - popRect.height;
+      flipUp = true;
+    }
+    let left = rect.left;
+    if (left + popRect.width > vw - 12) {
+      left = Math.max(12, rect.right - popRect.width);
+    }
+    pop.style.top = `${Math.max(12, Math.round(top))}px`;
+    pop.style.left = `${Math.max(12, Math.round(left))}px`;
+    if (flipUp) pop.classList.add('is-flip-up');
+
+    pop.querySelector('[data-mcp-pop-add-all]')?.addEventListener('click', () => {
+      closeMcpAddRolePopover();
+      handleUpdateMcpServerRoles(
+        serverId,
+        roles.map((r) => r.id),
+        `已为「${srv.name || serverId}」授权全部角色`
+      );
+    });
+
+    pop.querySelectorAll('[data-mcp-pop-role]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rid = btn.getAttribute('data-mcp-pop-role') || '';
+        closeMcpAddRolePopover();
+        if (rid) handleAddRoleToMcpServer(serverId, rid);
+      });
+    });
+
+    const onOutside = (ev) => {
+      if (!pop.contains(ev.target) && !anchorBtn.contains(ev.target)) {
+        closeMcpAddRolePopover();
+      }
+    };
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') closeMcpAddRolePopover();
+    };
+    const onScroll = (ev) => {
+      if (ev?.target && pop.contains(ev.target)) return;
+      closeMcpAddRolePopover();
+    };
+    document.addEventListener('mousedown', onOutside, true);
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onScroll);
+    activeMcpRolePop = { el: pop, anchor: anchorBtn, onOutside, onKey, onScroll };
+  }
+
+  function openMcpIconPickerModal({ serverId = '', serverName = '', currentIcon = '', onSelect } = {}) {
+    closeMcpAddRolePopover();
+    let activeCat = 'all';
+    let query = '';
+    const cleanCurrent = String(currentIcon || '').trim();
+
+    openModal({
+      title: serverName ? `选择 MCP 图标 · ${serverName}` : '选择 MCP 图标',
+      subtitle: '复用 IconHub 图标库，支持搜索、按分类筛选或恢复默认图标',
+      width: 660,
+      contentHtml: `
+        <div class="ac-mcp-icon-modal-body">
+          <div class="ac-mcp-icon-modal-toolbar">
+            <div class="ac-mcp-icon-modal-search">
+              ${AC_ICONS.search}
+              <input id="acMcpIconModalSearch" type="text" placeholder="搜索图标名称、标识或分类…" autocomplete="off" />
+            </div>
+            <span class="ac-mcp-icon-modal-count mono" id="acMcpIconModalCount">加载中…</span>
+          </div>
+          <div class="ac-mcp-icon-modal-cats" id="acMcpIconModalCats"></div>
+          <div class="ac-mcp-icon-modal-grid" id="acMcpIconModalGrid">
+            <div class="ac-mcp-icon-modal-empty">正在加载 IconHub 图标库…</div>
+          </div>
+          <div class="ac-mcp-icon-modal-foot">
+            <div class="ac-mcp-icon-modal-foot-left">
+              <button type="button" class="ac-btn subtle sm" id="acMcpIconModalUpload">去 IconHub 上传 ↗</button>
+              <button type="button" class="ac-btn subtle sm" id="acMcpIconModalReset">恢复默认图标</button>
+            </div>
+            <button type="button" class="ac-btn subtle sm" id="acMcpIconModalCancel">取消</button>
+          </div>
+        </div>
+      `,
+      onMount(modalBody) {
+        const searchEl = modalBody.querySelector('#acMcpIconModalSearch');
+        const countEl = modalBody.querySelector('#acMcpIconModalCount');
+        const catsEl = modalBody.querySelector('#acMcpIconModalCats');
+        const gridEl = modalBody.querySelector('#acMcpIconModalGrid');
+
+        const drawCats = (icons) => {
+          if (!catsEl) return;
+          const categories = Array.from(
+            new Set(icons.map((i) => String(i.category || '').trim()).filter(Boolean))
+          );
+          if (categories.length <= 1) {
+            catsEl.innerHTML = '';
+            catsEl.style.display = 'none';
+            return;
+          }
+          catsEl.style.display = 'flex';
+          catsEl.innerHTML = `
+            <button type="button" class="ac-mcp-icon-cat ${activeCat === 'all' ? 'active' : ''}" data-mcp-icon-cat="all">全部</button>
+            ${categories
+              .map(
+                (cat) =>
+                  `<button type="button" class="ac-mcp-icon-cat ${activeCat === cat ? 'active' : ''}" data-mcp-icon-cat="${esc(cat)}">${esc(cat)}</button>`
+              )
+              .join('')}
+          `;
+          catsEl.querySelectorAll('[data-mcp-icon-cat]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              activeCat = btn.getAttribute('data-mcp-icon-cat') || 'all';
+              catsEl.querySelectorAll('[data-mcp-icon-cat]').forEach((b) => {
+                b.classList.toggle('active', b === btn);
+              });
+              drawGrid(mcpIconList);
+            });
+          });
+        };
+
+        const drawGrid = (icons) => {
+          if (!gridEl || !document.body.contains(gridEl)) return;
+          const kw = query.trim().toLowerCase();
+          const filtered = icons.filter((ic) => {
+            if (activeCat !== 'all' && String(ic.category || '').trim() !== activeCat) return false;
+            if (!kw) return true;
+            return (
+              String(ic.name || '').toLowerCase().includes(kw) ||
+              String(ic.slug || '').toLowerCase().includes(kw) ||
+              String(ic.category || '').toLowerCase().includes(kw)
+            );
+          });
+
+          if (countEl) {
+            countEl.textContent =
+              kw || activeCat !== 'all'
+                ? `${filtered.length} / ${icons.length}`
+                : `${icons.length} 个`;
+          }
+
+          if (!filtered.length) {
+            gridEl.innerHTML = `<div class="ac-mcp-icon-modal-empty">未找到匹配的图标，可更换关键词或前往 IconHub 上传</div>`;
+            return;
+          }
+
+          gridEl.innerHTML = filtered
+            .map((ic) => {
+              const iconSrc = safeUrl(ic.url, { allowRelative: true });
+              if (!iconSrc) return '';
+              const isSelected =
+                Boolean(cleanCurrent) &&
+                (cleanCurrent === ic.url || (ic.legacyUrl && cleanCurrent === ic.legacyUrl));
+              const fallbackTxt = String(ic.name || ic.slug || serverName || 'M').trim().slice(0, 2).toUpperCase();
+              return `
+                <button
+                  type="button"
+                  class="ac-mcp-icon-tile ${isSelected ? 'is-selected' : ''}"
+                  data-mcp-pick-icon="${esc(iconSrc)}"
+                  title="${esc(ic.name || ic.slug)}${ic.category ? ` · ${esc(ic.category)}` : ''}"
+                >
+                  <span class="ac-mcp-icon-tile-check" aria-hidden="true">${AC_ICONS.check}</span>
+                  <span class="ac-mcp-icon-tile-img">
+                    <img src="${esc(iconSrc)}" alt="${esc(ic.name || ic.slug)}" data-mcp-tile-fb="${esc(fallbackTxt)}" loading="lazy" />
+                  </span>
+                  <span class="ac-mcp-icon-tile-name">${esc(ic.name || ic.slug)}</span>
+                </button>
+              `;
+            })
+            .join('');
+
+          gridEl.querySelectorAll('img[data-mcp-tile-fb]').forEach((img) => {
+            img.addEventListener('error', () => {
+              const fb = document.createElement('span');
+              fb.className = 'ac-mcp-icon-monogram';
+              fb.setAttribute('aria-hidden', 'true');
+              fb.textContent = img.getAttribute('data-mcp-tile-fb') || 'M';
+              img.replaceWith(fb);
+            });
+          });
+
+          gridEl.querySelectorAll('[data-mcp-pick-icon]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const picked = btn.getAttribute('data-mcp-pick-icon') || '';
+              closeModal(false);
+              if (typeof onSelect === 'function') onSelect(picked);
+            });
+          });
+        };
+
+        searchEl?.addEventListener('input', () => {
+          query = searchEl.value || '';
+          drawGrid(mcpIconList);
+        });
+
+        modalBody.querySelector('#acMcpIconModalReset')?.addEventListener('click', () => {
+          closeModal(false);
+          if (typeof onSelect === 'function') onSelect('');
+        });
+
+        modalBody.querySelector('#acMcpIconModalCancel')?.addEventListener('click', () => {
+          closeModal(false);
+        });
+
+        modalBody.querySelector('#acMcpIconModalUpload')?.addEventListener('click', () => {
+          closeModal(true);
+          closeDrawer(true);
+          if (typeof ctx?.store?.navigate === 'function') {
+            ctx.store.navigate('iconhub');
+          } else if (typeof ctx?.navigate === 'function') {
+            ctx.navigate('iconhub');
+          }
+        });
+
+        const hydrate = (icons) => {
+          if (!document.body.contains(modalBody)) return;
+          drawCats(icons);
+          drawGrid(icons);
+        };
+
+        if (mcpIconsLoaded) {
+          hydrate(mcpIconList);
+        } else {
+          ensureMcpIconList().then((icons) => hydrate(icons));
+        }
+
+        setTimeout(() => searchEl?.focus({ preventScroll: true }), 40);
+      },
+    });
+  }
+
+  function openMcpServerEditorDrawer(existingServer = null) {
+    closeMcpAddRolePopover();
+    const isEdit = Boolean(existingServer && existingServer.id);
+    let draftIconUrl = String(existingServer?.iconUrl || '').trim();
+    const initialRoles = isEdit
+      ? getMcpServerAllowedRoleIds(existingServer)
+      : (() => {
+          const core = getCoreOpsRoleIds();
+          return core.length ? core : roles.map((r) => r.id);
+        })();
+    let selectedRoles = new Set(initialRoles);
+    let tokenVisible = false;
+    let submitting = false;
+
+    const initialToolsStr = Array.isArray(existingServer?.toolsSummary)
+      ? existingServer.toolsSummary.filter(Boolean).join(', ')
+      : typeof existingServer?.toolsSummary === 'string'
+        ? existingServer.toolsSummary
+        : '';
+    const hasAuthToken = Boolean(existingServer?.hasAuthToken);
+
+    const renderPreviewInner = (urlStr) => {
+      const safeSrc = safeUrl(urlStr, { allowRelative: true });
+      if (safeSrc) {
+        return `<img src="${esc(safeSrc)}" alt="" class="ac-mcp-server-ico-img" id="acMcpEdPreviewImg" />`;
+      }
+      const meta = getMcpServerIconMeta(existingServer || { isCustom: true });
+      return meta.svg;
+    };
+
+    openDrawer({
+      title: isEdit ? '编辑自定义 MCP 服务' : '添加自定义 MCP 服务',
+      subtitle: isEdit
+        ? `修改「${existingServer.name || existingServer.id}」的端点、认证信息与授权角色`
+        : '接入标准 Streamable HTTP / SSE MCP 服务并分配给 AI 角色',
+      width: 520,
+      contentHtml: `
+        <form id="acMcpEditorForm" class="ac-mcp-ed-form" autocomplete="off">
+          <div class="ac-mcp-ed-icon-row">
+            <div class="ac-mcp-ed-icon-preview ${draftIconUrl ? 'has-custom-img' : ''}" id="acMcpEdIconPreview">
+              ${renderPreviewInner(draftIconUrl)}
+            </div>
+            <div class="ac-mcp-ed-icon-meta">
+              <div class="ac-mcp-ed-icon-title">服务图标</div>
+              <div class="ac-mcp-ed-icon-sub">从 IconHub 选择专属图标，留空则显示默认样式</div>
+              <div class="ac-mcp-ed-icon-btns">
+                <button type="button" class="ac-btn subtle sm" id="acMcpEdPickIcon">
+                  ${AC_ICONS.image}<span>选择图标</span>
+                </button>
+                <button type="button" class="ac-btn subtle sm" id="acMcpEdClearIcon" ${draftIconUrl ? '' : 'disabled'}>
+                  <span>清除</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="ac-mcp-ed-field">
+            <label class="ac-mcp-ed-lbl" for="acMcpEdName">服务名称 <span class="ac-mcp-ed-req">*</span></label>
+            <input
+              type="text"
+              class="ac-input"
+              id="acMcpEdName"
+              maxlength="80"
+              placeholder="例如：GitHub MCP"
+              value="${esc(existingServer?.name || '')}"
+              required
+            />
+          </div>
+
+          <div class="ac-mcp-ed-field">
+            <label class="ac-mcp-ed-lbl" for="acMcpEdUrl">MCP 端点 URL <span class="ac-mcp-ed-req">*</span></label>
+            <input
+              type="url"
+              class="ac-input mono"
+              id="acMcpEdUrl"
+              maxlength="512"
+              placeholder="https://mcp.example.com/mcp"
+              value="${esc(existingServer?.endpoint || existingServer?.url || existingServer?.endpointUrl || '')}"
+              required
+            />
+            <span class="ac-mcp-ed-hint">支持 Streamable HTTP 或 SSE 协议地址（http:// 或 https://）</span>
+          </div>
+
+          <div class="ac-mcp-ed-field">
+            <label class="ac-mcp-ed-lbl" for="acMcpEdDesc">服务说明 <span class="ac-mcp-ed-opt">可选</span></label>
+            <textarea
+              class="ac-textarea"
+              id="acMcpEdDesc"
+              rows="2"
+              maxlength="300"
+              placeholder="简述该 MCP 提供的能力或适用场景"
+            >${esc(existingServer?.description || '')}</textarea>
+          </div>
+
+          <div class="ac-mcp-ed-field">
+            <label class="ac-mcp-ed-lbl" for="acMcpEdTools">工具标签 <span class="ac-mcp-ed-opt">可选</span></label>
+            <input
+              type="text"
+              class="ac-input mono"
+              id="acMcpEdTools"
+              maxlength="300"
+              placeholder="逗号分隔，如：search, issues, pr"
+              value="${esc(initialToolsStr)}"
+            />
+          </div>
+
+          <div class="ac-mcp-ed-auth-box">
+            <div class="ac-mcp-ed-auth-head">
+              <span class="ac-mcp-ed-lbl" style="margin:0;">认证 Header 与 Token <span class="ac-mcp-ed-opt">可选</span></span>
+              ${isEdit && hasAuthToken ? `<span class="ac-pill ok">已配置密钥</span>` : ''}
+            </div>
+            <div class="ac-mcp-ed-auth-grid">
+              <input
+                type="text"
+                class="ac-input mono"
+                id="acMcpEdAuthHeader"
+                maxlength="64"
+                placeholder="Authorization"
+                value="${esc(existingServer?.authHeaderName || existingServer?.authHeader || 'Authorization')}"
+                aria-label="认证 Header 名称"
+              />
+              <div class="ac-mcp-ed-token-wrap">
+                <input
+                  type="password"
+                  class="ac-input mono"
+                  id="acMcpEdAuthToken"
+                  maxlength="512"
+                  autocomplete="new-password"
+                  placeholder="${esc(isEdit && hasAuthToken ? '已配置（留空保持不变）' : 'Bearer xxx 或 API Token')}"
+                  aria-label="认证 Token"
+                />
+                <button
+                  type="button"
+                  class="ac-mcp-ed-eye-btn"
+                  id="acMcpEdToggleToken"
+                  title="显示/隐藏 Token"
+                  aria-label="显示/隐藏 Token"
+                >${AC_ICONS.eye}</button>
+              </div>
+            </div>
+            ${
+              isEdit && hasAuthToken
+                ? `
+              <label class="ac-mcp-ed-clear-tok">
+                <input type="checkbox" id="acMcpEdClearToken" />
+                <span>清除已保存的认证 Token</span>
+              </label>
+            `
+                : ''
+            }
+          </div>
+
+          <div class="ac-mcp-ed-field">
+            <div class="ac-mcp-ed-roles-head">
+              <span class="ac-mcp-ed-lbl" style="margin:0;">
+                授权接入角色
+                <span class="mono ac-mcp-roles-cnt" id="acMcpEdRolesCount">${selectedRoles.size}/${roles.length}</span>
+              </span>
+              <div class="ac-mcp-ed-role-ops">
+                <button type="button" class="ac-mcp-ed-mini-btn" data-ed-roles-op="all">全选</button>
+                <button type="button" class="ac-mcp-ed-mini-btn" data-ed-roles-op="ops">默认</button>
+                <button type="button" class="ac-mcp-ed-mini-btn" data-ed-roles-op="none">清空</button>
+              </div>
+            </div>
+            <div class="ac-mcp-ed-roles-grid" id="acMcpEdRolesGrid"></div>
+          </div>
+
+          <div class="ac-mcp-ed-foot">
+            <button type="button" class="ac-btn subtle" id="acMcpEdCancel">取消</button>
+            <button type="submit" class="ac-btn primary" id="acMcpEdSubmit">
+              ${isEdit ? AC_ICONS.check : AC_ICONS.plus}
+              <span>${isEdit ? '保存修改' : '添加 MCP'}</span>
+            </button>
+          </div>
+        </form>
+      `,
+      onMount(drawerBodyEl) {
+        const formEl = drawerBodyEl.querySelector('#acMcpEditorForm');
+        const previewEl = drawerBodyEl.querySelector('#acMcpEdIconPreview');
+        const clearIconBtn = drawerBodyEl.querySelector('#acMcpEdClearIcon');
+        const nameEl = drawerBodyEl.querySelector('#acMcpEdName');
+        const urlEl = drawerBodyEl.querySelector('#acMcpEdUrl');
+        const descEl = drawerBodyEl.querySelector('#acMcpEdDesc');
+        const toolsEl = drawerBodyEl.querySelector('#acMcpEdTools');
+        const headerEl = drawerBodyEl.querySelector('#acMcpEdAuthHeader');
+        const tokenEl = drawerBodyEl.querySelector('#acMcpEdAuthToken');
+        const toggleTokenBtn = drawerBodyEl.querySelector('#acMcpEdToggleToken');
+        const clearTokenEl = drawerBodyEl.querySelector('#acMcpEdClearToken');
+        const rolesGridEl = drawerBodyEl.querySelector('#acMcpEdRolesGrid');
+        const rolesCountEl = drawerBodyEl.querySelector('#acMcpEdRolesCount');
+        const submitBtn = drawerBodyEl.querySelector('#acMcpEdSubmit');
+
+        const bindPreviewImgFallback = () => {
+          const img = previewEl?.querySelector('#acMcpEdPreviewImg');
+          if (!img) return;
+          img.addEventListener('error', () => {
+            if (!previewEl) return;
+            previewEl.classList.remove('has-custom-img');
+            previewEl.innerHTML = getMcpServerIconMeta(existingServer || { isCustom: true }).svg;
+          });
+        };
+
+        const updateIconPreview = () => {
+          if (previewEl) {
+            previewEl.classList.toggle('has-custom-img', Boolean(safeUrl(draftIconUrl, { allowRelative: true })));
+            previewEl.innerHTML = renderPreviewInner(draftIconUrl);
+            bindPreviewImgFallback();
+          }
+          if (clearIconBtn) clearIconBtn.disabled = !draftIconUrl;
+        };
+
+        const drawRolesGrid = () => {
+          if (!rolesGridEl) return;
+          if (rolesCountEl) rolesCountEl.textContent = `${selectedRoles.size}/${roles.length}`;
+          rolesGridEl.innerHTML = roles
+            .map((r) => {
+              const on = selectedRoles.has(r.id);
+              return `
+                <button
+                  type="button"
+                  class="ac-mcp-role-chip ${on ? 'is-checked' : ''}"
+                  data-ed-role-id="${esc(r.id)}"
+                >
+                  ${renderRoleAvatar(r, 'xs')}
+                  <span>${esc(r.name || r.id)}</span>
+                  ${on ? '<span class="ac-mcp-role-chk">✓</span>' : ''}
+                </button>
+              `;
+            })
+            .join('');
+          rolesGridEl.querySelectorAll('[data-ed-role-id]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const rid = btn.getAttribute('data-ed-role-id') || '';
+              if (!rid) return;
+              if (selectedRoles.has(rid)) selectedRoles.delete(rid);
+              else selectedRoles.add(rid);
+              drawRolesGrid();
+            });
+          });
+        };
+
+        bindPreviewImgFallback();
+        drawRolesGrid();
+
+        drawerBodyEl.querySelector('#acMcpEdPickIcon')?.addEventListener('click', () => {
+          const curName = String(nameEl?.value || existingServer?.name || '自定义 MCP').trim();
+          openMcpIconPickerModal({
+            serverId: existingServer?.id || '',
+            serverName: curName,
+            currentIcon: draftIconUrl,
+            onSelect(picked) {
+              draftIconUrl = String(picked || '').trim();
+              updateIconPreview();
+            },
+          });
+        });
+
+        clearIconBtn?.addEventListener('click', () => {
+          draftIconUrl = '';
+          updateIconPreview();
+        });
+
+        toggleTokenBtn?.addEventListener('click', () => {
+          tokenVisible = !tokenVisible;
+          if (tokenEl) tokenEl.type = tokenVisible ? 'text' : 'password';
+          toggleTokenBtn.innerHTML = tokenVisible ? AC_ICONS.eyeOff : AC_ICONS.eye;
+        });
+
+        clearTokenEl?.addEventListener('change', () => {
+          if (!tokenEl) return;
+          const clearing = Boolean(clearTokenEl.checked);
+          tokenEl.disabled = clearing;
+          if (clearing) tokenEl.value = '';
+        });
+
+        drawerBodyEl.querySelectorAll('[data-ed-roles-op]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const op = btn.getAttribute('data-ed-roles-op');
+            if (op === 'all') {
+              selectedRoles = new Set(roles.map((r) => r.id));
+            } else if (op === 'ops') {
+              selectedRoles = new Set(getCoreOpsRoleIds());
+            } else if (op === 'none') {
+              selectedRoles = new Set();
+            }
+            drawRolesGrid();
+          });
+        });
+
+        drawerBodyEl.querySelector('#acMcpEdCancel')?.addEventListener('click', () => {
+          closeDrawer(false);
+        });
+
+        formEl?.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          if (submitting) return;
+          const name = String(nameEl?.value || '').trim();
+          const urlRaw = String(urlEl?.value || '').trim();
+          const description = String(descEl?.value || '').trim();
+          const authHeader = String(headerEl?.value || '').trim() || 'Authorization';
+          const authToken = String(tokenEl?.value || '').trim();
+          const clearAuthToken = Boolean(clearTokenEl?.checked);
+          const toolsSummary = Array.from(
+            new Set(
+              String(toolsEl?.value || '')
+                .split(/[,，\n]+/)
+                .map((x) => x.trim())
+                .filter(Boolean)
+            )
+          );
+
+          if (!name) {
+            toast('请输入 MCP 服务名称', 'warn');
+            nameEl?.focus();
+            return;
+          }
+          if (!urlRaw) {
+            toast('请输入 MCP 端点 URL', 'warn');
+            urlEl?.focus();
+            return;
+          }
+          try {
+            const parsed = new URL(urlRaw);
+            if (!['http:', 'https:'].includes(parsed.protocol)) {
+              throw new Error('protocol');
+            }
+          } catch {
+            toast('请输入有效的 http:// 或 https:// MCP 端点 URL', 'warn');
+            urlEl?.focus();
+            return;
+          }
+
+          const payload = {
+            name,
+            endpoint: urlRaw,
+            description,
+            iconUrl: draftIconUrl,
+            toolsSummary,
+            authHeaderName: authHeader,
+            allowedRoles: Array.from(selectedRoles),
+          };
+          if (isEdit) {
+            if (clearAuthToken) {
+              payload.clearAuthToken = true;
+            } else if (authToken) {
+              payload.authToken = authToken;
+            }
+          } else if (authToken) {
+            payload.authToken = authToken;
+          }
+
+          submitting = true;
+          if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = `<span>${isEdit ? '保存中…' : '添加中…'}</span>`;
+          }
+          try {
+            const res = isEdit
+              ? await apiPut(`/api/mcp-admin/servers/${encodeURIComponent(existingServer.id)}`, payload)
+              : await apiPost('/api/mcp-admin/servers', payload);
+            if (destroyed) return;
+            if (Array.isArray(res?.mcpServers)) {
+              mcpData = { ...(mcpData || {}), mcpServers: res.mcpServers };
+              render({ preserveFocus: true });
+            } else {
+              await fetchMcpOverview({ silent: true });
+            }
+            toast(isEdit ? `已更新 MCP「${name}」` : `已添加自定义 MCP「${name}」`, 'ok');
+            closeDrawer(false);
+          } catch (err) {
+            if (!destroyed) toast(err?.message || (isEdit ? '保存 MCP 服务失败' : '添加 MCP 服务失败'), 'danger');
+          } finally {
+            submitting = false;
+            if (submitBtn && document.body.contains(submitBtn)) {
+              submitBtn.disabled = false;
+              submitBtn.innerHTML = `${isEdit ? AC_ICONS.check : AC_ICONS.plus}<span>${isEdit ? '保存修改' : '添加 MCP'}</span>`;
+            }
+          }
+        });
+
+        setTimeout(() => nameEl?.focus({ preventScroll: true }), 40);
+      },
+    });
   }
 
   async function fetchMcpOverview({ silent = false } = {}) {
@@ -10621,13 +11445,32 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                         .filter(Boolean)
                     : [];
 
-                const readonlyRoles = roles.filter((r) => allowedSet.has(r.id));
+                const authorizedRoles = roles.filter((r) => allowedSet.has(r.id));
+                const unassignedRoles = roles.filter((r) => !allowedSet.has(r.id));
+                const iconMeta = getMcpServerIconMeta(srv);
+                const iconSrc = safeUrl(srv.iconUrl || '', { allowRelative: true });
 
                 return `
                   <article class="ac-pane ac-mcp-server-card ${isSaving ? 'is-saving' : ''}">
                     <div class="ac-mcp-server-head">
                       <div class="ac-mcp-server-head-left">
-                        <span class="ac-mcp-server-ico">${AC_ICONS.wrench}</span>
+                        <button
+                          type="button"
+                          class="ac-mcp-server-ico-btn is-tone-${esc(iconMeta.tone)} ${iconSrc ? 'has-custom-img' : ''}"
+                          data-mcp-srv-pick-icon="${esc(srv.id)}"
+                          title="点击更换 MCP 图标"
+                          aria-label="${esc(`更换 ${srv.name || srv.id} 的图标`)}"
+                          ${isSaving ? 'disabled' : ''}
+                        >
+                          <span class="ac-mcp-server-ico-inner">
+                            ${
+                              iconSrc
+                                ? `<img src="${esc(iconSrc)}" alt="" class="ac-mcp-server-ico-img" data-mcp-ico-fallback="${esc(srv.id)}" />`
+                                : iconMeta.svg
+                            }
+                          </span>
+                          <span class="ac-mcp-ico-edit-badge" aria-hidden="true">${AC_ICONS.pencil}</span>
+                        </button>
                         <div class="ac-mcp-server-titles">
                           <div class="ac-mcp-server-name-row">
                             <h3 class="ac-mcp-server-name">${esc(srv.name || srv.id)}</h3>
@@ -10635,10 +11478,36 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                           </div>
                         </div>
                       </div>
-                      <span class="ac-mcp-status-pill ${statusTone}">
-                        <span class="ac-mcp-dot ${statusTone}"></span>
-                        <span>${esc(statusText)}</span>
-                      </span>
+                      <div class="ac-mcp-server-head-right">
+                        ${
+                          srv.isCustom === true
+                            ? `
+                          <div class="ac-mcp-custom-acts">
+                            <button
+                              type="button"
+                              class="ac-mcp-card-act-btn"
+                              data-mcp-srv-edit="${esc(srv.id)}"
+                              title="编辑自定义 MCP"
+                              aria-label="编辑"
+                              ${isSaving ? 'disabled' : ''}
+                            >${AC_ICONS.pencil}</button>
+                            <button
+                              type="button"
+                              class="ac-mcp-card-act-btn is-danger"
+                              data-mcp-srv-delete="${esc(srv.id)}"
+                              title="删除自定义 MCP"
+                              aria-label="删除"
+                              ${isSaving ? 'disabled' : ''}
+                            >${AC_ICONS.trash}</button>
+                          </div>
+                        `
+                            : ''
+                        }
+                        <span class="ac-mcp-status-pill ${statusTone}">
+                          <span class="ac-mcp-dot ${statusTone}"></span>
+                          <span>${esc(statusText)}</span>
+                        </span>
+                      </div>
                     </div>
 
                     <div class="ac-mcp-server-body">
@@ -10656,28 +11525,17 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                       `
                           : ''
                       }
-                      ${
-                        srv.policyNote
-                          ? `<div class="ac-mcp-policy-note ac-title-with-ico">${AC_ICONS.shield}<span>${esc(srv.policyNote)}</span></div>`
-                          : ''
-                      }
                     </div>
 
                     <div class="ac-mcp-roles-box">
                       <div class="ac-mcp-roles-head">
                         <span class="ac-mcp-roles-lbl">
                           <span>授权接入角色</span>
-                          <span class="mono ac-mcp-roles-cnt">${allowedIds.length}/${roles.length}</span>
+                          <span class="mono ac-mcp-roles-cnt">${authorizedRoles.length}/${roles.length}</span>
                         </span>
                         ${
                           isEditable
-                            ? `
-                          <div class="ac-mcp-quick-ops">
-                            <button type="button" class="ac-mcp-qbtn" data-mcp-srv-quick="all" data-mcp-srv-id="${esc(srv.id)}" ${isSaving ? 'disabled' : ''}>全选</button>
-                            <button type="button" class="ac-mcp-qbtn" data-mcp-srv-quick="ops" data-mcp-srv-id="${esc(srv.id)}" ${isSaving ? 'disabled' : ''}>仅主助理与运维</button>
-                            <button type="button" class="ac-mcp-qbtn" data-mcp-srv-quick="none" data-mcp-srv-id="${esc(srv.id)}" ${isSaving ? 'disabled' : ''}>清空</button>
-                          </div>
-                        `
+                            ? ''
                             : `<span class="ac-mcp-managed-note ac-title-with-ico">${AC_ICONS.lock}<span>由 12 机安全策略托管</span></span>`
                         }
                       </div>
@@ -10685,38 +11543,59 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                       <div class="ac-mcp-role-pills">
                         ${
                           isEditable
-                            ? roles
-                                .map((r) => {
-                                  const checked = allowedSet.has(r.id);
-                                  return `
-                                    <button
-                                      type="button"
-                                      class="ac-mcp-role-chip ${checked ? 'is-checked' : ''}"
-                                      data-mcp-srv-toggle="${esc(srv.id)}"
-                                      data-role-id="${esc(r.id)}"
-                                      ${isSaving ? 'disabled' : ''}
-                                      title="${esc(checked ? `取消「${r.name}」的访问权限` : `授权「${r.name}」访问 ${srv.name}`)}"
-                                    >
-                                      ${renderRoleAvatar(r, 'xs')}
-                                      <span>${esc(r.name)}</span>
-                                      ${checked ? '<span class="ac-mcp-role-chk">✓</span>' : ''}
-                                    </button>
-                                  `;
-                                })
-                                .join('')
-                            : readonlyRoles.length
-                              ? readonlyRoles
+                            ? `
+                              ${
+                                authorizedRoles.length
+                                  ? authorizedRoles
+                                      .map(
+                                        (r) => `
+                                      <span class="ac-mcp-role-chip is-checked is-removable">
+                                        ${renderRoleAvatar(r, 'xs')}
+                                        <span>${esc(r.name)}</span>
+                                        <button
+                                          type="button"
+                                          class="ac-mcp-role-rm-btn"
+                                          data-mcp-srv-remove-role="${esc(srv.id)}"
+                                          data-role-id="${esc(r.id)}"
+                                          ${isSaving ? 'disabled' : ''}
+                                          title="${esc(`移除「${r.name}」的访问权限`)}"
+                                          aria-label="${esc(`移除「${r.name}」`)}"
+                                        >×</button>
+                                      </span>
+                                    `
+                                      )
+                                      .join('')
+                                  : `<span class="ac-mcp-roles-empty">暂未授权角色</span>`
+                              }
+                              ${
+                                unassignedRoles.length > 0
+                                  ? `
+                                <button
+                                  type="button"
+                                  class="ac-mcp-add-role-btn"
+                                  data-mcp-srv-add-role-trigger="${esc(srv.id)}"
+                                  aria-expanded="false"
+                                  ${isSaving ? 'disabled' : ''}
+                                  title="添加可访问此 MCP 的角色"
+                                >
+                                  ${AC_ICONS.plus}<span>添加角色</span>
+                                </button>
+                              `
+                                  : ''
+                              }
+                            `
+                            : authorizedRoles.length
+                              ? authorizedRoles
                                   .map(
                                     (r) => `
                                   <span class="ac-mcp-role-chip is-readonly is-checked">
                                     ${renderRoleAvatar(r, 'xs')}
                                     <span>${esc(r.name)}</span>
-                                    <span class="ac-mcp-role-chk">✓</span>
                                   </span>
                                 `
                                   )
                                   .join('')
-                              : `<span style="font-size:11.5px;color:var(--text-muted);">当前策略下暂无已授权角色</span>`
+                              : `<span class="ac-mcp-roles-empty">当前策略下暂无已授权角色</span>`
                         }
                       </div>
                     </div>
@@ -10746,8 +11625,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             <button type="button" class="ac-btn subtle sm" id="acBtnOpenMcpConnectDrawer">
               ${AC_ICONS.key}<span>通用接入与令牌</span>
             </button>
-            <button type="button" class="ac-btn primary sm" id="acBtnOpenMcpToolsModal">
+            <button type="button" class="ac-btn subtle sm" id="acBtnOpenMcpToolsModal">
               ${AC_ICONS.zap}<span>工具目录 ↗</span>
+            </button>
+            <button type="button" class="ac-btn primary sm" id="acBtnAddMcpServer">
+              ${AC_ICONS.plus}<span>添加 MCP</span>
             </button>
           </div>
         </div>
@@ -11842,42 +12724,66 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     });
 
-    // Tab 4: MCP 服务卡片授权 delegated events
+    // Tab 4: MCP 服务卡片授权、图标与自定义服务 delegated events
     hostEl.querySelector('#acBtnMcpRefresh')?.addEventListener('click', () => fetchMcpOverview());
     hostEl.querySelector('#acBtnMcpRetry')?.addEventListener('click', () => fetchMcpOverview());
     hostEl.querySelector('#acBtnMcpRetryEmpty')?.addEventListener('click', () => fetchMcpOverview());
+    hostEl.querySelector('#acBtnAddMcpServer')?.addEventListener('click', () => openMcpServerEditorDrawer(null));
 
-    hostEl.querySelectorAll('[data-mcp-srv-toggle]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const sid = btn.getAttribute('data-mcp-srv-toggle') || '';
-        const rid = btn.getAttribute('data-role-id') || '';
-        if (sid && rid) handleToggleRoleMcpServer(sid, rid);
+    hostEl.querySelectorAll('img[data-mcp-ico-fallback]').forEach((img) => {
+      img.addEventListener('error', () => {
+        const sid = img.getAttribute('data-mcp-ico-fallback') || '';
+        const srv = (mcpData?.mcpServers || []).find((s) => s.id === sid);
+        const btn = img.closest('.ac-mcp-server-ico-btn');
+        const inner = img.closest('.ac-mcp-server-ico-inner');
+        if (btn) btn.classList.remove('has-custom-img');
+        if (inner) inner.innerHTML = getMcpServerIconMeta(srv || { id: sid }).svg;
       });
     });
 
-    hostEl.querySelectorAll('[data-mcp-srv-quick]').forEach((btn) => {
+    hostEl.querySelectorAll('[data-mcp-srv-pick-icon]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const mode = btn.getAttribute('data-mcp-srv-quick') || '';
-        const sid = btn.getAttribute('data-mcp-srv-id') || '';
+        const sid = btn.getAttribute('data-mcp-srv-pick-icon') || '';
         if (!sid) return;
         const srv = (mcpData?.mcpServers || []).find((s) => s.id === sid);
-        if (!srv || !srv.editableRoles) return;
-        if (mode === 'all') {
-          handleUpdateMcpServerRoles(
-            sid,
-            roles.map((r) => r.id),
-            `已为「${srv.name}」授权全部角色`
-          );
-        } else if (mode === 'ops') {
-          const opsIds = getCoreOpsRoleIds();
-          handleUpdateMcpServerRoles(
-            sid,
-            opsIds,
-            `已将「${srv.name}」设为仅主助理与运维角色`
-          );
-        } else if (mode === 'none') {
-          handleUpdateMcpServerRoles(sid, [], `已清空「${srv.name}」的授权角色`);
-        }
+        openMcpIconPickerModal({
+          serverId: sid,
+          serverName: srv?.name || sid,
+          currentIcon: srv?.iconUrl || '',
+          onSelect: (picked) => handleUpdateMcpServerIcon(sid, picked),
+        });
+      });
+    });
+
+    hostEl.querySelectorAll('[data-mcp-srv-remove-role]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sid = btn.getAttribute('data-mcp-srv-remove-role') || '';
+        const rid = btn.getAttribute('data-role-id') || '';
+        if (sid && rid) handleRemoveRoleFromMcpServer(sid, rid);
+      });
+    });
+
+    hostEl.querySelectorAll('[data-mcp-srv-add-role-trigger]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const sid = btn.getAttribute('data-mcp-srv-add-role-trigger') || '';
+        if (sid) openMcpAddRolePopover(btn, sid);
+      });
+    });
+
+    hostEl.querySelectorAll('[data-mcp-srv-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sid = btn.getAttribute('data-mcp-srv-edit') || '';
+        const srv = (mcpData?.mcpServers || []).find((s) => s.id === sid);
+        if (srv) openMcpServerEditorDrawer(srv);
+      });
+    });
+
+    hostEl.querySelectorAll('[data-mcp-srv-delete]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sid = btn.getAttribute('data-mcp-srv-delete') || '';
+        const srv = (mcpData?.mcpServers || []).find((s) => s.id === sid);
+        if (srv) handleDeleteCustomMcpServer(srv);
       });
     });
 
@@ -13387,6 +14293,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     destroyed = true;
     closeRoleAssignPopover();
     closeModelPickerPopover();
+    closeMcpAddRolePopover();
     activeMcpDrawerRedraw = null;
     stopPolling();
     unbindHostAvatarErr();

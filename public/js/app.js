@@ -5,8 +5,8 @@
  * Theme Manager, Spotlight & View Lifecycle
  */
 
-import { installUnifiedSelects } from './unified-select.js?v=20261205v8';
-import { apiDelete, apiGet, apiPost } from './api.js?v=20261205v8';
+import { installUnifiedSelects } from './unified-select.js?v=20261205v9';
+import { apiDelete, apiGet, apiPost } from './api.js?v=20261205v9';
 import {
   store,
   ASSISTANT_ROOM_ID,
@@ -20,8 +20,8 @@ import {
   safeSetStorage,
   refreshAuth,
   refreshOverview,
-} from './state.js?v=20261205v8';
-import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v8';
+} from './state.js?v=20261205v9';
+import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v9';
 import {
   esc,
   toast,
@@ -30,8 +30,8 @@ import {
   closeModal,
   hideRichTooltip,
   skeletonCardsHtml,
-} from './components.js?v=20261205v8';
-import { renderAuthView } from './views/auth.js?v=20261205v8';
+} from './components.js?v=20261205v9';
+import { renderAuthView } from './views/auth.js?v=20261205v9';
 import {
   renderRoleAvatar,
   bindAvatarImageFallback,
@@ -45,8 +45,8 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261205v8';
-import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v8';
+} from './views/agent-chat.js?v=20261205v9';
+import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v9';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
 const GROUP_COLLAPSE_KEY = 'homenet.navGroupCollapsed';
@@ -254,22 +254,22 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 };
 
 const VIEW_LOADERS = {
-  home: () => import('./views/home.js?v=20261205v8'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261205v8'),
-  'agent-schedules': () => import('./views/agent-schedules.js?v=20261205v8'),
-  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261205v8'),
-  'agent-usage': () => import('./views/agent-usage.js?v=20261205v8'),
-  'agent-settings': () => import('./views/agent-settings.js?v=20261205v8'),
-  homepage: () => import('./views/homepage.js?v=20261205v8'),
-  iconhub: () => import('./views/iconhub.js?v=20261205v8'),
-  notes: () => import('./views/notes.js?v=20261205v8'),
-  ledger: () => import('./views/ledger.js?v=20261205v8'),
-  pve: () => import('./views/pve.js?v=20261205v8'),
-  'vps-sub': () => import('./views/vps-sub.js?v=20261205v8'),
-  mesh: () => import('./views/mesh.js?v=20261205v8'),
-  openlucky: () => import('./views/openlucky.js?v=20261205v8'),
-  logs: () => import('./views/logs.js?v=20261205v8'),
-  settings: () => import('./views/settings.js?v=20261205v8'),
+  home: () => import('./views/home.js?v=20261205v9'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261205v9'),
+  'agent-schedules': () => import('./views/agent-schedules.js?v=20261205v9'),
+  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261205v9'),
+  'agent-usage': () => import('./views/agent-usage.js?v=20261205v9'),
+  'agent-settings': () => import('./views/agent-settings.js?v=20261205v9'),
+  homepage: () => import('./views/homepage.js?v=20261205v9'),
+  iconhub: () => import('./views/iconhub.js?v=20261205v9'),
+  notes: () => import('./views/notes.js?v=20261205v9'),
+  ledger: () => import('./views/ledger.js?v=20261205v9'),
+  pve: () => import('./views/pve.js?v=20261205v9'),
+  'vps-sub': () => import('./views/vps-sub.js?v=20261205v9'),
+  mesh: () => import('./views/mesh.js?v=20261205v9'),
+  openlucky: () => import('./views/openlucky.js?v=20261205v9'),
+  logs: () => import('./views/logs.js?v=20261205v9'),
+  settings: () => import('./views/settings.js?v=20261205v9'),
 };
 
 function readCollapsedGroups() {
@@ -640,6 +640,16 @@ function renderSidebarRoleDmRowHtml(role, dmRoom, state) {
   const pendingCount = Number(dmRoom?.pendingApprovalCount || 0);
   const unreadCount = isActive ? 0 : Math.max(0, Number(dmRoom?.unreadCount || 0));
   const dispName = role.name || role.id;
+  const rawPreview = String(dmRoom?.lastMessagePreview || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const subText = rawPreview
+    ? rawPreview.length > 26
+      ? `${rawPreview.slice(0, 26)}…`
+      : rawPreview
+    : String(role.title || role.roleDesc || role.desc || '').trim() || '1v1 专属对话';
+  const rawColor = String(role?.color || '').trim();
+  const dotColor = /^#[0-9a-f]{3,8}$/i.test(rawColor) ? rawColor : '#10b981';
 
   return `
     <div
@@ -650,19 +660,27 @@ function renderSidebarRoleDmRowHtml(role, dmRoom, state) {
         type="button"
         class="sidebar-channel-main"
         data-sidebar-dm-role="${esc(role.id)}"
-        title="${esc(`与 ${dispName} 1v1 私聊`)}"
+        title="${esc(`${dispName}${subText ? ' · ' + subText : ''}`)}"
       >
-        <span class="sidebar-dm-role-av">${renderRoleAvatar(role, 'xs')}</span>
-        <span class="ch-name">${esc(dispName)}</span>
-        ${
-          unreadCount > 0
-            ? `<span class="chat-sb-unread mono" title="${unreadCount} 条未读消息">${esc(formatUnreadBadge(unreadCount))}</span>`
-            : runningCount > 0
-              ? `<span class="ch-live-pill" title="运行中"><span class="space-pulse-dot"></span></span>`
-              : pendingCount > 0
-                ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
-                : ''
-        }
+        <span class="sidebar-dm-role-av">
+          ${renderRoleAvatar(role, 'xs')}
+          <span class="sidebar-dm-role-dot" style="background:${dotColor};" aria-hidden="true"></span>
+        </span>
+        <span class="sidebar-dm-role-meta">
+          <span class="sidebar-dm-role-top">
+            <span class="sidebar-dm-role-name">${esc(dispName)}</span>
+            ${
+              unreadCount > 0
+                ? `<span class="chat-sb-unread mono" title="${unreadCount} 条未读消息">${esc(formatUnreadBadge(unreadCount))}</span>`
+                : runningCount > 0
+                  ? `<span class="ch-live-pill" title="运行中"><span class="space-pulse-dot"></span></span>`
+                  : pendingCount > 0
+                    ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
+                    : `<span class="sidebar-dm-role-arrow" aria-hidden="true">›</span>`
+            }
+          </span>
+          <span class="sidebar-dm-role-sub">${esc(subText)}</span>
+        </span>
       </button>
     </div>
   `;
@@ -717,6 +735,7 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
     return (
       String(r.name || '').toLowerCase().includes(q) ||
       String(r.id || '').toLowerCase().includes(q) ||
+      String(r.title || '').toLowerCase().includes(q) ||
       String(r.roleDesc || r.desc || '').toLowerCase().includes(q)
     );
   });
@@ -760,10 +779,15 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
     }
     if (directRoles.length || extraDms.length) {
       groupsHtml += `
-        <div class="sidebar-ch-group">
-          <div class="sidebar-ch-subhead is-dm">角色私聊</div>
-          ${directRoles.map((role) => renderSidebarRoleDmRowHtml(role, dmByRoleId.get(role.id) || null, state)).join('')}
-          ${extraDms.map((r) => renderSidebarDmRowHtml(r, state)).join('')}
+        <div class="sidebar-ch-group is-dm-group">
+          <div class="sidebar-ch-subhead is-dm">
+            <span>角色私聊</span>
+            <span class="sidebar-dm-count mono">${directRoles.length + extraDms.length}</span>
+          </div>
+          <div class="sidebar-dm-role-list">
+            ${directRoles.map((role) => renderSidebarRoleDmRowHtml(role, dmByRoleId.get(role.id) || null, state)).join('')}
+            ${extraDms.map((r) => renderSidebarDmRowHtml(r, state)).join('')}
+          </div>
         </div>
       `;
     }
@@ -2042,7 +2066,7 @@ function toggleAssistantDrawer() {
 async function openSettings(options = {}) {
   if (!store.get().authenticated) return;
   try {
-    settingsModPromise = settingsModPromise || import('./views/settings.js?v=20261205v8');
+    settingsModPromise = settingsModPromise || import('./views/settings.js?v=20261205v9');
     const mod = await settingsModPromise;
     if (typeof mod.openSettingsModal === 'function') {
       mod.openSettingsModal(buildViewCtx(), options);
@@ -2160,7 +2184,7 @@ function openCommandPalette() {
     },
     {
       id: 'act:mcp-settings',
-      title: '打开 HomeNet MCP 42 工具授权与在线调试台',
+      title: '打开 Kuro Hub MCP 42 工具授权与在线调试台',
       sub: '管理分级授权令牌、12 号机 DSH 一键接入向导与 42 项全站工具在线试跑',
       tag: 'Chat',
       run: () => store.navigate('agent-settings', { section: 'mcp' }),
@@ -2422,13 +2446,10 @@ function buildShellHtml(state) {
         <div class="sidebar-head">
           <div class="brand">
             <span class="brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 32 32" fill="none">
-                <path d="M16 3.5L27 9.85V22.15L16 28.5L5 22.15V9.85L16 3.5Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
-                <circle cx="16" cy="16" r="3" fill="currentColor"/>
-              </svg>
+              <img src="/icon-128.png?v=20261205v10" alt="Kuro Hub" width="34" height="34" />
             </span>
             <div class="brand-title-col">
-              <span class="brand-name">HOMENET HUB</span>
+              <span class="brand-name">KURO HUB</span>
               <span class="brand-sub" id="sidebarBrandSub">${isAiSpace ? 'CHAT · MULTI-AGENT' : 'PANEL · CONTROL PLANE'}</span>
             </div>
           </div>
@@ -2814,7 +2835,7 @@ function updateShellChrome(state) {
     unconfBanner.classList.toggle('visible', state.aiEngineStatus?.mode === 'unconfigured');
   }
   const topMeta = resolveTopbarMeta(state);
-  document.title = `${topMeta.label} · HomeNet Hub`;
+  document.title = `${topMeta.label} · Kuro Hub`;
 
   // Active nav buttons (Work views + Chat schedules / usage / settings)
   shell.querySelectorAll('[data-nav-view]').forEach((btn) => {
@@ -3352,7 +3373,7 @@ async function bootstrap() {
     if (rootEl) {
       rootEl.innerHTML = `
         <div class="boot-screen">
-          <div style="font-size:16px;font-weight:700;color:var(--text-primary);">无法连接到 HomeNet Hub 后端服务</div>
+          <div style="font-size:16px;font-weight:700;color:var(--text-primary);">无法连接到 Kuro Hub 后端服务</div>
           <div class="muted" style="font-size:13px;">${esc(err?.message || '请检查服务是否已启动')}</div>
           <button class="btn btn-primary" type="button" id="btnBootRetry" style="margin-top:8px;">重试连接</button>
         </div>

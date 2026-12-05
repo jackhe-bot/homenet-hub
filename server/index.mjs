@@ -274,7 +274,7 @@ export function createApp(configOverrides = {}) {
           return sendText(
             res,
             200,
-            '<!doctype html><html><head><meta charset="utf-8"><title>HomeNet Hub</title></head><body><h1>HomeNet Hub API is running</h1></body></html>',
+            '<!doctype html><html><head><meta charset="utf-8"><title>Kuro Hub</title></head><body><h1>Kuro Hub API is running</h1></body></html>',
             'text/html; charset=utf-8'
           );
         }
@@ -284,7 +284,7 @@ export function createApp(configOverrides = {}) {
           return sendText(
             res,
             200,
-            '<!doctype html><html><head><meta charset="utf-8"><title>HomeNet Hub Share</title></head><body><h1>Subscription Share</h1></body></html>',
+            '<!doctype html><html><head><meta charset="utf-8"><title>Kuro Hub Share</title></head><body><h1>Subscription Share</h1></body></html>',
             'text/html; charset=utf-8'
           );
         }
@@ -310,7 +310,7 @@ export function createApp(configOverrides = {}) {
     } catch (err) {
       const status = Number(err?.statusCode || 500);
       if (status >= 500 && !err?.statusCode) {
-        console.error(`[HomeNet Hub] Unhandled 500 on ${req.method} ${req.url}:`, err?.message || err);
+        console.error(`[Kuro Hub] Unhandled 500 on ${req.method} ${req.url}:`, err?.message || err);
       }
       const message =
         status >= 500 && !err?.statusCode
@@ -384,12 +384,12 @@ if (isDirectMain) {
   const app = createApp();
   app.start().then(({ host, port }) => {
     console.log(
-      `[HomeNet Hub] v${app.config.version} listening on http://${host}:${port} (mode=${app.config.demoMode ? 'demo' : 'live'}, setupRequired=${app.auth.isSetupRequired()})`
+      `[Kuro Hub] v${app.config.version} listening on http://${host}:${port} (mode=${app.config.demoMode ? 'demo' : 'live'}, setupRequired=${app.auth.isSetupRequired()})`
     );
   });
 
   const shutdown = async (signal) => {
-    console.log(`[HomeNet Hub] Received ${signal}, shutting down gracefully...`);
+    console.log(`[Kuro Hub] Received ${signal}, shutting down gracefully...`);
     await app.stop();
     process.exit(0);
   };

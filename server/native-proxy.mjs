@@ -31,7 +31,7 @@ function upstreamHeaders(req,n){
 function cookiePath(cookie,prefix){return cookie.replace(/;\s*domain=[^;]*/ig,'').replace(/;\s*path=[^;]*/ig,'')+'; Path='+prefix;}
 export function handleNative(req,res,{config,user,url}){
  if(!url.pathname.startsWith('/native/'))return false;
- if(!user){sendError(res,401,'请先登录 HomeNet Hub');return true;}
+ if(!user){sendError(res,401,'请先登录 Kuro Hub');return true;}
  const n=nativeTarget(url.pathname,config);if(!n){sendError(res,404,'原生后台未配置');return true;}
  if(!url.pathname.endsWith('/') && url.pathname==='/native/'+n.service){res.writeHead(302,{Location:n.prefix});res.end();return true;}
  if(n.path==='/bridge.js'){res.writeHead(200,{'Content-Type':'application/javascript; charset=utf-8','Cache-Control':'no-store'});res.end(bridge(n.prefix,n.target.origin));return true;}

@@ -606,7 +606,7 @@ export class AuthManager {
             detail: 'User not in OIDC_ALLOWED_USERS allowlist',
             status: 'error',
           });
-          return sendError(res, 403, 'User is not authorized to access HomeNet Hub');
+          return sendError(res, 403, 'User is not authorized to access Kuro Hub');
         }
       }
 

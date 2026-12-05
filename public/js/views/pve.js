@@ -2477,7 +2477,7 @@ export async function renderView(containerEl, ctx = {}) {
                 ${
                   actionDesc
                     ? esc(actionDesc)
-                    : '该节点属于核心网络基础设施，误操作可能导致 <strong>HomeNet Hub 与家庭网络断连</strong>。'
+                    : '该节点属于核心网络基础设施，误操作可能导致 <strong>Kuro Hub 与家庭网络断连</strong>。'
                 }
               </div>
             </div>
@@ -7555,7 +7555,7 @@ export async function renderView(containerEl, ctx = {}) {
           if (!h) return;
           const ok = await confirmAction({
             title: `移除 PVE 主机「${h.name}」？`,
-            message: '仅从 HomeNet Hub 移除该连接配置与密钥，不会影响 Proxmox VE 宿主机上的任何虚拟机。',
+            message: '仅从 Kuro Hub 移除该连接配置与密钥，不会影响 Proxmox VE 宿主机上的任何虚拟机。',
             confirmLabel: '确认移除',
             danger: true,
           });

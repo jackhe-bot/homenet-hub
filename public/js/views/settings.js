@@ -1003,7 +1003,7 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'g
             `
             ).join('')}
           </div>
-          <div class="codex-settings-nav-foot mono" id="csNavFoot">HomeNet Hub</div>
+          <div class="codex-settings-nav-foot mono" id="csNavFoot">Kuro Hub</div>
         </aside>
 
         <div class="codex-settings-main">

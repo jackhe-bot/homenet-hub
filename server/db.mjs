@@ -134,7 +134,7 @@ function normalizeGatewayUpstreamUrl(raw) {
 
 const DEFAULT_SETTINGS = {
   baseUrl: '',
-  siteName: 'HomeNet Hub',
+  siteName: 'Kuro Hub',
   profileUpdateInterval: 12,
   autoCircuitBreak: true,
   blockedSubBehavior: 'reject', // 'reject' (403) | 'notice' (200 placeholder yaml)

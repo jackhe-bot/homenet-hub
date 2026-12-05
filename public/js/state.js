@@ -2,7 +2,7 @@
  * HomeNet Hub — Lightweight Reactive Store (Chat | Work Dual-Mode + Channels Sync)
  */
 
-import { apiGet } from './api.js?v=20261205v8';
+import { apiGet } from './api.js?v=20261205v9';
 
 export const ASSISTANT_ROOM_ID = 'room-assistant-main';
 
@@ -142,7 +142,7 @@ function createSingletonStoreCore() {
       user: null,
       oidc: { enabled: false, providerName: 'SSO', loginUrl: '/auth/oidc/login' },
       app: {
-        name: 'HomeNet Hub',
+        name: 'Kuro Hub',
         version: '1.0.0',
         baseUrl: '',
         openluckyPublicUrl: '',
@@ -262,7 +262,7 @@ export async function refreshAuth() {
       loginUrl: data?.oidc?.loginUrl || '/auth/oidc/login',
     },
     app: {
-      name: data?.app?.name || 'HomeNet Hub',
+      name: data?.app?.name || 'Kuro Hub',
       version: data?.app?.version || '1.0.0',
       baseUrl: data?.app?.baseUrl || '',
       openluckyPublicUrl: data?.app?.openluckyPublicUrl || '',

@@ -23,7 +23,7 @@
   --ios-ring-track: #E6ECF5;
   --ios-ring-missing: #CBD5E1;
   --ios-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --ios-wallpaper: url('/assets/bg-xiaohei-day.jpg?v=20261205v8');
+  --ios-wallpaper: url('/assets/bg-xiaohei-day.jpg?v=20261205v9');
   --ios-wallpaper-veil: linear-gradient(
     180deg,
     rgba(244, 249, 255, 0.36) 0%,
@@ -63,7 +63,7 @@
   --ios-ring-track: #263247;
   --ios-ring-missing: #475569;
   --ios-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --ios-wallpaper: url('/assets/bg-xiaohei-night.jpg?v=20261205v8');
+  --ios-wallpaper: url('/assets/bg-xiaohei-night.jpg?v=20261205v9');
   --ios-wallpaper-veil: linear-gradient(
     180deg,
     rgba(7, 13, 24, 0.34) 0%,
@@ -173,17 +173,26 @@ body {
 .sidebar .brand-mark {
   width: 34px;
   height: 34px;
-  border-radius: 11px;
-  background: var(--accent-dim);
+  border-radius: 10px;
+  background: transparent;
   color: var(--accent);
   display: grid;
   place-items: center;
   flex-shrink: 0;
+  overflow: hidden;
+  box-shadow: 0 3px 10px rgba(9, 20, 34, 0.16);
 }
 
 .sidebar .brand-mark svg {
   width: 20px;
   height: 20px;
+}
+
+.sidebar .brand-mark img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .sidebar .brand-title-col {

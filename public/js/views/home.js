@@ -473,7 +473,7 @@ export async function renderView(hostEl, ctx) {
         <div class="home-col-left">
           <!-- Card 1: Mascot Artwork + Frosted Clock Bar -->
           <section class="home-art-card" aria-label="欢迎与时钟">
-            <img src="/portal-icons/mascot.webp" alt="HomeNet Hub" />
+            <img src="/portal-icons/mascot.webp" alt="Kuro Hub" />
             <div class="home-art-bar">
               <div>
                 <div class="home-art-clock" id="homeLiveClock">${esc(clk.time)}</div>
@@ -633,7 +633,7 @@ export async function renderView(hostEl, ctx) {
                             <div class="home-svc-meta">
                               <div class="home-svc-name" style="display:flex;align-items:center;gap:4px;">
                                 <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(svc.name)}</span>
-                                ${isGatewayProtected ? `<span style="display:inline-flex;color:var(--ok-text);flex-shrink:0;" title="受 HomeNet 面板登录代理保护">${HOME_SVG_SHIELD}</span>` : ''}
+                                ${isGatewayProtected ? `<span style="display:inline-flex;color:var(--ok-text);flex-shrink:0;" title="受 Kuro Hub 面板登录代理保护">${HOME_SVG_SHIELD}</span>` : ''}
                               </div>
                               <div class="home-svc-host mono">${esc(svc.description || extractHostLabel(svc.href))}</div>
                             </div>
@@ -675,7 +675,7 @@ export async function renderView(hostEl, ctx) {
             <!-- Cover Layer: Full-bleed Luo Xiaohei illustration + frosted bottom bar -->
             <div class="home-notes-cover">
               <img
-                src="/assets/bg-xiaohei-notes.jpg?v=20261205v8"
+                src="/assets/bg-xiaohei-notes.jpg?v=20261205v9"
                 alt="快速随手记"
                 class="home-notes-cover-img"
                 loading="eager"

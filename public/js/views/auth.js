@@ -84,13 +84,10 @@ export function renderAuthView(rootEl, { state, onAuthenticated, toggleTheme }) 
       <section class="auth-panel" aria-label="${setupRequired ? '首次初始化管理员' : '管理员登录'}">
         <div class="auth-brand">
           <div class="auth-brand-icon" aria-hidden="true">
-            <svg viewBox="0 0 32 32" fill="none">
-              <path d="M16 3.5L27 9.85V22.15L16 28.5L5 22.15V9.85L16 3.5Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
-              <circle cx="16" cy="16" r="3" fill="currentColor"/>
-            </svg>
+            <img src="/icon-128.png?v=20261205v10" alt="Kuro Hub" width="44" height="44" />
           </div>
           <div>
-            <div class="auth-brand-title">HOMENET HUB</div>
+            <div class="auth-brand-title">KURO HUB</div>
           </div>
         </div>
 
@@ -265,7 +262,7 @@ export function renderAuthView(rootEl, { state, onAuthenticated, toggleTheme }) 
         window.location.assign(returnedNext);
         return;
       }
-      toast(setupRequired ? '管理员初始化完成，欢迎使用 HomeNet Hub' : '登录成功', 'ok');
+      toast(setupRequired ? '管理员初始化完成，欢迎使用 Kuro Hub' : '登录成功', 'ok');
       if (window.location.search.includes('error=') || window.location.search.includes('auth_error=')) {
         window.history.replaceState({}, '', window.location.pathname + window.location.hash);
       }

@@ -183,7 +183,7 @@ export class PveTermClient {
       this._setStatus('connecting', '正在初始化演示终端会话…');
       this.clear();
       this._writeAnsi(
-        `\x1b[1;32mHomeNet Hub PVE Terminal (Demo Mode)\x1b[0m\r\n` +
+        `\x1b[1;32mKuro Hub PVE Terminal (Demo Mode)\x1b[0m\r\n` +
           `\x1b[2mConnected to ${this.opts.title || 'pve-demo'} · 输入 help 查看可用演示命令\x1b[0m\r\n\r\n` +
           `\x1b[1;36mroot@pve-demo\x1b[0m:\x1b[1;34m~\x1b[0m# `
       );

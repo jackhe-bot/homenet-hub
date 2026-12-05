@@ -147,7 +147,7 @@ export async function uploadPersonalImage(file, moduleName) {
       body: form,
     });
   } catch (networkErr) {
-    const err = new Error('上传图片失败：无法连接到 HomeNet Hub 服务');
+    const err = new Error('上传图片失败：无法连接到 Kuro Hub 服务');
     err.cause = networkErr;
     err.status = 0;
     throw err;

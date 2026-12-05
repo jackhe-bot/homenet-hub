@@ -665,7 +665,7 @@ function requireLiveDshForNativeEngine(dsh) {
   if (!dsh || typeof dsh.isLiveReady !== 'function' || !dsh.isLiveReady()) {
     throw makeHttpError(
       400,
-      'DSH 服务当前未连接或未配置 Token：请先在聊天室配置 DSH API Token，或改选「HomeNet 本地增强调度 (local)」引擎'
+      'DSH 服务当前未连接或未配置 Token：请先在聊天室配置 DSH API Token，或改选「Kuro Hub 本地增强调度 (local)」引擎'
     );
   }
 }

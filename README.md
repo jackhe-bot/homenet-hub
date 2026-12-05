@@ -1,4 +1,4 @@
-# HomeNet Hub
+# Kuro Hub
 
 > 零外部依赖的 Node.js 24 + 原生 SQLite 自托管 HomeLab 网络基础设施控制平面。
 > 基于 **Apple HIG Liquid Glass × Google Material 3 Expressive** 明暗双主题 Bento 卡片设计语言，统一管理 **VPS 节点与 Clash Verge 订阅流量引擎**、**Tailscale / Headscale 私有组网**、**OpenLucky 反向代理与 ModSecurity WAF 联动**、**SSL 证书自动续订守护**、**Proxmox VE (PVE) 五标签全控运维平面（含零依赖安全 VNC 与原生 Web 终端）** 以及 **统一异常与安全日志中心**。
@@ -131,8 +131,8 @@ flowchart TB
 1. 克隆仓库并准备环境变量文件：
 
 ```bash
-git clone https://github.com/your-org/homenet-hub.git
-cd homenet-hub
+git clone https://github.com/jackhe-bot/kuro-hub.git
+cd kuro-hub
 cp .env.example .env
 ```
 

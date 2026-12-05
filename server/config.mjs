@@ -195,7 +195,7 @@ export function loadConfig(overrides = {}) {
     : '';
 
   return {
-    appName: 'HomeNet Hub',
+    appName: 'Kuro Hub',
     version: '1.0.0',
     rootDir: ROOT_DIR,
     publicDir: path.join(ROOT_DIR, 'public'),

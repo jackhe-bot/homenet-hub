@@ -2087,7 +2087,7 @@ test('测试 9：红队安全回归测试（CSRF / 路径穿越 / 认证绕过 /
     for (const p of traversalPayloads) {
       const r = await reqJson(baseUrl, p);
       assert.ok(r.status === 403 || r.status === 404, `Traversal/dotfile payload ${p} must return 403/404, got ${r.status}`);
-      assert.ok(!r.text.includes('"name": "homenet-hub"'), `Payload ${p} must never expose package.json`);
+      assert.ok(!r.text.includes('"name": "kuro-hub"'), `Payload ${p} must never expose package.json`);
     }
 
     // 9.5 Login behind X-Forwarded-Proto: https -> Cookie has HttpOnly, SameSite=Lax, Secure

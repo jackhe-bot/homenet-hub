@@ -162,9 +162,9 @@ function renderSharePage() {
   const meta = statusMeta(status);
   const fillCls = status === 'exhausted' || pctRaw >= 95 ? 'danger' : pctRaw >= 80 ? 'warn' : '';
   const ringTone = status === 'exhausted' || pctRaw >= 95 ? 'danger' : pctRaw >= 80 ? 'warn' : 'accent';
-  const clashUri = `clash://install-config?url=${encodeURIComponent(subUrl)}&name=${encodeURIComponent(sub.name || 'HomeNet')}`;
+  const clashUri = `clash://install-config?url=${encodeURIComponent(subUrl)}&name=${encodeURIComponent(sub.name || 'KuroHub')}`;
 
-  document.title = `${sub.name || '专属订阅'} · HomeNet Hub`;
+  document.title = `${sub.name || '专属订阅'} · Kuro Hub`;
   const hdrBadge = document.getElementById('shareHeaderBadge');
   if (hdrBadge) {
     hdrBadge.className = `badge badge-${meta.tone}`;

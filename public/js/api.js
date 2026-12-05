@@ -22,7 +22,7 @@ export async function apiRequest(method, path, body) {
   try {
     res = await fetch(path, init);
   } catch (networkErr) {
-    const err = new Error('无法连接到 HomeNet Hub 服务，请检查网络或服务状态');
+    const err = new Error('无法连接到 Kuro Hub 服务，请检查网络或服务状态');
     err.cause = networkErr;
     err.status = 0;
     throw err;

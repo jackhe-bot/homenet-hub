@@ -1,7 +1,7 @@
 {
-  "name": "homenet-hub",
+  "name": "kuro-hub",
   "version": "1.0.0",
-  "description": "Zero-dependency Node.js 24 self-hosted HomeLab network control plane for VPS/Clash Verge subscriptions, Headscale/Tailscale mesh, and OpenLucky reverse proxy.",
+  "description": "Kuro Hub — Zero-dependency Node.js 24 self-hosted Personal AI Multi-Agent Workspace, Portal & HomeLab Control Plane.",
   "type": "module",
   "license": "MIT",
   "engines": {
