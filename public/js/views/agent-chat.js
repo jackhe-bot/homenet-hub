@@ -7112,17 +7112,17 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   function formatThoughtShort(level) {
     const k = String(level || '').trim().toLowerCase();
-    if (k === 'minimal') return '极低';
-    if (k === 'low') return '低';
-    if (k === 'medium') return '中';
-    if (k === 'high') return '高';
-    if (k === 'xhigh') return '极高';
+    if (k === 'minimal') return 'Minimal';
+    if (k === 'low') return 'Low';
+    if (k === 'medium') return 'Medium';
+    if (k === 'high') return 'High';
+    if (k === 'xhigh') return 'XHigh';
     return '';
   }
 
   function formatThoughtLabel(level) {
     const k = String(level || '').trim().toLowerCase();
-    if (!k || k === 'auto') return '自动';
+    if (!k || k === 'auto') return 'Auto';
     return formatThoughtShort(k) || k;
   }
 
@@ -7667,14 +7667,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         return `
           <div class="ac-mp-thought-head">
             <span class="ac-mp-thought-lbl">思考强度</span>
-            <span class="ac-pill indigo mono" style="font-size:10.5px;">固定思考档位：${esc(formatThoughtShort(only))} (${esc(only)})</span>
+            <span class="ac-pill indigo mono" style="font-size:10.5px;">Fixed: ${esc(formatThoughtShort(only) || only)}</span>
           </div>
         `;
       }
 
       const includeAuto = curInfo.isAuto || !activeEntry?.isVariantFamily || Boolean(activeEntry?.baseDirectId);
       const segOpts = [
-        ...(includeAuto ? [{ key: 'auto', label: '自动' }] : []),
+        ...(includeAuto ? [{ key: 'auto', label: 'Auto' }] : []),
         ...effs.map((k) => ({ key: k, label: formatThoughtShort(k) || k })),
       ];
       const activeKey = segOpts.some((o) => o.key === curInfo.thoughtLevel)
@@ -10599,6 +10599,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         }
       }
 
+      const renderProviderIconSmall = (provKey) => {
+        if (provKey === 'antigravity' || provKey === 'gemini') return renderFamilyBrandSvg('gemini');
+        if (provKey === 'openai' || provKey === 'codex') return renderFamilyBrandSvg('codex');
+        if (provKey === 'deepseek') return renderFamilyBrandSvg('deepseek');
+        return `<span class="ac-prov-dot is-lg" style="background:${esc(providerCountsMap.get(provKey)?.color || '#64748b')};"></span>`;
+      };
+
       const renderManagedModelRow = (m) => {
         const vIds = Array.isArray(m.variantIds) && m.variantIds.length ? m.variantIds : [m.id];
         const targetId = m.preferredTargetId || m.id;
@@ -10608,117 +10615,89 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         const isDeleting = gm && gwConfirmDeleteId === gm.id;
         const pm = m.providerMeta;
         const isEnabled = Boolean(m.enabled && !m.disabled);
-        const effortSummary =
-          Array.isArray(m.efforts) && m.efforts.length > 0
-            ? m.efforts.map((k) => formatThoughtShort(k) || k).join(' / ')
-            : '';
+        const upstreamHint = gm?.providerModel
+          ? `${m.id} → ${gm.providerModel}${gm.apiBase ? ` (${gm.apiBase})` : ''}`
+          : m.id;
+        const visibleRoles = boundRoles.slice(0, 2);
+        const extraRolesCount = Math.max(0, boundRoles.length - visibleRoles.length);
 
         return `
-          <tr class="${isEnabled && m.available ? '' : 'is-disabled-row'}">
-            <td>
-              <div class="ac-model-id-cell">
-                <div class="ac-model-id-top">
-                  <span class="ac-prov-badge" style="--prov-c:${esc(pm.color)};">
-                    <i class="ac-prov-dot"></i>
-                    <span>${esc(pm.label)}</span>
-                  </span>
-                  <span class="mono" style="font-weight:700;font-size:12px;" title="${esc(m.id)}">${esc(pm.shortName)}</span>
-                  <span class="ac-pill ${m.isAcp ? 'indigo' : 'teal'}">${m.isAcp ? 'ACP' : '网关'}</span>
-                  ${effortSummary ? `<span class="ac-pill" title="已自动归并 ${vIds.length} 个思考强度变体，对话时可按需切换思考强度">思考强度：${esc(effortSummary)}</span>` : ''}
-                  ${m.aliasOf ? `<span class="ac-pill mono">→ ${esc(m.aliasOf)}</span>` : ''}
-                  ${boundRoles.slice(0, 3).map((r) => `<span class="ac-pill">${esc(r.name)}</span>`).join('')}
-                  ${boundRoles.length > 3 ? `<span class="ac-pill">+${boundRoles.length - 3}</span>` : ''}
-                </div>
-                ${
-                  gm?.providerModel
-                    ? `<div class="mono ac-model-subline">${esc(gm.providerModel)}${gm.apiBase ? ` · ${esc(gm.apiBase.slice(0, 42))}${gm.apiBase.length > 42 ? '…' : ''}` : ''}${gm.rpm ? ` · RPM ${gm.rpm}` : ''}</div>`
-                    : ''
-                }
+          <tr class="ac-mg-row ${isEnabled && m.available ? '' : 'is-disabled-row'} ${isDefault ? 'is-default-row' : ''}">
+            <td class="ac-mg-col-model">
+              <div class="ac-mg-model-cell" title="${esc(upstreamHint)}">
+                <span class="ac-mg-model-name mono">${esc(pm.shortName)}</span>
+                <span class="ac-mg-chan-tag ${m.isAcp ? 'is-acp' : 'is-gw'}">${m.isAcp ? 'ACP' : '网关'}</span>
+                ${isDefault ? `<span class="ac-mg-default-tag" title="未单独指定模型的角色将默认使用此模型">★ 默认</span>` : ''}
+                ${m.aliasOf ? `<span class="ac-mg-alias mono">→ ${esc(m.aliasOf)}</span>` : ''}
+                ${isEnabled && !m.available ? `<span class="ac-pill danger" title="${esc(m.reason || '上游不可用')}">不可用</span>` : ''}
               </div>
             </td>
-            <td>
-              <div class="ac-model-status-cell">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked="${String(isEnabled)}"
-                  class="ac-ios-switch ${isEnabled ? 'is-on' : ''}"
-                  data-toggle-model-enabled="${esc(vIds.join(','))}"
-                  data-toggle-model-label="${esc(pm.shortName)}"
-                  data-next-enabled="${isEnabled ? '0' : '1'}"
-                  title="${isEnabled ? `点击停用 ${esc(pm.shortName)}${vIds.length > 1 ? `（联动 ${vIds.length} 个强度档位）` : ''}` : `点击启用 ${esc(pm.shortName)}`}"
-                  ${togglingModelBusy ? 'disabled' : ''}
-                ><span class="ac-ios-switch-thumb"></span></button>
-                <div class="ac-tags">
-                  ${
-                    isEnabled && m.available
-                      ? `<span class="ac-pill ok">可用</span>`
-                      : `<span class="ac-pill danger" title="${esc(m.reason || '已停用')}">${!isEnabled ? '已停用' : '不可用'}</span>`
-                  }
-                  ${
-                    gm
-                      ? gm.dbModel
-                        ? '<span class="ac-pill indigo">DB 动态</span>'
-                        : '<span class="ac-pill">YAML</span>'
-                      : m.gatewaySynced === false
-                        ? '<span class="ac-pill warn">未同步</span>'
-                        : ''
-                  }
-                </div>
-              </div>
-            </td>
-            <td>
+            <td class="ac-mg-col-roles">
               ${
                 isEnabled && m.available
                   ? `
-                <div class="ac-model-actions">
+                <button
+                  type="button"
+                  class="ac-mg-role-trigger ${boundRoles.length ? 'has-roles' : ''}"
+                  data-open-role-assign="${esc(targetId)}"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  title="${boundRoles.length ? `已绑定：${boundRoles.map((r) => r.name).join('、')}（点击修改）` : '点击为角色分配此模型'}"
+                >
                   ${
-                    isDefault
-                      ? `<span class="ac-pill indigo ac-fallback-active-pill" title="未单独指定模型的角色将默认使用此模型">✦ 当前全局兜底</span>`
-                      : `<button type="button" class="ac-btn subtle sm ac-fallback-ghost-btn" data-set-default-model="${esc(targetId)}" title="未单独指定模型的角色将默认使用此模型">全局兜底</button>`
+                    boundRoles.length
+                      ? `
+                        <span class="ac-mg-role-chips">
+                          ${visibleRoles.map((r) => `<span class="ac-mg-role-chip">${esc(r.name)}</span>`).join('')}
+                          ${extraRolesCount > 0 ? `<span class="ac-mg-role-more">+${extraRolesCount}</span>` : ''}
+                        </span>
+                        <span class="ac-mg-role-caret" aria-hidden="true">▾</span>
+                      `
+                      : `<span class="ac-mg-role-empty">+ 分配角色</span>`
                   }
-                  <button
-                    type="button"
-                    class="ac-btn subtle sm ac-role-assign-btn"
-                    data-open-role-assign="${esc(targetId)}"
-                    aria-haspopup="menu"
-                    aria-expanded="false"
-                  >
-                    <span>分配角色</span>
-                    <span class="ac-caret" aria-hidden="true">▾</span>
-                  </button>
-                </div>
+                </button>
               `
-                  : `<span style="font-size:11px;color:var(--text-muted);">已停用</span>`
+                  : `<span class="ac-mg-muted">—</span>`
               }
             </td>
-            <td>
-              ${
-                gm
-                  ? gm.dbModel
-                    ? `
-                      <div class="ac-model-actions">
-                        <button type="button" class="ac-btn subtle sm" data-gw-edit="${esc(gm.id)}">编辑</button>
-                        ${
-                          isDeleting
-                            ? `
+            <td class="ac-mg-col-switch">
+              <button
+                type="button"
+                role="switch"
+                aria-checked="${String(isEnabled)}"
+                class="ac-ios-switch ${isEnabled ? 'is-on' : ''}"
+                data-toggle-model-enabled="${esc(vIds.join(','))}"
+                data-toggle-model-label="${esc(pm.shortName)}"
+                data-next-enabled="${isEnabled ? '0' : '1'}"
+                title="${isEnabled ? `点击停用 ${esc(pm.shortName)}` : `点击启用 ${esc(pm.shortName)}`}"
+                ${togglingModelBusy ? 'disabled' : ''}
+              ><span class="ac-ios-switch-thumb"></span></button>
+            </td>
+            <td class="ac-mg-col-actions">
+              <div class="ac-mg-actions">
+                ${
+                  isEnabled && m.available && !isDefault
+                    ? `<button type="button" class="ac-mg-act-btn" data-set-default-model="${esc(targetId)}" title="设为全局默认兜底模型">设为兜底</button>`
+                    : ''
+                }
+                ${
+                  gm
+                    ? gm.dbModel
+                      ? isDeleting
+                        ? `
                           <span class="ac-gw-del-confirm">
-                            <button type="button" class="ac-btn danger sm" data-gw-delete-confirm="${esc(gm.id)}">确认</button>
+                            <button type="button" class="ac-btn danger sm" data-gw-delete-confirm="${esc(gm.id)}">确认删</button>
                             <button type="button" class="ac-btn subtle sm" data-gw-delete-cancel="1">取消</button>
                           </span>
                         `
-                            : `<button type="button" class="ac-btn danger sm" data-gw-delete-ask="${esc(gm.id)}">删除</button>`
-                        }
-                      </div>
-                    `
-                    : `
-                      <div class="ac-model-actions">
-                        <span class="ac-pill">YAML 只读</span>
-                        <button type="button" class="ac-btn subtle sm" data-gw-clone="${esc(gm.id)}">克隆新增</button>
-                      </div>
-                    `
-                  : `<span style="font-size:11px;color:var(--text-muted);">${m.isAcp ? 'ACP 托管' : '目录只读'}</span>`
-              }
+                        : `
+                          <button type="button" class="ac-mg-act-btn" data-gw-edit="${esc(gm.id)}">编辑</button>
+                          <button type="button" class="ac-mg-act-btn is-danger" data-gw-delete-ask="${esc(gm.id)}">删除</button>
+                        `
+                      : `<button type="button" class="ac-mg-act-btn" data-gw-clone="${esc(gm.id)}" title="基于此 YAML 模板克隆新建动态模型">克隆</button>`
+                    : ''
+                }
+              </div>
             </td>
           </tr>
         `;
@@ -10786,9 +10765,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           <div class="ac-usage-card ac-models-card">
             <div class="ac-usage-card-head">
               <div class="ac-usage-card-title">
-                <span class="ac-title-with-ico">${AC_ICONS.layers}<span>全站模型目录与网关双向联动</span></span>
-                <span class="ac-pill">${filteredModels.length} 项</span>
-                <span class="ac-pill indigo" title="未单独指定模型的角色将默认使用此模型">兜底：${esc(shortModelName(config?.defaultAcpModel || 'antigravity/gemini-4-neon'))}</span>
+                <span class="ac-title-with-ico">${AC_ICONS.layers}<span>模型目录</span></span>
+                <span class="ac-pill indigo" title="未单独指定模型的角色将默认使用此模型">默认：${esc(shortModelName(config?.defaultAcpModel || 'antigravity/gemini-4-neon'))}</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <button
@@ -10796,7 +10774,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   class="ac-btn ${hideDisabledModels ? 'primary' : 'subtle'} sm ac-hide-disabled-btn"
                   id="acBtnToggleHideDisabled"
                   title="切换是否隐藏已停用模型"
-                >${hideDisabledModels ? '✓ 已隐藏停用' : `隐藏已停用${disabledTotalCount ? ` (${disabledTotalCount})` : ''}`}</button>
+                >${hideDisabledModels ? '✓ 仅看已启用' : `隐藏停用${disabledTotalCount ? ` (${disabledTotalCount})` : ''}`}</button>
                 <div class="ac-seg ac-prov-filter-seg" role="group" aria-label="按模型提供商过滤">
                 <button type="button" class="ac-seg-btn ${activeProviderKey === 'all' ? 'active' : ''}" data-usage-family="all">全部 (${allUnifiedModels.length})</button>
                 ${providerFilters
@@ -10805,7 +10783,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   <button type="button" class="ac-seg-btn ${activeProviderKey === pf.key ? 'active' : ''}" data-usage-family="${esc(pf.key)}">
                     <i class="ac-prov-dot" style="background:${esc(pf.color)};"></i>
                     <span>${esc(pf.label)}</span>
-                    <span class="mono" style="opacity:0.7;font-size:10.5px;">(${pf.count})</span>
+                    <span class="mono" style="opacity:0.7;font-size:10.5px;">${pf.count}</span>
                   </button>
                 `
                   )
@@ -10814,32 +10792,31 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               </div>
             </div>
             <div class="ac-models-table-scroll">
-              <table class="ac-model-table is-compact">
+              <table class="ac-model-table ac-mg-table">
                 <thead>
                   <tr>
-                    <th>模型与通道</th>
-                    <th>状态与来源</th>
-                    <th>聊天室联动</th>
-                    <th>网关管理</th>
+                    <th class="ac-mg-col-model">模型</th>
+                    <th class="ac-mg-col-roles">绑定角色</th>
+                    <th class="ac-mg-col-switch">启用</th>
+                    <th class="ac-mg-col-actions">操作</th>
                   </tr>
                 </thead>
                 <tbody>
                   ${groupedByProvider
                     .map(
-                      ({ provider, rows, allProvIds, totalBaseInProv, enabledInProv, channelSummary }) => `
+                      ({ provider, rows, allProvIds, totalBaseInProv, enabledInProv }) => `
                     <tr class="ac-model-group-row">
                       <td colspan="4">
                         <div class="ac-model-group-head">
                           <div class="ac-model-group-left">
-                            <i class="ac-prov-dot is-lg" style="background:${esc(provider.color)};"></i>
+                            <span class="ac-mg-prov-ic">${renderProviderIconSmall(provider.key)}</span>
                             <strong>${esc(provider.label)}</strong>
-                            <span class="mono ac-model-group-cnt">${enabledInProv}/${totalBaseInProv}</span>
-                            <span class="ac-pill">${esc(channelSummary)}</span>
+                            <span class="mono ac-model-group-cnt">${enabledInProv} / ${totalBaseInProv}</span>
                           </div>
                           <div class="ac-model-group-right">
                             <button
                               type="button"
-                              class="ac-btn subtle sm ac-prov-batch-btn"
+                              class="ac-mg-batch-btn"
                               data-toggle-provider-models="${esc(allProvIds.join(','))}"
                               data-provider-label="${esc(provider.label)}"
                               data-provider-enabled="1"
@@ -10848,7 +10825,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                             >全开</button>
                             <button
                               type="button"
-                              class="ac-btn subtle sm ac-prov-batch-btn"
+                              class="ac-mg-batch-btn"
                               data-toggle-provider-models="${esc(allProvIds.join(','))}"
                               data-provider-label="${esc(provider.label)}"
                               data-provider-enabled="0"
