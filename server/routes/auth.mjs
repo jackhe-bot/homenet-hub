@@ -1,4 +1,4 @@
-import { hashPassword, verifyPassword } from '../auth.mjs';
+import { hashPassword, sanitizeNextPath, verifyPassword } from '../auth.mjs';
 import { readJsonBody, sendError, sendJson } from '../http-utils.mjs';
 
 // Constant-time scrypt placeholder so unknown-user logins take equivalent CPU time
@@ -175,8 +175,15 @@ export async function handleAuthRoutes(ctx) {
       status: 'ok',
     });
 
+    const rawNext = body.next ?? url.searchParams.get('next');
+    const safeNext =
+      rawNext !== undefined && rawNext !== null && String(rawNext).trim() !== ''
+        ? sanitizeNextPath(String(rawNext), { cookieDomain: config.auth?.cookieDomain })
+        : undefined;
+
     return sendJson(res, 200, {
       ok: true,
+      ...(safeNext !== undefined ? { next: safeNext } : {}),
       user: {
         id: account.id,
         username: account.username,
@@ -188,6 +195,9 @@ export async function handleAuthRoutes(ctx) {
 
   // POST /api/auth/logout
   if (method === 'POST' && pathname === '/api/auth/logout') {
+    if (user) {
+      ctx.personalLock?.clearSession?.(user);
+    }
     if (user?.sessionToken) {
       db.deleteSession(user.sessionToken);
       db.addAudit({

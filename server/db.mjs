@@ -6,6 +6,131 @@ import { isValidHttpUrl } from './http-utils.mjs';
 import { BUILTIN_RULE_TEMPLATES, PRIVATE_DIRECT_CIDRS, normalizeRuleTemplate, normalizeRuleGroup, composeTemplateGroups } from './rule-templates.mjs';
 
 const SAFE_DIRECT_DOMAIN_RE = /^[a-z0-9*._-]{1,253}$/i;
+const GATEWAY_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+const GATEWAY_AUTH_MODES = new Set(['gateway', 'oidc', 'direct']);
+
+export const PERSONAL_LEDGER_KINDS = ['lend', 'collect', 'borrow', 'repay', 'gift_out', 'gift_in'];
+export const PERSONAL_LEDGER_CHANNELS = ['云闪付', '微信', '支付宝', '银行卡', '现金', '转账', '红包', '其他'];
+export const PERSONAL_ATTACHMENT_MODULES = ['notes', 'ledger'];
+
+const PERSONAL_LEDGER_KIND_SET = new Set(PERSONAL_LEDGER_KINDS);
+const PERSONAL_LEDGER_CHANNEL_SET = new Set(PERSONAL_LEDGER_CHANNELS);
+const PERSONAL_ATTACHMENT_MODULE_SET = new Set(PERSONAL_ATTACHMENT_MODULES);
+const PERSONAL_MAX_CENTS = 100_000_000_000; // 10亿人民币（分）
+
+function makeHttpError(statusCode, message, extra = undefined) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  if (extra && typeof extra === 'object') {
+    err.extra = extra;
+  }
+  return err;
+}
+
+function normalizePersonalOccurredAt(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return nowIso();
+  }
+  const str = String(raw).trim();
+  if (/[\x00-\x1f\x7f]/.test(str) || str.length > 64) {
+    throw makeHttpError(400, 'occurredAt 时间格式无效');
+  }
+  if (/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(str)) {
+    const parsed = Date.parse(str.includes('T') || str.includes(' ') ? str.replace(' ', 'T') : `${str}T00:00:00Z`);
+    if (Number.isFinite(parsed)) {
+      return str;
+    }
+  }
+  const parsed = Date.parse(str);
+  if (!Number.isFinite(parsed)) {
+    throw makeHttpError(400, 'occurredAt 时间格式无效');
+  }
+  return new Date(parsed).toISOString();
+}
+
+function normalizePersonalLedgerDate(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return nowIso().slice(0, 10);
+  }
+  const str = String(raw).trim();
+  const match = str.match(/^(\d{4}-\d{2}-\d{2})(?:$|T| )/);
+  if (!match) {
+    throw makeHttpError(400, '日期格式必须为 YYYY-MM-DD');
+  }
+  const datePart = match[1];
+  const parsed = Date.parse(`${datePart}T00:00:00Z`);
+  if (!Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0, 10) !== datePart) {
+    throw makeHttpError(400, '无效的日期值');
+  }
+  return datePart;
+}
+
+function normalizePersonalImages(raw, maxCount) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    throw makeHttpError(400, 'images 必须为数组');
+  }
+  const out = [];
+  for (const item of raw) {
+    let val = '';
+    if (typeof item === 'string') {
+      val = item.trim();
+    } else if (item && typeof item === 'object') {
+      val = String(item.url ?? item.id ?? '').trim();
+    } else {
+      throw makeHttpError(400, 'images 元素必须为字符串或附件对象');
+    }
+    if (!val) continue;
+    if (/[\x00-\x1f\x7f]/.test(val) || val.length > 512) {
+      throw makeHttpError(400, '图片引用格式无效');
+    }
+    out.push(val);
+  }
+  if (out.length > maxCount) {
+    throw makeHttpError(400, `最多只能附带 ${maxCount} 张图片`);
+  }
+  return out;
+}
+
+function normalizeCentsAmount(raw) {
+  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw <= 0 || raw > PERSONAL_MAX_CENTS) {
+    throw makeHttpError(400, '金额必须为正整数（单位：分）');
+  }
+  return raw;
+}
+
+function normalizeLedgerChannel(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return '其他';
+  }
+  const ch = String(raw).trim();
+  if (!PERSONAL_LEDGER_CHANNEL_SET.has(ch)) {
+    throw makeHttpError(400, `无效的交易渠道，允许值: ${PERSONAL_LEDGER_CHANNELS.join('、')}`);
+  }
+  return ch;
+}
+
+function normalizeGatewayDomain(raw) {
+  const domain = String(raw ?? '').trim().toLowerCase().replace(/\.$/, '');
+  if (!domain || domain.length > 253) return '';
+  if (/^\d+(?:\.\d+)+$/.test(domain)) return '';
+  if (!GATEWAY_DOMAIN_RE.test(domain)) return '';
+  return domain;
+}
+
+function normalizeGatewayUpstreamUrl(raw) {
+  const str = String(raw ?? '').trim();
+  if (!str) return '';
+  if (/[\x00-\x1f\x7f\s]/.test(str)) return null;
+  try {
+    const u = new URL(str);
+    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname) return null;
+    if (u.username || u.password) return null;
+    return str.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
 
 const DEFAULT_SETTINGS = {
   baseUrl: '',
@@ -356,6 +481,112 @@ export class HubDatabase {
         vm_ip_hints TEXT NOT NULL DEFAULT '',
         enabled INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS gateway_routes (
+        domain TEXT PRIMARY KEY COLLATE NOCASE,
+        service_name TEXT NOT NULL DEFAULT '',
+        upstream_url TEXT NOT NULL DEFAULT '',
+        auth_mode TEXT NOT NULL DEFAULT 'direct',
+        tls_insecure INTEGER NOT NULL DEFAULT 0,
+        use_lan_autologin INTEGER NOT NULL DEFAULT 0,
+        icon TEXT NOT NULL DEFAULT '',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS personal_notes (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        body TEXT NOT NULL DEFAULT '',
+        occurred_at TEXT NOT NULL,
+        location TEXT NOT NULL DEFAULT '',
+        images_json TEXT NOT NULL DEFAULT '[]',
+        archived_at TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT NOT NULL DEFAULT ''
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_personal_notes_occurred ON personal_notes(occurred_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_personal_notes_status ON personal_notes(deleted_at, archived_at, occurred_at DESC);
+
+      CREATE TABLE IF NOT EXISTS personal_ledger_categories (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        base_kind TEXT NOT NULL DEFAULT 'lend',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS personal_ledger_groups (
+        id TEXT PRIMARY KEY,
+        person TEXT NOT NULL,
+        name TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        member_ids_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT NOT NULL DEFAULT ''
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_personal_ledger_groups_person ON personal_ledger_groups(person);
+
+      CREATE TABLE IF NOT EXISTS personal_ledger_group_payments (
+        id TEXT PRIMARY KEY,
+        group_id TEXT NOT NULL,
+        person TEXT NOT NULL,
+        amount INTEGER NOT NULL,
+        date TEXT NOT NULL DEFAULT '',
+        channel TEXT NOT NULL DEFAULT '其他',
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        revoked_at TEXT NOT NULL DEFAULT ''
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_personal_ledger_gp_group ON personal_ledger_group_payments(group_id);
+
+      CREATE TABLE IF NOT EXISTS personal_ledger_entries (
+        id TEXT PRIMARY KEY,
+        person TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        amount INTEGER NOT NULL,
+        date TEXT NOT NULL DEFAULT '',
+        channel TEXT NOT NULL DEFAULT '其他',
+        note TEXT NOT NULL DEFAULT '',
+        images_json TEXT NOT NULL DEFAULT '[]',
+        parent_id TEXT NOT NULL DEFAULT '',
+        category_id TEXT NOT NULL DEFAULT '',
+        group_id TEXT NOT NULL DEFAULT '',
+        group_payment_id TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT NOT NULL DEFAULT ''
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_personal_ledger_entries_person ON personal_ledger_entries(person);
+      CREATE INDEX IF NOT EXISTS idx_personal_ledger_entries_date ON personal_ledger_entries(date DESC, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_personal_ledger_entries_group ON personal_ledger_entries(group_id);
+      CREATE INDEX IF NOT EXISTS idx_personal_ledger_entries_gp ON personal_ledger_entries(group_payment_id);
+      CREATE INDEX IF NOT EXISTS idx_personal_ledger_entries_parent ON personal_ledger_entries(parent_id);
+
+      CREATE TABLE IF NOT EXISTS personal_attachments (
+        id TEXT PRIMARY KEY,
+        module TEXT NOT NULL,
+        filename TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        storage_relpath TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_personal_attachments_module ON personal_attachments(module);
+
+      CREATE TABLE IF NOT EXISTS personal_security (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
     `);
@@ -2585,6 +2816,143 @@ export class HubDatabase {
     return true;
   }
 
+  // ==================== Gateway Routes ====================
+
+  _mapGatewayRouteRow(row) {
+    if (!row) return null;
+    return {
+      domain: String(row.domain || '').toLowerCase(),
+      serviceName: row.service_name || '',
+      upstreamUrl: row.upstream_url || '',
+      authMode: row.auth_mode || 'direct',
+      tlsInsecure: Boolean(row.tls_insecure),
+      useLanAutologin: Boolean(row.use_lan_autologin),
+      icon: row.icon || '',
+      enabled: Boolean(row.enabled),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  listGatewayRoutes() {
+    const rows = this.db
+      .prepare('SELECT * FROM gateway_routes ORDER BY LOWER(domain) ASC')
+      .all();
+    return rows.map((row) => this._mapGatewayRouteRow(row));
+  }
+
+  getGatewayRoute(domain) {
+    const norm = String(domain ?? '').trim().toLowerCase().replace(/\.$/, '');
+    if (!norm) return null;
+    const row = this.db
+      .prepare('SELECT * FROM gateway_routes WHERE LOWER(domain) = LOWER(?) LIMIT 1')
+      .get(norm);
+    return this._mapGatewayRouteRow(row);
+  }
+
+  upsertGatewayRoute(input = {}) {
+    const domain = normalizeGatewayDomain(input.domain);
+    if (!domain) {
+      const err = new Error('Invalid gateway route domain');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const authMode = String(input.authMode ?? 'direct').trim().toLowerCase();
+    if (!GATEWAY_AUTH_MODES.has(authMode)) {
+      const err = new Error('authMode must be one of: gateway, oidc, direct');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const upstreamUrl = normalizeGatewayUpstreamUrl(input.upstreamUrl);
+    if (upstreamUrl === null) {
+      const err = new Error('upstreamUrl must be a valid http:// or https:// URL without credentials');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (authMode === 'gateway' && !upstreamUrl) {
+      const err = new Error('upstreamUrl is required when authMode is gateway');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const serviceName = String(input.serviceName ?? '')
+      .replace(/[\r\n\x00-\x1f\x7f]+/g, ' ')
+      .trim()
+      .slice(0, 120);
+    const icon = String(input.icon ?? '')
+      .replace(/[\r\n\x00-\x1f\x7f]+/g, '')
+      .trim()
+      .slice(0, 512);
+    const tlsInsecure = input.tlsInsecure ? 1 : 0;
+    const useLanAutologin = input.useLanAutologin ? 1 : 0;
+    const enabled = input.enabled === undefined ? 1 : input.enabled ? 1 : 0;
+    const ts = nowIso();
+
+    this.db
+      .prepare(`
+        INSERT INTO gateway_routes (
+          domain, service_name, upstream_url, auth_mode,
+          tls_insecure, use_lan_autologin, icon, enabled,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(domain) DO UPDATE SET
+          service_name = excluded.service_name,
+          upstream_url = excluded.upstream_url,
+          auth_mode = excluded.auth_mode,
+          tls_insecure = excluded.tls_insecure,
+          use_lan_autologin = excluded.use_lan_autologin,
+          icon = excluded.icon,
+          enabled = excluded.enabled,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        domain,
+        serviceName,
+        upstreamUrl,
+        authMode,
+        tlsInsecure,
+        useLanAutologin,
+        icon,
+        enabled,
+        ts,
+        ts
+      );
+
+    return this.getGatewayRoute(domain);
+  }
+
+  deleteGatewayRoute(domain) {
+    const norm = String(domain ?? '').trim().toLowerCase().replace(/\.$/, '');
+    if (!norm) return false;
+    const result = this.db
+      .prepare('DELETE FROM gateway_routes WHERE LOWER(domain) = LOWER(?)')
+      .run(norm);
+    return Number(result.changes || 0) > 0;
+  }
+
+  rewriteGatewayIconRefs(oldIcon, newIcon = '') {
+    const candidates = (Array.isArray(oldIcon) ? oldIcon : [oldIcon])
+      .map((item) => String(item ?? '').trim())
+      .filter(Boolean);
+    if (candidates.length === 0) return 0;
+
+    const cleanNew = String(newIcon ?? '')
+      .replace(/[\r\n\x00-\x1f\x7f]+/g, '')
+      .trim()
+      .slice(0, 512);
+    const ts = nowIso();
+    const uniqueCandidates = Array.from(new Set(candidates));
+    const placeholders = uniqueCandidates.map(() => '?').join(', ');
+    const result = this.db
+      .prepare(
+        `UPDATE gateway_routes SET icon = ?, updated_at = ? WHERE icon IN (${placeholders})`
+      )
+      .run(cleanNew, ts, ...uniqueCandidates);
+    return Number(result.changes || 0);
+  }
+
   // ==================== Settings ====================
 
   getMeshRoutingRules(nodeId) {
@@ -2693,5 +3061,1362 @@ export class HubDatabase {
       upsert.run(key, JSON.stringify(cleanVal));
     }
     return this.getSettings();
+  }
+
+  // ==================== Personal Space: Security ====================
+
+  getPersonalSecurity(key) {
+    const k = String(key || '').trim();
+    if (!k) return null;
+    const row = this.db
+      .prepare('SELECT value, updated_at FROM personal_security WHERE key = ? LIMIT 1')
+      .get(k);
+    return row ? row.value : null;
+  }
+
+  setPersonalSecurity(key, value) {
+    const k = String(key || '').trim();
+    if (!k) throw makeHttpError(400, 'Security key is required');
+    const ts = nowIso();
+    this.db
+      .prepare(`
+        INSERT INTO personal_security (key, value, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET
+          value = excluded.value,
+          updated_at = excluded.updated_at
+      `)
+      .run(k, String(value ?? ''), ts);
+    return true;
+  }
+
+  deletePersonalSecurity(key) {
+    const k = String(key || '').trim();
+    if (!k) return false;
+    const res = this.db.prepare('DELETE FROM personal_security WHERE key = ?').run(k);
+    return Number(res.changes || 0) > 0;
+  }
+
+  // ==================== Personal Space: Attachments ====================
+
+  _mapPersonalAttachmentRow(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      module: row.module,
+      filename: row.filename,
+      mimeType: row.mime_type,
+      sizeBytes: Number(row.size_bytes || 0),
+      sha256: row.sha256,
+      storageRelpath: row.storage_relpath,
+      url: `/api/personal/attachments/${encodeURIComponent(row.id)}`,
+      createdAt: row.created_at,
+    };
+  }
+
+  createPersonalAttachment({ id, module, filename, mimeType, sizeBytes, sha256, storageRelpath }) {
+    const mod = String(module || '').trim();
+    if (!PERSONAL_ATTACHMENT_MODULE_SET.has(mod)) {
+      throw makeHttpError(400, 'module 必须为 notes 或 ledger');
+    }
+    const attId = String(id || generateId('patt')).trim();
+    const ts = nowIso();
+    this.db
+      .prepare(`
+        INSERT INTO personal_attachments (
+          id, module, filename, mime_type, size_bytes, sha256, storage_relpath, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        attId,
+        mod,
+        String(filename || 'image').slice(0, 255),
+        String(mimeType || 'application/octet-stream'),
+        Math.max(0, Number(sizeBytes || 0)),
+        String(sha256 || ''),
+        String(storageRelpath || ''),
+        ts
+      );
+    return this.getPersonalAttachment(attId);
+  }
+
+  getPersonalAttachment(id) {
+    const attId = String(id || '').trim();
+    if (!attId) return null;
+    const row = this.db
+      .prepare('SELECT * FROM personal_attachments WHERE id = ? LIMIT 1')
+      .get(attId);
+    return this._mapPersonalAttachmentRow(row);
+  }
+
+  // ==================== Personal Space: Notes ====================
+
+  _mapPersonalNoteRow(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      title: row.title || '',
+      body: row.body || '',
+      occurredAt: row.occurred_at,
+      location: row.location || '',
+      images: parseJsonArray(row.images_json, []),
+      archivedAt: row.archived_at || '',
+      archived: Boolean(row.archived_at),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  getPersonalNote(id) {
+    const noteId = String(id || '').trim();
+    if (!noteId) return null;
+    const row = this.db
+      .prepare("SELECT * FROM personal_notes WHERE id = ? AND deleted_at = '' LIMIT 1")
+      .get(noteId);
+    return this._mapPersonalNoteRow(row);
+  }
+
+  listPersonalNotes({ q = '', status = 'active', month = '', date = '', limit = 100, offset = 0 } = {}) {
+    const normStatus = String(status || 'active').trim().toLowerCase();
+    if (!['active', 'archived', 'all'].includes(normStatus)) {
+      throw makeHttpError(400, 'status 必须为 active、archived 或 all');
+    }
+    const normMonth = String(month || '').trim();
+    if (normMonth && !/^\d{4}-\d{2}$/.test(normMonth)) {
+      throw makeHttpError(400, 'month 格式必须为 YYYY-MM');
+    }
+    const normDate = String(date || '').trim();
+    if (normDate && !/^\d{4}-\d{2}-\d{2}$/.test(normDate)) {
+      throw makeHttpError(400, 'date 格式必须为 YYYY-MM-DD');
+    }
+    const parsedLimit = Number.parseInt(String(limit ?? '100'), 10);
+    const safeLimit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, parsedLimit)) : 100;
+    const parsedOffset = Number.parseInt(String(offset ?? '0'), 10);
+    const safeOffset = Number.isFinite(parsedOffset) ? Math.max(0, parsedOffset) : 0;
+    const keyword = String(q || '').trim().toLowerCase();
+
+    const archivedCount = Number(
+      this.db
+        .prepare("SELECT COUNT(*) AS cnt FROM personal_notes WHERE deleted_at = '' AND archived_at != ''")
+        .get()?.cnt || 0
+    );
+
+    const calWhere = ["deleted_at = ''"];
+    const calParams = [];
+    if (normStatus === 'active') {
+      calWhere.push("archived_at = ''");
+    } else if (normStatus === 'archived') {
+      calWhere.push("archived_at != ''");
+    }
+    if (normMonth) {
+      calWhere.push('substr(occurred_at, 1, 7) = ?');
+      calParams.push(normMonth);
+    }
+    if (keyword) {
+      calWhere.push('(LOWER(title) LIKE ? OR LOWER(body) LIKE ? OR LOWER(location) LIKE ?)');
+      const like = `%${keyword}%`;
+      calParams.push(like, like, like);
+    }
+
+    const calWhereSql = calWhere.join(' AND ');
+    const calRows = this.db
+      .prepare(`
+        SELECT substr(occurred_at, 1, 10) AS day, COUNT(*) AS cnt
+        FROM personal_notes
+        WHERE ${calWhereSql}
+        GROUP BY substr(occurred_at, 1, 10)
+      `)
+      .all(...calParams);
+    const calendarCounts = {};
+    for (const r of calRows) {
+      if (r.day && /^\d{4}-\d{2}-\d{2}$/.test(r.day)) {
+        calendarCounts[r.day] = Number(r.cnt || 0);
+      }
+    }
+
+    const where = [...calWhere];
+    const params = [...calParams];
+    if (normDate) {
+      where.push('substr(occurred_at, 1, 10) = ?');
+      params.push(normDate);
+    }
+    const whereSql = where.join(' AND ');
+    const total = Number(
+      this.db.prepare(`SELECT COUNT(*) AS cnt FROM personal_notes WHERE ${whereSql}`).get(...params)?.cnt || 0
+    );
+
+    const rows = this.db
+      .prepare(`
+        SELECT * FROM personal_notes
+        WHERE ${whereSql}
+        ORDER BY occurred_at DESC, created_at DESC, id DESC
+        LIMIT ? OFFSET ?
+      `)
+      .all(...params, safeLimit, safeOffset);
+
+    return {
+      notes: rows.map((r) => this._mapPersonalNoteRow(r)),
+      total,
+      archivedCount,
+      calendarCounts,
+    };
+  }
+
+  listAllPersonalNotesForExport() {
+    const rows = this.db
+      .prepare(`
+        SELECT * FROM personal_notes
+        WHERE deleted_at = ''
+        ORDER BY occurred_at DESC, created_at DESC, id DESC
+      `)
+      .all();
+    return rows.map((r) => this._mapPersonalNoteRow(r));
+  }
+
+  createPersonalNote(input = {}) {
+    const title = String(input.title ?? '').trim();
+    const body = String(input.body ?? '');
+    const location = String(input.location ?? '').trim();
+    const occurredAt = normalizePersonalOccurredAt(input.occurredAt);
+    const images = normalizePersonalImages(input.images, 9);
+
+    if (title.length > 80) {
+      throw makeHttpError(400, '标题长度不能超过 80 个字符');
+    }
+    if (body.length > 20000) {
+      throw makeHttpError(400, '正文长度不能超过 20000 个字符');
+    }
+    if (location.length > 160) {
+      throw makeHttpError(400, '地点长度不能超过 160 个字符');
+    }
+    if (body.trim().length === 0 && images.length === 0) {
+      throw makeHttpError(400, '正文或图片至少填写一项');
+    }
+
+    const id = generateId('note');
+    const ts = nowIso();
+    this.db
+      .prepare(`
+        INSERT INTO personal_notes (
+          id, title, body, occurred_at, location, images_json,
+          archived_at, created_at, updated_at, deleted_at
+        ) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, '')
+      `)
+      .run(id, title, body, occurredAt, location, JSON.stringify(images), ts, ts);
+
+    return this.getPersonalNote(id);
+  }
+
+  updatePersonalNote(id, patch = {}) {
+    const existing = this.getPersonalNote(id);
+    if (!existing) return null;
+    if (existing.archived) {
+      throw makeHttpError(409, '已归档的随手记不允许直接编辑，请先恢复');
+    }
+
+    const title = patch.title !== undefined ? String(patch.title ?? '').trim() : existing.title;
+    const body = patch.body !== undefined ? String(patch.body ?? '') : existing.body;
+    const location = patch.location !== undefined ? String(patch.location ?? '').trim() : existing.location;
+    const occurredAt = patch.occurredAt !== undefined ? normalizePersonalOccurredAt(patch.occurredAt) : existing.occurredAt;
+    const images = patch.images !== undefined ? normalizePersonalImages(patch.images, 9) : existing.images;
+
+    if (title.length > 80) {
+      throw makeHttpError(400, '标题长度不能超过 80 个字符');
+    }
+    if (body.length > 20000) {
+      throw makeHttpError(400, '正文长度不能超过 20000 个字符');
+    }
+    if (location.length > 160) {
+      throw makeHttpError(400, '地点长度不能超过 160 个字符');
+    }
+    if (body.trim().length === 0 && images.length === 0) {
+      throw makeHttpError(400, '正文或图片至少填写一项');
+    }
+
+    const ts = nowIso();
+    this.db
+      .prepare(`
+        UPDATE personal_notes
+        SET title = ?, body = ?, occurred_at = ?, location = ?, images_json = ?, updated_at = ?
+        WHERE id = ? AND deleted_at = ''
+      `)
+      .run(title, body, occurredAt, location, JSON.stringify(images), ts, existing.id);
+
+    return this.getPersonalNote(existing.id);
+  }
+
+  archivePersonalNote(id) {
+    const existing = this.getPersonalNote(id);
+    if (!existing) return null;
+    if (existing.archived) return existing;
+    const ts = nowIso();
+    this.db
+      .prepare("UPDATE personal_notes SET archived_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''")
+      .run(ts, ts, existing.id);
+    return this.getPersonalNote(existing.id);
+  }
+
+  restorePersonalNote(id) {
+    const existing = this.getPersonalNote(id);
+    if (!existing) return null;
+    if (!existing.archived) return existing;
+    const ts = nowIso();
+    this.db
+      .prepare("UPDATE personal_notes SET archived_at = '', updated_at = ? WHERE id = ? AND deleted_at = ''")
+      .run(ts, existing.id);
+    return this.getPersonalNote(existing.id);
+  }
+
+  deletePersonalNote(id, { force = false } = {}) {
+    const existing = this.getPersonalNote(id);
+    if (!existing) return null;
+    if (!existing.archived && !force) {
+      throw makeHttpError(400, '仅支持删除已归档的随手记，或传入 force=1 强制删除');
+    }
+    const ts = nowIso();
+    this.db
+      .prepare("UPDATE personal_notes SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''")
+      .run(ts, ts, existing.id);
+    return true;
+  }
+
+  // ==================== Personal Space: Ledger Categories ====================
+
+  _mapPersonalLedgerCategoryRow(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      name: row.name,
+      baseKind: row.base_kind || 'lend',
+      createdAt: row.created_at,
+    };
+  }
+
+  listPersonalLedgerCategories() {
+    const rows = this.db
+      .prepare('SELECT * FROM personal_ledger_categories ORDER BY created_at ASC, name ASC')
+      .all();
+    return rows.map((r) => this._mapPersonalLedgerCategoryRow(r));
+  }
+
+  getPersonalLedgerCategory(id) {
+    const catId = String(id || '').trim();
+    if (!catId) return null;
+    const row = this.db
+      .prepare('SELECT * FROM personal_ledger_categories WHERE id = ? LIMIT 1')
+      .get(catId);
+    return this._mapPersonalLedgerCategoryRow(row);
+  }
+
+  createPersonalLedgerCategory({ name, baseKind = 'lend' } = {}) {
+    const cleanName = String(name ?? '').trim();
+    if (!cleanName || cleanName.length > 40) {
+      throw makeHttpError(400, '自定义类型名称须为 1–40 个字符');
+    }
+    const cleanBaseKind = String(baseKind || 'lend').trim();
+    if (!PERSONAL_LEDGER_KIND_SET.has(cleanBaseKind)) {
+      throw makeHttpError(400, `baseKind 必须为: ${PERSONAL_LEDGER_KINDS.join(', ')}`);
+    }
+    const dup = this.db
+      .prepare('SELECT id FROM personal_ledger_categories WHERE LOWER(name) = LOWER(?) LIMIT 1')
+      .get(cleanName);
+    if (dup) {
+      throw makeHttpError(409, `自定义类型「${cleanName}」已存在`);
+    }
+    const id = generateId('lcat');
+    const ts = nowIso();
+    this.db
+      .prepare('INSERT INTO personal_ledger_categories (id, name, base_kind, created_at) VALUES (?, ?, ?, ?)')
+      .run(id, cleanName, cleanBaseKind, ts);
+    return this.getPersonalLedgerCategory(id);
+  }
+
+  deletePersonalLedgerCategory(id) {
+    const catId = String(id || '').trim();
+    if (!catId) return false;
+    const existing = this.getPersonalLedgerCategory(catId);
+    if (!existing) return false;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare("UPDATE personal_ledger_entries SET category_id = '' WHERE category_id = ?")
+        .run(catId);
+      this.db.prepare('DELETE FROM personal_ledger_categories WHERE id = ?').run(catId);
+      this.db.exec('COMMIT');
+      return true;
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  // ==================== Personal Space: Ledger Entries ====================
+
+  _mapPersonalLedgerEntryRow(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      person: row.person,
+      kind: row.kind,
+      amount: Number(row.amount || 0),
+      date: row.date || '',
+      channel: row.channel || '其他',
+      note: row.note || '',
+      images: parseJsonArray(row.images_json, []),
+      parentId: row.parent_id || '',
+      categoryId: row.category_id || '',
+      groupId: row.group_id || '',
+      groupPaymentId: row.group_payment_id || '',
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  getPersonalLedgerEntry(id) {
+    const entryId = String(id || '').trim();
+    if (!entryId) return null;
+    const row = this.db
+      .prepare("SELECT * FROM personal_ledger_entries WHERE id = ? AND deleted_at = '' LIMIT 1")
+      .get(entryId);
+    return this._mapPersonalLedgerEntryRow(row);
+  }
+
+  createPersonalLedgerEntry(input = {}) {
+    const person = String(input.person ?? '').trim();
+    if (!person || person.length > 60) {
+      throw makeHttpError(400, '往来对象姓名不能为空且不超过 60 字符');
+    }
+
+    const categoryId = String(input.categoryId ?? '').trim();
+    let category = null;
+    if (categoryId) {
+      category = this.getPersonalLedgerCategory(categoryId);
+      if (!category) {
+        throw makeHttpError(400, '指定的自定义类型不存在');
+      }
+    }
+
+    const kind = String(input.kind ?? (category ? category.baseKind : '')).trim();
+    if (!PERSONAL_LEDGER_KIND_SET.has(kind)) {
+      throw makeHttpError(400, `无效的往来类型，允许值: ${PERSONAL_LEDGER_KINDS.join(', ')}`);
+    }
+
+    const amount = normalizeCentsAmount(input.amount);
+    const date = normalizePersonalLedgerDate(input.date);
+    const channel = normalizeLedgerChannel(input.channel);
+    const note = String(input.note ?? '').trim();
+    if (note.length > 2000) {
+      throw makeHttpError(400, '备注长度不能超过 2000 个字符');
+    }
+    const images = normalizePersonalImages(input.images, 3);
+
+    const parentId = String(input.parentId ?? '').trim();
+    if (parentId) {
+      const parent = this.getPersonalLedgerEntry(parentId);
+      if (!parent) {
+        throw makeHttpError(400, '关联的父记录不存在');
+      }
+    }
+
+    const groupId = String(input.groupId ?? '').trim();
+    const id = generateId('led');
+    const ts = nowIso();
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      let groupRow = null;
+      if (groupId) {
+        groupRow = this.db
+          .prepare("SELECT * FROM personal_ledger_groups WHERE id = ? AND deleted_at = '' LIMIT 1")
+          .get(groupId);
+        if (!groupRow) {
+          throw makeHttpError(400, '关联的借款分组不存在');
+        }
+        if (kind !== 'lend' && kind !== 'borrow') {
+          throw makeHttpError(400, '只有借出(lend)或借入(borrow)本金流水可以加入借款分组');
+        }
+        if (groupRow.person !== person) {
+          throw makeHttpError(400, `该记录联系人(${person})与所选借款分组联系人(${groupRow.person})不一致`);
+        }
+        const existingMemberIds = parseJsonArray(groupRow.member_ids_json, []);
+        const memberKindStmt = this.db.prepare(
+          "SELECT kind FROM personal_ledger_entries WHERE id = ? AND deleted_at = '' LIMIT 1"
+        );
+        for (const mid of existingMemberIds) {
+          const mRow = memberKindStmt.get(mid);
+          if (mRow && (mRow.kind === 'lend' || mRow.kind === 'borrow') && mRow.kind !== kind) {
+            throw makeHttpError(400, '同一借款分组不能混放借出(lend)和借入(borrow)流水');
+          }
+        }
+      }
+
+      this.db
+        .prepare(`
+          INSERT INTO personal_ledger_entries (
+            id, person, kind, amount, date, channel, note, images_json,
+            parent_id, category_id, group_id, group_payment_id,
+            created_at, updated_at, deleted_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, '')
+        `)
+        .run(
+          id,
+          person,
+          kind,
+          amount,
+          date,
+          channel,
+          note,
+          JSON.stringify(images),
+          parentId,
+          categoryId,
+          groupId,
+          ts,
+          ts
+        );
+
+      // Sync group membership if principal entry attached directly to a matching group
+      if (groupRow && (kind === 'lend' || kind === 'borrow') && groupRow.person === person) {
+        const members = parseJsonArray(groupRow.member_ids_json, []);
+        if (!members.includes(id)) {
+          members.push(id);
+          this.db
+            .prepare('UPDATE personal_ledger_groups SET member_ids_json = ?, updated_at = ? WHERE id = ?')
+            .run(JSON.stringify(members), ts, groupRow.id);
+        }
+      }
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+
+    return this.getPersonalLedgerEntry(id);
+  }
+
+  updatePersonalLedgerEntry(id, patch = {}) {
+    const existing = this.getPersonalLedgerEntry(id);
+    if (!existing) return null;
+    if (
+      existing.groupPaymentId &&
+      (patch.amount !== undefined || patch.person !== undefined || patch.kind !== undefined)
+    ) {
+      throw makeHttpError(400, '组还款自动分摊生成的子流水请通过撤销组还款来修改');
+    }
+
+    const person = patch.person !== undefined ? String(patch.person ?? '').trim() : existing.person;
+    if (!person || person.length > 60) {
+      throw makeHttpError(400, '往来对象姓名不能为空且不超过 60 字符');
+    }
+
+    const categoryId = patch.categoryId !== undefined ? String(patch.categoryId ?? '').trim() : existing.categoryId;
+    if (categoryId) {
+      const cat = this.getPersonalLedgerCategory(categoryId);
+      if (!cat) {
+        throw makeHttpError(400, '指定的自定义类型不存在');
+      }
+    }
+
+    const kind = patch.kind !== undefined ? String(patch.kind ?? '').trim() : existing.kind;
+    if (!PERSONAL_LEDGER_KIND_SET.has(kind)) {
+      throw makeHttpError(400, `无效的往来类型，允许值: ${PERSONAL_LEDGER_KINDS.join(', ')}`);
+    }
+
+    const amount = patch.amount !== undefined ? normalizeCentsAmount(patch.amount) : existing.amount;
+    const date = patch.date !== undefined ? normalizePersonalLedgerDate(patch.date) : existing.date;
+    const channel = patch.channel !== undefined ? normalizeLedgerChannel(patch.channel) : existing.channel;
+    const note = patch.note !== undefined ? String(patch.note ?? '').trim() : existing.note;
+    if (note.length > 2000) {
+      throw makeHttpError(400, '备注长度不能超过 2000 个字符');
+    }
+    const images = patch.images !== undefined ? normalizePersonalImages(patch.images, 3) : existing.images;
+
+    const parentId = patch.parentId !== undefined ? String(patch.parentId ?? '').trim() : existing.parentId;
+    if (parentId) {
+      if (parentId === existing.id) {
+        throw makeHttpError(400, '父记录不能指向自身');
+      }
+      if (!this.getPersonalLedgerEntry(parentId)) {
+        throw makeHttpError(400, '关联的父记录不存在');
+      }
+    }
+
+    let groupId = patch.groupId !== undefined ? String(patch.groupId ?? '').trim() : existing.groupId;
+    if (existing.groupPaymentId) {
+      if (patch.groupId !== undefined && groupId !== existing.groupId) {
+        throw makeHttpError(400, '组还款自动分摊生成的子流水不支持直接变更所属分组');
+      }
+      groupId = existing.groupId;
+    } else if (patch.groupId === undefined && groupId && kind !== 'lend' && kind !== 'borrow') {
+      groupId = '';
+    }
+
+    const shouldSyncGroup =
+      !existing.groupPaymentId &&
+      (patch.groupId !== undefined ||
+        existing.groupId !== groupId ||
+        Boolean(groupId && (person !== existing.person || kind !== existing.kind)));
+
+    const ts = nowIso();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (shouldSyncGroup && groupId) {
+        const grp = this.db
+          .prepare("SELECT * FROM personal_ledger_groups WHERE id = ? AND deleted_at = '' LIMIT 1")
+          .get(groupId);
+        if (!grp) {
+          throw makeHttpError(400, '关联的借款分组不存在');
+        }
+        if (kind !== 'lend' && kind !== 'borrow') {
+          throw makeHttpError(400, '只有借出(lend)或借入(borrow)本金流水可以加入借款分组');
+        }
+        if (grp.person !== person) {
+          throw makeHttpError(400, `该记录联系人(${person})与所选借款分组联系人(${grp.person})不一致`);
+        }
+        const memberIds = parseJsonArray(grp.member_ids_json, []);
+        const memberKindStmt = this.db.prepare(
+          "SELECT kind FROM personal_ledger_entries WHERE id = ? AND deleted_at = '' LIMIT 1"
+        );
+        for (const mid of memberIds) {
+          if (mid === existing.id) continue;
+          const mRow = memberKindStmt.get(mid);
+          if (mRow && (mRow.kind === 'lend' || mRow.kind === 'borrow') && mRow.kind !== kind) {
+            throw makeHttpError(400, '同一借款分组不能混放借出(lend)和借入(borrow)流水');
+          }
+        }
+      }
+
+      this.db
+        .prepare(`
+          UPDATE personal_ledger_entries
+          SET person = ?, kind = ?, amount = ?, date = ?, channel = ?, note = ?,
+              images_json = ?, parent_id = ?, category_id = ?, group_id = ?, updated_at = ?
+          WHERE id = ? AND deleted_at = ''
+        `)
+        .run(
+          person,
+          kind,
+          amount,
+          date,
+          channel,
+          note,
+          JSON.stringify(images),
+          parentId,
+          categoryId,
+          groupId,
+          ts,
+          existing.id
+        );
+
+      if (shouldSyncGroup) {
+        const activeGroups = this.db
+          .prepare("SELECT id, member_ids_json FROM personal_ledger_groups WHERE deleted_at = ''")
+          .all();
+        const updateGrpStmt = this.db.prepare(
+          'UPDATE personal_ledger_groups SET member_ids_json = ?, updated_at = ? WHERE id = ?'
+        );
+        const attachable = Boolean(groupId && (kind === 'lend' || kind === 'borrow'));
+        for (const grp of activeGroups) {
+          const members = parseJsonArray(grp.member_ids_json, []);
+          const hasEntry = members.includes(existing.id);
+          if (attachable && grp.id === groupId) {
+            if (!hasEntry) {
+              const nextMembers = [...members, existing.id];
+              updateGrpStmt.run(JSON.stringify(nextMembers), ts, grp.id);
+            }
+          } else if (hasEntry) {
+            const nextMembers = members.filter((mid) => mid !== existing.id);
+            updateGrpStmt.run(JSON.stringify(nextMembers), ts, grp.id);
+          }
+        }
+      }
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+
+    return this.getPersonalLedgerEntry(existing.id);
+  }
+
+  deletePersonalLedgerEntry(id) {
+    const existing = this.getPersonalLedgerEntry(id);
+    if (!existing) return false;
+    if (existing.groupPaymentId) {
+      throw makeHttpError(400, '组还款自动分摊生成的子流水请通过撤销组还款来删除');
+    }
+
+    const ts = nowIso();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare("UPDATE personal_ledger_entries SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''")
+        .run(ts, ts, existing.id);
+
+      // Remove from any active group's member_ids_json
+      const groups = this.db
+        .prepare("SELECT id, member_ids_json FROM personal_ledger_groups WHERE deleted_at = ''")
+        .all();
+      for (const grp of groups) {
+        const members = parseJsonArray(grp.member_ids_json, []);
+        if (members.includes(existing.id)) {
+          const nextMembers = members.filter((m) => m !== existing.id);
+          this.db
+            .prepare('UPDATE personal_ledger_groups SET member_ids_json = ?, updated_at = ? WHERE id = ?')
+            .run(JSON.stringify(nextMembers), ts, grp.id);
+        }
+      }
+
+      this.db.exec('COMMIT');
+      return true;
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  // ==================== Personal Space: Ledger Groups & Payments ====================
+
+  _mapPersonalLedgerGroupRow(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      person: row.person,
+      name: row.name,
+      note: row.note || '',
+      memberIds: parseJsonArray(row.member_ids_json, []),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  _mapPersonalLedgerGroupPaymentRow(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      groupId: row.group_id,
+      person: row.person,
+      amount: Number(row.amount || 0),
+      date: row.date || '',
+      channel: row.channel || '其他',
+      note: row.note || '',
+      createdAt: row.created_at,
+      revokedAt: row.revoked_at || '',
+      revoked: Boolean(row.revoked_at),
+    };
+  }
+
+  _validateGroupMemberIds(person, rawMemberIds) {
+    if (rawMemberIds === undefined || rawMemberIds === null) return [];
+    if (!Array.isArray(rawMemberIds)) {
+      throw makeHttpError(400, 'memberIds 必须为数组');
+    }
+    const unique = Array.from(
+      new Set(rawMemberIds.map((x) => String(x ?? '').trim()).filter(Boolean))
+    );
+    let direction = '';
+    for (const memberId of unique) {
+      const entry = this.getPersonalLedgerEntry(memberId);
+      if (!entry) {
+        throw makeHttpError(400, `分组成员流水不存在: ${memberId}`);
+      }
+      if (entry.person !== person) {
+        throw makeHttpError(400, `分组成员流水「${memberId}」属于 ${entry.person}，与分组联系人 ${person} 不一致`);
+      }
+      if (entry.kind !== 'lend' && entry.kind !== 'borrow') {
+        throw makeHttpError(400, '借款分组成员只能包含借出(lend)或借入(borrow)本金流水');
+      }
+      if (!direction) {
+        direction = entry.kind;
+      } else if (direction !== entry.kind) {
+        throw makeHttpError(400, '同一借款分组不能混放借出(lend)和借入(borrow)流水');
+      }
+    }
+    return unique;
+  }
+
+  _buildEnrichedGroup(groupRow, entryMap, paidByParent, paymentsByGroup) {
+    const mapped = this._mapPersonalLedgerGroupRow(groupRow);
+    const members = mapped.memberIds
+      .map((mid) => entryMap.get(mid))
+      .filter(Boolean)
+      .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .map((m) => {
+        const paid = paidByParent.get(m.id) || 0;
+        return {
+          id: m.id,
+          person: m.person,
+          kind: m.kind,
+          amount: m.amount,
+          paidAmount: paid,
+          remainingAmount: Math.max(0, m.amount - paid),
+          date: m.date,
+          channel: m.channel,
+          note: m.note,
+        };
+      });
+
+    const totalAmount = members.reduce((sum, m) => sum + m.amount, 0);
+    const paidAmount = members.reduce((sum, m) => sum + m.paidAmount, 0);
+    const remainingAmount = Math.max(0, totalAmount - paidAmount);
+    const direction = members.length > 0 ? members[0].kind : '';
+    const payments = paymentsByGroup.get(mapped.id) || [];
+
+    return {
+      ...mapped,
+      direction,
+      members,
+      totalAmount,
+      paidAmount,
+      remainingAmount,
+      payments,
+    };
+  }
+
+  getPersonalLedgerGroupEnriched(groupId) {
+    const gid = String(groupId || '').trim();
+    if (!gid) return null;
+    const row = this.db
+      .prepare("SELECT * FROM personal_ledger_groups WHERE id = ? AND deleted_at = '' LIMIT 1")
+      .get(gid);
+    if (!row) return null;
+
+    const allEntries = this.db
+      .prepare("SELECT * FROM personal_ledger_entries WHERE deleted_at = ''")
+      .all()
+      .map((r) => this._mapPersonalLedgerEntryRow(r));
+    const entryMap = new Map(allEntries.map((e) => [e.id, e]));
+    const paidByParent = new Map();
+    for (const e of allEntries) {
+      if (e.parentId) {
+        paidByParent.set(e.parentId, (paidByParent.get(e.parentId) || 0) + e.amount);
+      }
+    }
+    const payRows = this.db
+      .prepare('SELECT * FROM personal_ledger_group_payments WHERE group_id = ? ORDER BY created_at DESC, id DESC')
+      .all(gid)
+      .map((r) => this._mapPersonalLedgerGroupPaymentRow(r));
+    const paymentsByGroup = new Map([[gid, payRows]]);
+
+    return this._buildEnrichedGroup(row, entryMap, paidByParent, paymentsByGroup);
+  }
+
+  createPersonalLedgerGroup({ person, name, note = '', memberIds = [] } = {}) {
+    const cleanPerson = String(person ?? '').trim();
+    const cleanName = String(name ?? '').trim();
+    const cleanNote = String(note ?? '').trim();
+    if (!cleanPerson || cleanPerson.length > 60) {
+      throw makeHttpError(400, '分组联系人不能为空且不超过 60 字符');
+    }
+    if (!cleanName || cleanName.length > 80) {
+      throw makeHttpError(400, '分组名称不能为空且不超过 80 字符');
+    }
+    if (cleanNote.length > 1000) {
+      throw makeHttpError(400, '分组备注长度不能超过 1000 字符');
+    }
+
+    const validMemberIds = this._validateGroupMemberIds(cleanPerson, memberIds);
+    const id = generateId('lgrp');
+    const ts = nowIso();
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(`
+          INSERT INTO personal_ledger_groups (
+            id, person, name, note, member_ids_json, created_at, updated_at, deleted_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, '')
+        `)
+        .run(id, cleanPerson, cleanName, cleanNote, JSON.stringify(validMemberIds), ts, ts);
+
+      const updateEntry = this.db.prepare(
+        "UPDATE personal_ledger_entries SET group_id = ?, updated_at = ? WHERE id = ? AND deleted_at = ''"
+      );
+      for (const mid of validMemberIds) {
+        updateEntry.run(id, ts, mid);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+
+    return this.getPersonalLedgerGroupEnriched(id);
+  }
+
+  updatePersonalLedgerGroup(id, patch = {}) {
+    const gid = String(id || '').trim();
+    const existingRow = this.db
+      .prepare("SELECT * FROM personal_ledger_groups WHERE id = ? AND deleted_at = '' LIMIT 1")
+      .get(gid);
+    if (!existingRow) return null;
+
+    const existing = this._mapPersonalLedgerGroupRow(existingRow);
+    const person = patch.person !== undefined ? String(patch.person ?? '').trim() : existing.person;
+    const name = patch.name !== undefined ? String(patch.name ?? '').trim() : existing.name;
+    const note = patch.note !== undefined ? String(patch.note ?? '').trim() : existing.note;
+
+    if (!person || person.length > 60) {
+      throw makeHttpError(400, '分组联系人不能为空且不超过 60 字符');
+    }
+    if (!name || name.length > 80) {
+      throw makeHttpError(400, '分组名称不能为空且不超过 80 字符');
+    }
+    if (note.length > 1000) {
+      throw makeHttpError(400, '分组备注长度不能超过 1000 字符');
+    }
+
+    if (person !== existing.person) {
+      const activePayCnt = Number(
+        this.db
+          .prepare("SELECT COUNT(*) AS cnt FROM personal_ledger_group_payments WHERE group_id = ? AND revoked_at = ''")
+          .get(gid)?.cnt || 0
+      );
+      if (activePayCnt > 0) {
+        throw makeHttpError(400, '已有生效组还款记录的分组不能修改联系人');
+      }
+    }
+
+    const memberIds =
+      patch.memberIds !== undefined
+        ? this._validateGroupMemberIds(person, patch.memberIds)
+        : this._validateGroupMemberIds(person, existing.memberIds);
+
+    const ts = nowIso();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(`
+          UPDATE personal_ledger_groups
+          SET person = ?, name = ?, note = ?, member_ids_json = ?, updated_at = ?
+          WHERE id = ? AND deleted_at = ''
+        `)
+        .run(person, name, note, JSON.stringify(memberIds), ts, gid);
+
+      const nextSet = new Set(memberIds);
+      const clearEntry = this.db.prepare(
+        "UPDATE personal_ledger_entries SET group_id = '', updated_at = ? WHERE id = ? AND group_id = ? AND group_payment_id = ''"
+      );
+      for (const oldId of existing.memberIds) {
+        if (!nextSet.has(oldId)) {
+          clearEntry.run(ts, oldId, gid);
+        }
+      }
+      const assignEntry = this.db.prepare(
+        "UPDATE personal_ledger_entries SET group_id = ?, updated_at = ? WHERE id = ? AND deleted_at = ''"
+      );
+      for (const mid of memberIds) {
+        assignEntry.run(gid, ts, mid);
+      }
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+
+    return this.getPersonalLedgerGroupEnriched(gid);
+  }
+
+  deletePersonalLedgerGroup(id) {
+    const gid = String(id || '').trim();
+    const existingRow = this.db
+      .prepare("SELECT id FROM personal_ledger_groups WHERE id = ? AND deleted_at = '' LIMIT 1")
+      .get(gid);
+    if (!existingRow) return false;
+
+    const ts = nowIso();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare("UPDATE personal_ledger_groups SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at = ''")
+        .run(ts, ts, gid);
+      this.db
+        .prepare("UPDATE personal_ledger_entries SET group_id = '', updated_at = ? WHERE group_id = ? AND group_payment_id = ''")
+        .run(ts, gid);
+      this.db.exec('COMMIT');
+      return true;
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  payPersonalLedgerGroup(groupId, { amount, date, channel = '其他', note = '', allowOverpay = false } = {}) {
+    const gid = String(groupId || '').trim();
+    const cleanAmount = normalizeCentsAmount(amount);
+    const cleanDate = normalizePersonalLedgerDate(date);
+    const cleanChannel = normalizeLedgerChannel(channel);
+    const cleanNote = String(note ?? '').trim();
+    if (cleanNote.length > 2000) {
+      throw makeHttpError(400, '备注长度不能超过 2000 字符');
+    }
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const groupRow = this.db
+        .prepare("SELECT * FROM personal_ledger_groups WHERE id = ? AND deleted_at = '' LIMIT 1")
+        .get(gid);
+      if (!groupRow) {
+        this.db.exec('ROLLBACK');
+        return null;
+      }
+      const group = this._mapPersonalLedgerGroupRow(groupRow);
+      const memberRows = [];
+      const getEntryStmt = this.db.prepare(
+        "SELECT * FROM personal_ledger_entries WHERE id = ? AND deleted_at = '' LIMIT 1"
+      );
+      for (const mid of group.memberIds) {
+        const er = getEntryStmt.get(mid);
+        if (er && (er.kind === 'lend' || er.kind === 'borrow')) {
+          memberRows.push(this._mapPersonalLedgerEntryRow(er));
+        }
+      }
+
+      if (memberRows.length === 0) {
+        throw makeHttpError(400, '该借款分组下没有有效本金成员流水');
+      }
+
+      // Deterministic FIFO allocation by date ASC, createdAt ASC, id ASC
+      memberRows.sort(
+        (a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
+      );
+
+      const paidStmt = this.db.prepare(
+        "SELECT COALESCE(SUM(amount), 0) AS paid FROM personal_ledger_entries WHERE parent_id = ? AND deleted_at = ''"
+      );
+      const memberStates = memberRows.map((m) => {
+        const paid = Number(paidStmt.get(m.id)?.paid || 0);
+        const remaining = Math.max(0, m.amount - paid);
+        return { member: m, paid, remaining };
+      });
+
+      const totalRemaining = memberStates.reduce((sum, s) => sum + s.remaining, 0);
+      if (cleanAmount > totalRemaining && !allowOverpay) {
+        throw makeHttpError(
+          400,
+          totalRemaining === 0 ? '该借款分组已全部结清，无需继续还款' : '还款金额超过分组剩余未还余额',
+          {
+            code: 'OVERPAY',
+            remainingAmount: totalRemaining,
+            requestedAmount: cleanAmount,
+            overpayAmount: cleanAmount - totalRemaining,
+          }
+        );
+      }
+
+      const paymentId = generateId('lgpay');
+      const ts = nowIso();
+      this.db
+        .prepare(`
+          INSERT INTO personal_ledger_group_payments (
+            id, group_id, person, amount, date, channel, note, created_at, revoked_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '')
+        `)
+        .run(paymentId, gid, group.person, cleanAmount, cleanDate, cleanChannel, cleanNote, ts);
+
+      const insertChildStmt = this.db.prepare(`
+        INSERT INTO personal_ledger_entries (
+          id, person, kind, amount, date, channel, note, images_json,
+          parent_id, category_id, group_id, group_payment_id,
+          created_at, updated_at, deleted_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, '', ?, ?, ?, ?, '')
+      `);
+
+      const childNote = cleanNote || `分组还款：${group.name}`;
+      let left = cleanAmount;
+      const createdIds = [];
+
+      for (const st of memberStates) {
+        if (left <= 0) break;
+        if (st.remaining <= 0) continue;
+        const alloc = Math.min(st.remaining, left);
+        const childId = generateId('led');
+        const childKind = st.member.kind === 'borrow' ? 'repay' : 'collect';
+        insertChildStmt.run(
+          childId,
+          group.person,
+          childKind,
+          alloc,
+          cleanDate,
+          cleanChannel,
+          childNote,
+          st.member.id,
+          gid,
+          paymentId,
+          ts,
+          ts
+        );
+        createdIds.push(childId);
+        left -= alloc;
+      }
+
+      // If allowOverpay === true and overflow remains, attach to the last member
+      if (left > 0) {
+        const lastMember = memberStates[memberStates.length - 1].member;
+        const childId = generateId('led');
+        const childKind = lastMember.kind === 'borrow' ? 'repay' : 'collect';
+        insertChildStmt.run(
+          childId,
+          group.person,
+          childKind,
+          left,
+          cleanDate,
+          cleanChannel,
+          childNote,
+          lastMember.id,
+          gid,
+          paymentId,
+          ts,
+          ts
+        );
+        createdIds.push(childId);
+      }
+
+      this.db.exec('COMMIT');
+
+      const paymentRow = this.db
+        .prepare('SELECT * FROM personal_ledger_group_payments WHERE id = ? LIMIT 1')
+        .get(paymentId);
+      const createdEntries = createdIds.map((cid) => this.getPersonalLedgerEntry(cid)).filter(Boolean);
+      const overpayAmount = Math.max(0, cleanAmount - totalRemaining);
+
+      return {
+        payment: this._mapPersonalLedgerGroupPaymentRow(paymentRow),
+        entries: createdEntries,
+        group: this.getPersonalLedgerGroupEnriched(gid),
+        overpaid: overpayAmount > 0,
+        overpayAmount,
+      };
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  revokePersonalLedgerGroupPayment(paymentId) {
+    const pid = String(paymentId || '').trim();
+    if (!pid) return null;
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db
+        .prepare('SELECT * FROM personal_ledger_group_payments WHERE id = ? LIMIT 1')
+        .get(pid);
+      if (!row) {
+        this.db.exec('ROLLBACK');
+        return null;
+      }
+      if (row.revoked_at) {
+        throw makeHttpError(409, '该笔组还款已经撤销');
+      }
+
+      const ts = nowIso();
+      this.db
+        .prepare('UPDATE personal_ledger_group_payments SET revoked_at = ? WHERE id = ?')
+        .run(ts, pid);
+      const res = this.db
+        .prepare("UPDATE personal_ledger_entries SET deleted_at = ?, updated_at = ? WHERE group_payment_id = ? AND deleted_at = ''")
+        .run(ts, ts, pid);
+
+      this.db.exec('COMMIT');
+
+      const updatedRow = this.db
+        .prepare('SELECT * FROM personal_ledger_group_payments WHERE id = ? LIMIT 1')
+        .get(pid);
+      return {
+        payment: this._mapPersonalLedgerGroupPaymentRow(updatedRow),
+        revokedEntriesCount: Number(res.changes || 0),
+        group: this.getPersonalLedgerGroupEnriched(row.group_id),
+      };
+    } catch (err) {
+      try { this.db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+  }
+
+  getPersonalLedgerOverview({ q = '', person = '', kind = '', groupId = '' } = {}) {
+    const personFilter = String(person || '').trim();
+    const kindFilter = String(kind || '').trim();
+    if (kindFilter && !PERSONAL_LEDGER_KIND_SET.has(kindFilter)) {
+      throw makeHttpError(400, `无效的筛选类型: ${kindFilter}`);
+    }
+    const groupIdFilter = String(groupId || '').trim();
+    const keyword = String(q || '').trim().toLowerCase();
+
+    const categories = this.listPersonalLedgerCategories();
+    const categoryMap = new Map(categories.map((c) => [c.id, c]));
+
+    const rawEntries = this.db
+      .prepare(`
+        SELECT * FROM personal_ledger_entries
+        WHERE deleted_at = ''
+        ORDER BY date DESC, created_at DESC, id DESC
+      `)
+      .all()
+      .map((r) => this._mapPersonalLedgerEntryRow(r));
+
+    const paidByParent = new Map();
+    for (const e of rawEntries) {
+      if (e.parentId) {
+        paidByParent.set(e.parentId, (paidByParent.get(e.parentId) || 0) + e.amount);
+      }
+    }
+
+    const enrichedEntries = rawEntries.map((e) => {
+      const cat = e.categoryId ? categoryMap.get(e.categoryId) : null;
+      const isPrincipal = e.kind === 'lend' || e.kind === 'borrow';
+      const paidAmount = isPrincipal ? (paidByParent.get(e.id) || 0) : 0;
+      return {
+        ...e,
+        categoryName: cat ? cat.name : '',
+        ...(isPrincipal
+          ? {
+              paidAmount,
+              remainingAmount: Math.max(0, e.amount - paidAmount),
+            }
+          : {}),
+      };
+    });
+
+    const entryMap = new Map(enrichedEntries.map((e) => [e.id, e]));
+
+    // Build global summary & contacts aggregation across all active entries
+    let totalLent = 0;
+    let totalCollected = 0;
+    let totalBorrowed = 0;
+    let totalRepaid = 0;
+    let totalGiftOut = 0;
+    let totalGiftIn = 0;
+    const contactMap = new Map();
+
+    for (const e of enrichedEntries) {
+      let c = contactMap.get(e.person);
+      if (!c) {
+        c = {
+          person: e.person,
+          lent: 0,
+          collected: 0,
+          receivable: 0,
+          borrowed: 0,
+          repaid: 0,
+          payable: 0,
+          giftOut: 0,
+          giftIn: 0,
+          entryCount: 0,
+          lastDate: '',
+        };
+        contactMap.set(e.person, c);
+      }
+      c.entryCount += 1;
+      const d = e.date || e.createdAt.slice(0, 10);
+      if (d > c.lastDate) c.lastDate = d;
+
+      switch (e.kind) {
+        case 'lend':
+          totalLent += e.amount;
+          c.lent += e.amount;
+          break;
+        case 'collect':
+          totalCollected += e.amount;
+          c.collected += e.amount;
+          break;
+        case 'borrow':
+          totalBorrowed += e.amount;
+          c.borrowed += e.amount;
+          break;
+        case 'repay':
+          totalRepaid += e.amount;
+          c.repaid += e.amount;
+          break;
+        case 'gift_out':
+          totalGiftOut += e.amount;
+          c.giftOut += e.amount;
+          break;
+        case 'gift_in':
+          totalGiftIn += e.amount;
+          c.giftIn += e.amount;
+          break;
+        default:
+          break;
+      }
+    }
+
+    const contacts = Array.from(contactMap.values())
+      .map((c) => ({
+        ...c,
+        receivable: c.lent - c.collected,
+        payable: c.borrowed - c.repaid,
+      }))
+      .sort(
+        (a, b) =>
+          Math.abs(b.receivable) + Math.abs(b.payable) - (Math.abs(a.receivable) + Math.abs(a.payable)) ||
+          b.lastDate.localeCompare(a.lastDate) ||
+          a.person.localeCompare(b.person)
+      );
+
+    const summary = {
+      totalLent,
+      totalCollected,
+      netReceivable: totalLent - totalCollected,
+      totalBorrowed,
+      totalRepaid,
+      netPayable: totalBorrowed - totalRepaid,
+      totalGiftOut,
+      totalGiftIn,
+      contactCount: contacts.length,
+      entryCount: enrichedEntries.length,
+    };
+
+    // Enrich groups & payments
+    const groupRows = this.db
+      .prepare("SELECT * FROM personal_ledger_groups WHERE deleted_at = '' ORDER BY created_at DESC, id DESC")
+      .all();
+    const paymentRows = this.db
+      .prepare('SELECT * FROM personal_ledger_group_payments ORDER BY created_at DESC, id DESC')
+      .all()
+      .map((r) => this._mapPersonalLedgerGroupPaymentRow(r));
+    const paymentsByGroup = new Map();
+    for (const p of paymentRows) {
+      const list = paymentsByGroup.get(p.groupId) || [];
+      list.push(p);
+      paymentsByGroup.set(p.groupId, list);
+    }
+
+    const groups = groupRows.map((row) =>
+      this._buildEnrichedGroup(row, entryMap, paidByParent, paymentsByGroup)
+    );
+    const groupById = new Map(groups.map((g) => [g.id, g]));
+
+    // Filter entries
+    let filteredEntries = enrichedEntries;
+    if (personFilter) {
+      filteredEntries = filteredEntries.filter((e) => e.person === personFilter);
+    }
+    if (kindFilter) {
+      filteredEntries = filteredEntries.filter((e) => e.kind === kindFilter);
+    }
+    if (groupIdFilter) {
+      const targetGroup = groupById.get(groupIdFilter);
+      const memberSet = new Set(targetGroup ? targetGroup.memberIds : []);
+      filteredEntries = filteredEntries.filter(
+        (e) => e.groupId === groupIdFilter || memberSet.has(e.id) || memberSet.has(e.parentId)
+      );
+    }
+    if (keyword) {
+      filteredEntries = filteredEntries.filter((e) => {
+        const haystack = `${e.person}\n${e.note}\n${e.channel}\n${e.date}\n${e.categoryName}`.toLowerCase();
+        return haystack.includes(keyword);
+      });
+    }
+
+    return {
+      summary,
+      contacts,
+      entries: filteredEntries,
+      groups,
+      categories,
+    };
   }
 }

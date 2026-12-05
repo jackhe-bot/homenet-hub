@@ -4,10 +4,11 @@
  * Right Column: Compact Services Card (iOS segmented group filter) + Larger 6-card 3x2 PVE Live Grid
  */
 
-import { apiGet } from '../api.js';
+import { apiGet, apiPost } from '../api.js';
 import { esc, safeUrl, fmtBytes, fmtRelative, toast } from '../components.js';
 import { auditPresentation } from '../audit-format.js';
 import { createPollingLoop } from '../pve-refresh-loop.mjs';
+import { normalizeDomainHost } from '../hub-linkage.js';
 
 const HOME_SVC_PAGE_SIZE = 12;
 const HOME_PVE_PAGE_SIZE = 6;
@@ -219,17 +220,79 @@ export async function renderView(hostEl, ctx) {
   let overview = ctx.store.get().overview || null;
   let portal = null;
   let pveData = null;
+  let gwByDomain = new Map();
+  let serviceStatuses = {};
+  let statusLoaded = false;
+  let notesTotal = 0;
 
   let activeGroupId = 'all';
   let svcPage = 1;
   let pvePage = 1;
   let pveFilter = 'all'; // all | running | stopped
 
+  // Home inline quick-note state
+  let quickBody = '';
+  let quickSaving = false;
+
+  async function refreshHomeNotesCount() {
+    try {
+      const res = await apiGet('/api/personal/notes?status=active&limit=1');
+      if (destroyed || !res) return;
+      notesTotal = Number(res.total || 0);
+      ctx.store.set({ personalNotesSummary: { total: notesTotal } });
+    } catch {
+      // silent refresh error
+    }
+  }
+
+  function getHomeStatusMeta(serviceId) {
+    const st = serviceStatuses && serviceId ? serviceStatuses[serviceId] : null;
+    if (!statusLoaded && !st) {
+      return { cls: 'is-pending', title: '检测在线状态中…' };
+    }
+    if (st && st.online === true) {
+      const ms = Number(st.latencyMs);
+      const label = Number.isFinite(ms) && ms > 0 ? `在线 · ${ms}ms` : '在线';
+      return { cls: 'is-online', title: label };
+    }
+    if (st && st.online === false) {
+      return { cls: 'is-offline', title: '离线或不可达' };
+    }
+    return { cls: 'is-pending', title: '检测在线状态中…' };
+  }
+
+  function applyHomeStatusDots() {
+    hostEl.querySelectorAll('[data-home-status-dot]').forEach((dot) => {
+      const svcId = dot.getAttribute('data-home-status-dot') || '';
+      const meta = getHomeStatusMeta(svcId);
+      dot.className = `hp-status-dot is-home ${meta.cls}`;
+      dot.title = meta.title;
+      dot.setAttribute('aria-label', meta.title);
+    });
+  }
+
+  async function loadHomePortalStatuses() {
+    if (destroyed) return;
+    try {
+      const res = await apiGet('/api/portal/status');
+      if (destroyed) return;
+      if (res && typeof res.statuses === 'object' && res.statuses !== null) {
+        serviceStatuses = res.statuses;
+      }
+      statusLoaded = true;
+      applyHomeStatusDots();
+    } catch {
+      // silent non-blocking probe error
+    }
+  }
+
   async function loadAll() {
-    const [ovRes, portalRes, pveRes] = await Promise.allSettled([
+    const [ovRes, portalRes, pveRes, gwRes, notesRes] = await Promise.allSettled([
       ctx.refreshOverview(),
       apiGet('/api/portal'),
       apiGet('/api/pve/overview'),
+      apiGet('/api/gateway/routes'),
+      apiGet('/api/personal/notes?status=active&limit=1'),
     ]);
     if (destroyed) return;
     if (ovRes.status === 'fulfilled' && ovRes.value) overview = ovRes.value;
@@ -242,7 +305,19 @@ export async function renderView(hostEl, ctx) {
       const summary = pveData.summary || null;
       if (summary) ctx.store.set({ pveSummary: summary });
     }
+    gwByDomain = new Map();
+    if (gwRes.status === 'fulfilled' && Array.isArray(gwRes.value?.routes)) {
+      for (const rt of gwRes.value.routes) {
+        const host = normalizeDomainHost(rt?.domain);
+        if (host) gwByDomain.set(host, rt);
+      }
+    }
+    if (notesRes.status === 'fulfilled' && notesRes.value) {
+      notesTotal = Number(notesRes.value.total || 0);
+      ctx.store.set({ personalNotesSummary: { total: notesTotal } });
+    }
     render();
+    loadHomePortalStatuses();
   }
 
   function getAllVms() {
@@ -321,7 +396,14 @@ export async function renderView(hostEl, ctx) {
         ? { label: vpsOfflineCount > 0 ? `离线 ${vpsOfflineCount} 节点` : '部分异常', dot: 'danger' }
         : { label: '全网在线', dot: 'ok ping' };
 
+    const activeEl = document.activeElement;
+    const focusedQuickId =
+      activeEl && activeEl.id === 'homeQuickNoteBody' ? activeEl.id : null;
+    const selStart = focusedQuickId ? activeEl.selectionStart : null;
+    const selEnd = focusedQuickId ? activeEl.selectionEnd : null;
+
     hostEl.innerHTML = `
+      <div class="home-page-stack">
       <div class="home-bento">
         <!-- LEFT COLUMN (328px): 3 Independent Natural-Height Cards -->
         <div class="home-col-left">
@@ -484,15 +566,25 @@ export async function renderView(hostEl, ctx) {
                       .map((svc) => {
                         const href = safeUrl(svc.href);
                         const icon = safeUrl(svc.icon, { allowRelative: true });
+                        const host = normalizeDomainHost(svc.href);
+                        const gw = host ? gwByDomain.get(host) : null;
+                        const isGatewayProtected = Boolean(gw && gw.authMode === 'gateway' && gw.enabled);
+                        const stMeta = getHomeStatusMeta(svc.id);
                         return `
-                          <a class="home-svc-tile" href="${esc(href || '#')}" target="_blank" rel="noopener noreferrer" title="${esc(svc.name)} · ${esc(svc.href)}">
-                            ${
-                              icon
-                                ? `<img src="${esc(icon)}" alt="${esc(svc.name)}" loading="lazy" />`
-                                : `<span class="home-svc-fallback">${esc((svc.name || '?').slice(0, 2))}</span>`
-                            }
+                          <a class="home-svc-tile" href="${esc(href || '#')}" target="_blank" rel="noopener noreferrer" title="${esc(svc.name)} · ${esc(svc.href)}${isGatewayProtected ? ' · 面板登录代理保护' : ''}">
+                            <span class="home-svc-icon-wrap">
+                              ${
+                                icon
+                                  ? `<img src="${esc(icon)}" alt="${esc(svc.name)}" loading="lazy" />`
+                                  : `<span class="home-svc-fallback">${esc((svc.name || '?').slice(0, 2))}</span>`
+                              }
+                              <span class="hp-status-dot is-home ${stMeta.cls}" data-home-status-dot="${esc(svc.id)}" title="${esc(stMeta.title)}" aria-label="${esc(stMeta.title)}"></span>
+                            </span>
                             <div class="home-svc-meta">
-                              <div class="home-svc-name">${esc(svc.name)}</div>
+                              <div class="home-svc-name" style="display:flex;align-items:center;gap:4px;">
+                                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(svc.name)}</span>
+                                ${isGatewayProtected ? `<span style="font-size:11px;flex-shrink:0;" title="受 HomeNet 面板登录代理保护">🛡️</span>` : ''}
+                              </div>
                               <div class="home-svc-host mono">${esc(svc.description || extractHostLabel(svc.href))}</div>
                             </div>
                           </a>
@@ -582,7 +674,52 @@ export async function renderView(hostEl, ctx) {
           </section>
         </div>
       </div>
+
+      <!-- Personal Space: 快速随手记入口卡片（仅保留快捷入口，不展示历史列表） -->
+      <section class="bento-card home-notes-card is-quick-entry" aria-label="快速随手记">
+        <div class="home-card-head">
+          <div class="home-notes-head-left">
+            <span class="pulse-dot ok"></span>
+            <h2 class="home-card-title">快速随手记</h2>
+            <span class="badge badge-indigo mono">${notesTotal} 条</span>
+          </div>
+          <div class="home-notes-head-actions">
+            <button type="button" class="btn btn-ghost btn-sm" data-home-nav="notes">进入随手记 ↗</button>
+          </div>
+        </div>
+
+        <form class="home-notes-quickbar is-single" id="homeNotesQuickForm">
+          <input
+            type="text"
+            id="homeQuickNoteBody"
+            placeholder="记录此刻的想法、灵感或备忘，按 Enter 立即发布…"
+            value="${esc(quickBody)}"
+            autocomplete="off"
+            required
+          />
+          <div class="home-notes-quickbar-btns">
+            <button type="submit" class="btn btn-primary btn-sm" id="btnHomeSaveQuickNote" ${quickSaving ? 'disabled' : ''}>
+              ${quickSaving ? '发布中…' : '发布'}
+            </button>
+          </div>
+        </form>
+      </section>
+      </div>
     `;
+
+    if (focusedQuickId) {
+      const targetInput = hostEl.querySelector(`#${focusedQuickId}`);
+      if (targetInput) {
+        targetInput.focus({ preventScroll: true });
+        if (typeof selStart === 'number' && typeof selEnd === 'number') {
+          try {
+            targetInput.setSelectionRange(selStart, selEnd);
+          } catch {
+            // ignore selection errors
+          }
+        }
+      }
+    }
 
     // Bind all interactions strictly via addEventListener (CSP-safe)
     hostEl.querySelectorAll('[data-home-nav]').forEach((el) => {
@@ -643,6 +780,40 @@ export async function renderView(hostEl, ctx) {
         const vmid = card.getAttribute('data-open-pve-vm');
         ctx.navigate('pve', { vmid });
       });
+    });
+
+    // Home quick-note entry interaction
+    hostEl.querySelector('#homeQuickNoteBody')?.addEventListener('input', (e) => {
+      quickBody = e.target.value;
+    });
+
+    hostEl.querySelector('#homeNotesQuickForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (quickSaving) return;
+      const bodyText = quickBody.trim();
+      if (!bodyText) {
+        toast('请输入随手记内容', 'warn');
+        hostEl.querySelector('#homeQuickNoteBody')?.focus();
+        return;
+      }
+      quickSaving = true;
+      render();
+      try {
+        await apiPost('/api/personal/notes', {
+          body: bodyText,
+        });
+        quickBody = '';
+        toast('已记入随手记', 'ok');
+        await refreshHomeNotesCount();
+      } catch (err) {
+        toast(err?.message || '保存随手记失败', 'danger');
+      } finally {
+        quickSaving = false;
+        if (!destroyed) {
+          render();
+          hostEl.querySelector('#homeQuickNoteBody')?.focus();
+        }
+      }
     });
   }
 

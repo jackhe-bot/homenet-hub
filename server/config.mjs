@@ -91,6 +91,33 @@ function readSecretFromFile(filePath) {
   return '';
 }
 
+const COOKIE_DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+export function normalizeCookieDomain(raw) {
+  const trimmed = String(raw ?? '').trim().toLowerCase();
+  if (!trimmed || trimmed.length > 253) return '';
+  if (/[\x00-\x1f\x7f\s/:;@]/.test(trimmed)) return '';
+  const hasLeadingDot = trimmed.startsWith('.');
+  const bare = hasLeadingDot ? trimmed.slice(1) : trimmed;
+  if (!bare || bare.startsWith('.') || bare.endsWith('.') || !bare.includes('.')) return '';
+  if (/^\d+(?:\.\d+)+$/.test(bare)) return '';
+  const labels = bare.split('.');
+  if (labels.some((label) => !COOKIE_DOMAIN_LABEL_RE.test(label))) return '';
+  return hasLeadingDot ? `.${bare}` : bare;
+}
+
+function normalizeGatewayUrl(raw) {
+  const trimmed = String(raw ?? '').trim().replace(/\/+$/, '');
+  if (!trimmed || /[\x00-\x1f\x7f\s]/.test(trimmed)) return '';
+  try {
+    const u = new URL(trimmed);
+    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname) return '';
+    return trimmed;
+  } catch {
+    return '';
+  }
+}
+
 export function loadConfig(overrides = {}) {
   const envFileVars = overrides.skipDotEnv ? {} : parseDotEnvFile(path.join(ROOT_DIR, '.env'));
   const merged = {
@@ -125,6 +152,27 @@ export function loadConfig(overrides = {}) {
     max: 999999999,
   });
   const pveVmIpHints = parseVmIpHints(get('PVE_VM_IP_HINTS', ''));
+
+  const dshApiTokenFile = String(get('DSH_API_TOKEN_FILE', '')).trim();
+  const dshApiToken =
+    readSecretFromFile(dshApiTokenFile) ||
+    String(get('DSH_API_TOKEN', '')).trim();
+  const dshUrl =
+    String(get('DSH_URL', 'https://192.168.31.12:4414')).trim().replace(/\/+$/, '') ||
+    'https://192.168.31.12:4414';
+  const dshTlsInsecure = parseBool(get('DSH_TLS_INSECURE', 'true'), true);
+  const dshTimeoutMs = Math.max(1000, parseIntSafe(get('DSH_TIMEOUT_MS', '15000'), 15000));
+  const modelGatewayUrl =
+    String(get('MODEL_GATEWAY_URL', 'https://192.168.31.12:4400')).trim().replace(/\/+$/, '') ||
+    'https://192.168.31.12:4400';
+  const modelGatewayKeyFile = String(get('MODEL_GATEWAY_API_KEY_FILE', '')).trim();
+  const modelGatewayKey =
+    readSecretFromFile(modelGatewayKeyFile) ||
+    String(get('MODEL_GATEWAY_API_KEY', '')).trim();
+  const deepseekApiKeyFile = String(get('DEEPSEEK_API_KEY_FILE', '')).trim();
+  const deepseekApiKey =
+    readSecretFromFile(deepseekApiKeyFile) ||
+    String(get('DEEPSEEK_API_KEY', '')).trim();
 
   const oidcIssuer = String(get('OIDC_ISSUER', '') || get('OIDC_ISSUER_URL', ''))
     .trim()
@@ -162,6 +210,15 @@ export function loadConfig(overrides = {}) {
     adminPassword: String(get('ADMIN_PASSWORD', '')),
     adminToken: String(get('ADMIN_TOKEN', '')).trim(),
     sessionTtlHours: Math.max(1, parseIntSafe(get('SESSION_TTL_HOURS', '168'), 168)),
+
+    auth: {
+      cookieDomain: normalizeCookieDomain(get('SESSION_COOKIE_DOMAIN', '')),
+    },
+
+    gateway: {
+      upstreamUrl: normalizeGatewayUrl(get('GATEWAY_UPSTREAM_URL', '')),
+      lanAutologinUrl: normalizeGatewayUrl(get('LAN_AUTOLOGIN_URL', '')),
+    },
 
     oidc: {
       enabled: oidcEnabled,
@@ -226,6 +283,17 @@ export function loadConfig(overrides = {}) {
       publicUrl: String(get('PVE_PUBLIC_URL', '')).trim().replace(/\/+$/, ''),
       protectedVmids: pveProtectedVmids,
       vmIpHints: pveVmIpHints,
+    },
+
+    dsh: {
+      url: dshUrl,
+      apiToken: dshApiToken,
+      apiTokenFile: dshApiTokenFile,
+      tlsInsecure: dshTlsInsecure,
+      timeoutMs: dshTimeoutMs,
+      modelGatewayUrl,
+      modelGatewayKey,
+      deepseekApiKey,
     },
 
     webhookSecret: String(get('WEBHOOK_SECRET', '')).trim(),

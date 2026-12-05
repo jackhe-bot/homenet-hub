@@ -1,11 +1,26 @@
 /**
- * HomeNet Hub — Apple iOS / macOS Sequoia Floating Liquid Glass Shell, Router,
- * 2-Level Grouped Sidebar, Theme Manager, Spotlight & View Lifecycle
+ * HomeNet Hub — Apple Liquid Glass Shell, Router,
+ * Global Topbar Segmented Switcher (💬 Chat | 🖥 Work),
+ * Single-Layer Chat Channel Sidebar, Forest Xiaohei Assistant Drawer (Ctrl+J),
+ * Theme Manager, Spotlight & View Lifecycle
  */
 
-import { installUnifiedSelects } from './unified-select.js';
-import { apiPost } from './api.js';
-import { store, normalizeViewName, refreshAuth, refreshOverview } from './state.js';
+import { installUnifiedSelects } from './unified-select.js?v=20261205v2';
+import { apiGet, apiPost } from './api.js?v=20261205v2';
+import {
+  store,
+  ASSISTANT_ROOM_ID,
+  AI_SPACE_VIEWS,
+  normalizeViewName,
+  buildSpaceStateForView,
+  isSettingsHash,
+  isAssistantRoom,
+  isSpawnedChannel,
+  safeSetStorage,
+  refreshAuth,
+  refreshOverview,
+} from './state.js?v=20261205v2';
+import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v2';
 import {
   esc,
   toast,
@@ -13,8 +28,20 @@ import {
   closeModal,
   hideRichTooltip,
   skeletonCardsHtml,
-} from './components.js';
-import { renderAuthView } from './views/auth.js';
+} from './components.js?v=20261205v2';
+import { renderAuthView } from './views/auth.js?v=20261205v2';
+import {
+  renderRoleAvatar,
+  bindAvatarImageFallback,
+  renderMarkdownLite,
+  shortModelName,
+  fmtClock,
+  fmtElapsed,
+  normalizeRoomContract,
+  normalizeRoomsList,
+  patchChannelRoom,
+  renderSpawnedChannelCardHtml,
+} from './views/agent-chat.js?v=20261205v2';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
 const GROUP_COLLAPSE_KEY = 'homenet.navGroupCollapsed';
@@ -45,15 +72,17 @@ export function toggleTheme() {
 const SUN_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
 const MOON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
 const CHEVRON_SVG = `<svg class="nav-group-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
+const SCHED_ICON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.6 1.6"/><path d="M9 2h6"/><path d="M19.5 6.5L21 5"/></svg>`;
 
 const HOME_NAV_ITEM = {
   id: 'home',
-  groupTitle: '主面板',
+  groupTitle: 'Work · 主面板',
   label: '首页',
   desc: '常用服务快捷入口、PVE 虚拟机实时监控与全网健康摘要',
   icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>`,
 };
 
+/* Work (Infra) Control Plane Navigation Groups */
 const NAV_GROUPS = [
   {
     id: 'portal-assets',
@@ -76,17 +105,31 @@ const NAV_GROUPS = [
     ],
   },
   {
+    id: 'personal-space',
+    title: '个人空间',
+    tone: 'indigo',
+    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>`,
+    items: [
+      {
+        id: 'notes',
+        label: '随手记',
+        desc: '个人灵感、时间线与日历笔记',
+        icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="9" y1="7" x2="16" y2="7"/><line x1="9" y1="11" x2="14" y2="11"/></svg>`,
+      },
+      {
+        id: 'ledger',
+        label: '往来账',
+        desc: '人情与借贷往来账（二级密码保护）',
+        icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2.5"/><line x1="2" y1="10" x2="22" y1="10" y2="10"/><path d="M16 14h2.5"/></svg>`,
+      },
+    ],
+  },
+  {
     id: 'net-compute',
     title: '网络与计算',
     tone: 'purple',
     icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><circle cx="6" cy="7" r="1"/><circle cx="6" cy="17" r="1"/></svg>`,
     items: [
-      {
-        id: 'overview',
-        label: '网络总览',
-        desc: '全链路双平面拓扑、24h/7d 流量趋势、告警与审计时间线',
-        icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/></svg>`,
-      },
       {
         id: 'pve',
         label: '虚拟机 PVE',
@@ -127,38 +170,75 @@ const NAV_GROUPS = [
       },
     ],
   },
+];
+
+/* Chat Space Views Metadata (for Breadcrumbs & Spotlight) */
+const AI_NAV_ITEMS = [
   {
-    id: 'system-cfg',
-    title: '系统设置',
+    id: 'agent-chat',
+    groupTitle: '💬 Chat',
+    tone: 'blue',
+    label: '协同频道',
+    desc: '主助理小黑与 #频道 多角色协同工作空间',
+  },
+  {
+    id: 'agent-schedules',
+    groupTitle: '💬 Chat',
+    tone: 'teal',
+    label: '定时任务',
+    desc: '12 机 DSH 原生计划同步与本地 5 段 Cron 自动入频道巡检',
+  },
+  {
+    id: 'agent-usage',
+    groupTitle: '💬 Chat',
+    tone: 'purple',
+    label: '模型与额度',
+    desc: 'Gemini/DeepSeek/Codex 活力大盘与 LiteLLM 网关模型双向增删同步',
+  },
+  {
+    id: 'agent-settings',
+    groupTitle: '💬 Chat',
     tone: 'amber',
-    icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
-    items: [
-      {
-        id: 'settings',
-        label: '账号与集成',
-        desc: '外观主题、管理员安全、OIDC、Webhook 与脱敏导出',
-        icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12a4 4 0 1 0-4-4 4 4 0 0 0 4 4z"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>`,
-      },
-    ],
+    label: '角色池与 MCP',
+    desc: '集中管理 12 号机 DSH 连接、罗小黑角色池与全站 42 项 MCP 分级授权令牌',
   },
 ];
 
 const ALL_NAV_ITEMS = [
   HOME_NAV_ITEM,
   ...NAV_GROUPS.flatMap((g) => g.items.map((item) => ({ ...item, groupId: g.id, groupTitle: g.title }))),
+  ...AI_NAV_ITEMS,
 ];
 
+const QUICK_ASK_SCENARIO_CHIPS = {
+  home: ['执行全网基础设施健康快检', '汇总异常告警与证书状态', '检查 PVE 与节点在线率'],
+  pve: ['巡检当前集群虚拟机状态', '检查存储池水位', '查看高负载节点与备份状态'],
+  notes: ['帮我记一条随手记：', '查看最近保存的运维随手记'],
+  openlucky: ['检查站点与 SSL 证书到期状态', '排查近期反代 502/504 异常'],
+  logs: ['分析近 24h 安全异常摘要', '统计高频攻击源 IP 与拦截路径'],
+  'vps-sub': ['探测节点状态与订阅配额', '检查流量即将耗尽的 VPS 节点'],
+  mesh: ['检查组网节点在线与延迟状态', '查看子网路由审批与 DERP 状态'],
+  homepage: ['巡检门户服务卡片可达性', '检查首页分组与快捷入口状态'],
+  iconhub: ['统计自托管图标资产数量', '检查最近导入的图标直链'],
+  ledger: ['查看往来账安全锁状态', '说明往来账二级 PIN 保护规则'],
+};
+
 const VIEW_LOADERS = {
-  home: () => import('./views/home.js'),
-  homepage: () => import('./views/homepage.js'),
-  iconhub: () => import('./views/iconhub.js'),
-  overview: () => import('./views/overview.js'),
-  pve: () => import('./views/pve.js'),
-  'vps-sub': () => import('./views/vps-sub.js'),
-  mesh: () => import('./views/mesh.js'),
-  openlucky: () => import('./views/openlucky.js'),
-  logs: () => import('./views/logs.js'),
-  settings: () => import('./views/settings.js'),
+  home: () => import('./views/home.js?v=20261205v2'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261205v2'),
+  'agent-schedules': () => import('./views/agent-schedules.js?v=20261205v2'),
+  'agent-usage': () => import('./views/agent-usage.js?v=20261205v2'),
+  'agent-settings': () => import('./views/agent-settings.js?v=20261205v2'),
+  homepage: () => import('./views/homepage.js?v=20261205v2'),
+  iconhub: () => import('./views/iconhub.js?v=20261205v2'),
+  notes: () => import('./views/notes.js?v=20261205v2'),
+  ledger: () => import('./views/ledger.js?v=20261205v2'),
+  pve: () => import('./views/pve.js?v=20261205v2'),
+  'vps-sub': () => import('./views/vps-sub.js?v=20261205v2'),
+  mesh: () => import('./views/mesh.js?v=20261205v2'),
+  openlucky: () => import('./views/openlucky.js?v=20261205v2'),
+  logs: () => import('./views/logs.js?v=20261205v2'),
+  settings: () => import('./views/settings.js?v=20261205v2'),
 };
 
 function readCollapsedGroups() {
@@ -186,6 +266,1182 @@ let shellDocClickHandler = null;
 let shellScrollHandler = null;
 let renderedViewKey = null;
 let renderSeq = 0;
+let settingsModPromise = null;
+let pendingOpenSettings = isSettingsHash(window.location.hash);
+
+/* ============================================================================
+ * Single-Layer Chat Sidebar Channels State
+ * ============================================================================ */
+let sidebarChannelQuery = '';
+let sidebarArchivedExpanded = false;
+let sidebarRenamingRoomId = '';
+let sidebarRenamingDraft = '';
+let sidebarRenamingBusy = false;
+
+/* ============================================================================
+ * Right Floating Forest Xiaohei Assistant Drawer State (`Ctrl+J` in Work Mode)
+ * ============================================================================ */
+let adOpen = false;
+let adBootstrapped = false;
+let adLoadingHistory = false;
+let adSending = false;
+let adForceSpawn = false;
+let adImeComposing = false;
+let adPollTimer = null;
+let adInputText = '';
+let adRoles = [];
+let adMessages = [];
+let adOpenTraceIds = new Set();
+let adEditingSpawnCardKey = '';
+let adEditingSpawnDraft = '';
+const adAppliedMutationKeys = new Set();
+
+export async function refreshCurrentView() {
+  renderedViewKey = null;
+  await mountCurrentView(true);
+}
+
+function buildViewCtx() {
+  return {
+    store,
+    navigate: (v, params) => store.navigate(v, params),
+    consumeRouteParams: () => store.consumeRouteParams(),
+    refreshAuth,
+    refreshOverview,
+    refreshCurrentView,
+    openCommandPalette,
+    openSettings,
+    getTheme,
+    applyTheme,
+    toggleTheme,
+  };
+}
+
+function getEffectiveChannelsList(state = store.get()) {
+  const raw = Array.isArray(state?.channelsList) ? state.channelsList : [];
+  return normalizeRoomsList(raw);
+}
+
+async function refreshAiSummaryQuietly() {
+  if (!store.get().authenticated) return;
+  try {
+    const [bootRes, schedRes] = await Promise.all([
+      apiGet('/api/agent-chat/bootstrap').catch(() => null),
+      apiGet('/api/agent-chat/schedules').catch(() => null),
+    ]);
+    if (!bootRes && !schedRes) return;
+
+    const curState = store.get();
+    const cur = curState.aiSummary || {};
+    let rooms = Array.isArray(curState.channelsList) ? curState.channelsList : [];
+
+    if (bootRes) {
+      adBootstrapped = true;
+      if (Array.isArray(bootRes.roles) && bootRes.roles.length) {
+        adRoles = bootRes.roles;
+      }
+      if (Array.isArray(bootRes.rooms)) {
+        rooms = normalizeRoomsList(bootRes.rooms);
+      }
+    }
+
+    const runningCount = bootRes
+      ? rooms.reduce((acc, r) => acc + Number(r.runningCount || 0), 0)
+      : cur.runningCount ?? 0;
+    const models = Array.isArray(bootRes?.models) ? bootRes.models : [];
+    const availModels = models.filter((m) => m.available !== false).length;
+    const modelsLabel = models.length > 0 ? String(availModels) : cur.modelsLabel || '';
+
+    let schedulesLabel = cur.schedulesLabel || '';
+    if (schedRes?.summary) {
+      const st = Number(schedRes.summary.total || 0);
+      const se = Number(schedRes.summary.enabledCount || 0);
+      schedulesLabel = st > 0 ? `${se}/${st}` : '';
+    }
+
+    const nextActiveChannelId =
+      curState.activeChannelId && rooms.some((r) => r.id === curState.activeChannelId)
+        ? curState.activeChannelId
+        : bootRes?.assistantRoomId || ASSISTANT_ROOM_ID;
+
+    store.set({
+      channelsList: rooms,
+      rolesList: adRoles.length ? adRoles : curState.rolesList || [],
+      activeChannelId: nextActiveChannelId,
+      aiSummary: {
+        runningCount,
+        schedulesLabel,
+        modelsLabel,
+        toolsCount: cur.toolsCount || 42,
+      },
+    });
+  } catch {
+    // ignore background summary error
+  }
+}
+
+/* ============================================================================
+ * Sidebar Channels Rendering & Inline Rename (`PATCH /api/agent-chat/rooms/:id`)
+ * ============================================================================ */
+function renderSidebarChannelRowHtml(room, state, spawned = false) {
+  const isChatView = state.currentView === 'agent-chat';
+  const isActive = isChatView && state.activeChannelId === room.id;
+  const isRenaming = sidebarRenamingRoomId === room.id;
+  const runningCount = Number(room.runningCount || 0);
+  const pendingCount = Number(room.pendingApprovalCount || 0);
+
+  if (isRenaming) {
+    return `
+      <div class="sidebar-channel-row is-editing ${spawned ? 'is-spawned' : ''}" data-channel-row="${esc(room.id)}">
+        <span class="ch-prefix">${spawned ? '✦#' : '#'}</span>
+        <input
+          type="text"
+          id="sidebarChannelRenameInput"
+          class="sidebar-channel-rename-input"
+          data-sidebar-rename-input="${esc(room.id)}"
+          maxlength="40"
+          value="${esc(sidebarRenamingDraft)}"
+          aria-label="修改频道名称"
+        />
+      </div>
+    `;
+  }
+
+  return `
+    <div
+      class="sidebar-channel-row ${isActive ? 'active' : ''} ${spawned ? 'is-spawned' : ''} ${room.archived ? 'is-archived' : ''}"
+      data-channel-row="${esc(room.id)}"
+    >
+      <button
+        type="button"
+        class="sidebar-channel-main"
+        data-select-sidebar-channel="${esc(room.id)}"
+        title="${esc(`${spawned ? '✦ ' : ''}# ${room.name}${room.topic ? ` · ${room.topic}` : ''}`)}"
+      >
+        <span class="ch-prefix-box">
+          ${spawned ? '<span class="ch-spawn-mark">✦</span>' : ''}
+          <span class="ch-hash">#</span>
+        </span>
+        <span class="ch-name" data-sidebar-ch-dbl="${esc(room.id)}" data-cur-name="${esc(room.name || '')}">${esc(room.name || '未命名频道')}</span>
+        ${room.pinned ? '<span class="ch-pin-mark" title="已置顶">📌</span>' : ''}
+        ${
+          runningCount > 0
+            ? `<span class="ch-live-pill" title="${runningCount} 个角色运行中"><span class="space-pulse-dot"></span><span>${runningCount}</span></span>`
+            : pendingCount > 0
+              ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
+              : ''
+        }
+      </button>
+      <button
+        type="button"
+        class="sidebar-channel-rename-btn"
+        data-sidebar-rename-btn="${esc(room.id)}"
+        data-cur-name="${esc(room.name || '')}"
+        title="重命名 #${esc(room.name || '')}"
+        aria-label="重命名频道"
+      >✎</button>
+    </div>
+  `;
+}
+
+function renderSidebarChannelsInnerHtml(state = store.get()) {
+  const allRooms = getEffectiveChannelsList(state);
+  const nonAssistant = allRooms.filter((r) => !isAssistantRoom(r));
+  const q = sidebarChannelQuery.trim().toLowerCase();
+
+  const sortChannels = (arr) =>
+    [...arr].sort((a, b) => {
+      if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+      const ta = Date.parse(a.updatedAt || '') || 0;
+      const tb = Date.parse(b.updatedAt || '') || 0;
+      return tb - ta;
+    });
+
+  const matchesQuery = (r) => {
+    if (!q) return true;
+    return (
+      String(r.name || '').toLowerCase().includes(q) ||
+      String(r.topic || r.description || '').toLowerCase().includes(q)
+    );
+  };
+
+  const activeRegular = sortChannels(
+    nonAssistant.filter((r) => !r.archived && !isSpawnedChannel(r) && matchesQuery(r))
+  );
+  const activeSpawned = sortChannels(
+    nonAssistant.filter((r) => !r.archived && isSpawnedChannel(r) && matchesQuery(r))
+  );
+  const archivedList = sortChannels(nonAssistant.filter((r) => Boolean(r.archived) && matchesQuery(r)));
+
+  const showFilter = nonAssistant.length > 3 || Boolean(sidebarChannelQuery);
+
+  let groupsHtml = '';
+  if (!activeRegular.length && !activeSpawned.length && !archivedList.length) {
+    groupsHtml = `<div class="sidebar-channels-empty">${q ? '无匹配频道' : '暂无 #频道，点击右上 + 新建'}</div>`;
+  } else {
+    if (activeRegular.length) {
+      groupsHtml += `
+        <div class="sidebar-ch-group">
+          <div class="sidebar-ch-subhead">常驻频道</div>
+          ${activeRegular.map((r) => renderSidebarChannelRowHtml(r, state, false)).join('')}
+        </div>
+      `;
+    }
+    if (activeSpawned.length) {
+      groupsHtml += `
+        <div class="sidebar-ch-group">
+          <div class="sidebar-ch-subhead is-spawn">✦ 助理派生</div>
+          ${activeSpawned.map((r) => renderSidebarChannelRowHtml(r, state, true)).join('')}
+        </div>
+      `;
+    }
+    if (archivedList.length) {
+      groupsHtml += `
+        <div class="sidebar-ch-group is-archived-group">
+          <button
+            type="button"
+            class="sidebar-archived-toggle"
+            id="btnToggleArchivedChannels"
+            aria-expanded="${String(sidebarArchivedExpanded)}"
+          >
+            <span>${sidebarArchivedExpanded ? '▾' : '▸'} 已归档 (${archivedList.length})</span>
+          </button>
+          ${
+            sidebarArchivedExpanded
+              ? `<div class="sidebar-archived-list">${archivedList
+                  .map((r) => renderSidebarChannelRowHtml(r, state, isSpawnedChannel(r)))
+                  .join('')}</div>`
+              : ''
+          }
+        </div>
+      `;
+    }
+  }
+
+  return `
+    ${
+      showFilter
+        ? `
+      <div class="sidebar-channel-filter-wrap">
+        <input
+          type="text"
+          id="sidebarChannelFilter"
+          class="sidebar-channel-filter"
+          placeholder="过滤 #频道…"
+          value="${esc(sidebarChannelQuery)}"
+          aria-label="过滤频道列表"
+        />
+      </div>
+    `
+        : ''
+    }
+    <div class="sidebar-channels-scroll" id="sidebarChannelsScroll">
+      ${groupsHtml}
+    </div>
+  `;
+}
+
+async function commitSidebarOrDrawerRename(roomId, rawNextName) {
+  const cleanName = String(rawNextName || '').trim();
+  const curRooms = getEffectiveChannelsList();
+  const existing = curRooms.find((r) => r.id === roomId);
+  if (!roomId || !cleanName || (existing && existing.name === cleanName)) {
+    sidebarRenamingRoomId = '';
+    sidebarRenamingDraft = '';
+    adEditingSpawnCardKey = '';
+    adEditingSpawnDraft = '';
+    refreshSidebarChannelsDom();
+    if (adOpen) renderAssistantDrawerStream();
+    return;
+  }
+  if (sidebarRenamingBusy) return;
+  sidebarRenamingBusy = true;
+  try {
+    const updated = await patchChannelRoom(roomId, { name: cleanName });
+    sidebarRenamingRoomId = '';
+    sidebarRenamingDraft = '';
+    adEditingSpawnCardKey = '';
+    adEditingSpawnDraft = '';
+    if (updated) {
+      const nextRooms = curRooms.map((r) => (r.id === updated.id ? { ...r, ...updated } : r));
+      if (!nextRooms.some((r) => r.id === updated.id)) nextRooms.push(updated);
+      adMessages = adMessages.map((m) =>
+        m?.spawnedChannel?.roomId === updated.id
+          ? { ...m, spawnedChannel: { ...m.spawnedChannel, name: updated.name } }
+          : m
+      );
+      store.set({ channelsList: nextRooms });
+      window.dispatchEvent(
+        new CustomEvent('homenet:channels-sync', {
+          detail: { rooms: nextRooms, room: updated, source: 'shell' },
+        })
+      );
+      toast(`已重命名频道为 #${updated.name}`, 'ok');
+    }
+    refreshSidebarChannelsDom();
+    if (adOpen) renderAssistantDrawerStream();
+  } catch (err) {
+    toast(err?.message || '重命名频道失败', 'danger');
+  } finally {
+    sidebarRenamingBusy = false;
+  }
+}
+
+function handleSelectChannelFromShell(roomId, { focusComposer = false, jumpMsgId = '' } = {}) {
+  if (!roomId) return;
+  const cur = store.get();
+  hideNavFloatTip();
+  hideRichTooltip();
+  document.getElementById('appShell')?.classList.remove('mobile-nav-open');
+  document.getElementById('sidebarScrim')?.classList.remove('open');
+
+  if (adOpen) {
+    closeAssistantDrawer();
+  }
+
+  if (cur.currentView === 'agent-chat') {
+    store.set({ activeChannelId: roomId });
+    window.dispatchEvent(
+      new CustomEvent('homenet:select-channel', {
+        detail: { roomId, focusComposer, jumpMsgId },
+      })
+    );
+  } else {
+    store.navigate('agent-chat', { roomId, focusComposer, jumpMsgId });
+  }
+}
+
+function bindSidebarChannelsEvents(host) {
+  if (!host) return;
+
+  const filterInput = host.querySelector('#sidebarChannelFilter');
+  if (filterInput) {
+    filterInput.addEventListener('input', (e) => {
+      const pos = e.target.selectionStart;
+      sidebarChannelQuery = e.target.value;
+      refreshSidebarChannelsDom({ focusFilterPos: pos });
+    });
+  }
+
+  host.querySelector('#btnToggleArchivedChannels')?.addEventListener('click', () => {
+    sidebarArchivedExpanded = !sidebarArchivedExpanded;
+    refreshSidebarChannelsDom();
+  });
+
+  host.querySelectorAll('[data-select-sidebar-channel]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const roomId = btn.getAttribute('data-select-sidebar-channel') || '';
+      handleSelectChannelFromShell(roomId);
+    });
+  });
+
+  const startSidebarRename = (roomId, curName) => {
+    if (!roomId || roomId === ASSISTANT_ROOM_ID) return;
+    sidebarRenamingRoomId = roomId;
+    sidebarRenamingDraft = curName || '';
+    refreshSidebarChannelsDom({ focusRenameInput: true });
+  };
+
+  host.querySelectorAll('[data-sidebar-rename-btn]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      startSidebarRename(
+        btn.getAttribute('data-sidebar-rename-btn') || '',
+        btn.getAttribute('data-cur-name') || ''
+      );
+    });
+  });
+
+  host.querySelectorAll('[data-sidebar-ch-dbl]').forEach((span) => {
+    span.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      startSidebarRename(
+        span.getAttribute('data-sidebar-ch-dbl') || '',
+        span.getAttribute('data-cur-name') || ''
+      );
+    });
+  });
+
+  const renameInput = host.querySelector('#sidebarChannelRenameInput');
+  if (renameInput) {
+    let committed = false;
+    const roomId = renameInput.getAttribute('data-sidebar-rename-input') || '';
+    renameInput.addEventListener('input', (e) => {
+      sidebarRenamingDraft = e.target.value;
+    });
+    renameInput.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (committed) return;
+        committed = true;
+        commitSidebarOrDrawerRename(roomId, renameInput.value);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        committed = true;
+        sidebarRenamingRoomId = '';
+        sidebarRenamingDraft = '';
+        refreshSidebarChannelsDom();
+      }
+    });
+    renameInput.addEventListener('blur', () => {
+      if (committed) return;
+      committed = true;
+      commitSidebarOrDrawerRename(roomId, renameInput.value);
+    });
+  }
+}
+
+function refreshSidebarChannelsDom({ focusFilterPos = null, focusRenameInput = false } = {}) {
+  const host = document.getElementById('sidebarChannelsDynamic');
+  if (!host) return;
+  const prevScroll = host.querySelector('#sidebarChannelsScroll')?.scrollTop ?? null;
+  host.innerHTML = renderSidebarChannelsInnerHtml(store.get());
+  bindSidebarChannelsEvents(host);
+  const nextScroll = host.querySelector('#sidebarChannelsScroll');
+  if (nextScroll && prevScroll !== null) {
+    nextScroll.scrollTop = prevScroll;
+  }
+  if (focusRenameInput) {
+    const inp = host.querySelector('#sidebarChannelRenameInput');
+    if (inp) {
+      inp.focus();
+      inp.select();
+    }
+  } else if (typeof focusFilterPos === 'number') {
+    const f = host.querySelector('#sidebarChannelFilter');
+    if (f) {
+      f.focus();
+      try {
+        f.setSelectionRange(focusFilterPos, focusFilterPos);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+/* ============================================================================
+ * Right Floating Forest Xiaohei Assistant Drawer (`#aiAssistantDrawer`)
+ * ============================================================================ */
+function isAssistantRunning() {
+  if (adSending) return true;
+  const aisRun = Number(store.get().aiSummary?.runningCount || 0);
+  if (aisRun > 0) return true;
+  return adMessages.some(
+    (m) =>
+      m.status === 'queued' ||
+      m.status === 'running' ||
+      Number(m.spawnedChannel?.runningCount || 0) > 0
+  );
+}
+
+function stopAssistantPolling() {
+  if (adPollTimer) {
+    clearTimeout(adPollTimer);
+    adPollTimer = null;
+  }
+}
+
+function checkAndHandleMutatedViews(payloadOrMsg, uniqueKey) {
+  if (!payloadOrMsg || !uniqueKey || adAppliedMutationKeys.has(uniqueKey)) return;
+  const candidates = [];
+  if (Array.isArray(payloadOrMsg.mutatedViews)) candidates.push(...payloadOrMsg.mutatedViews);
+  if (Array.isArray(payloadOrMsg.meta?.mutatedViews)) candidates.push(...payloadOrMsg.meta.mutatedViews);
+  if (Array.isArray(payloadOrMsg.message?.mutatedViews)) candidates.push(...payloadOrMsg.message.mutatedViews);
+  if (Array.isArray(payloadOrMsg.message?.meta?.mutatedViews)) {
+    candidates.push(...payloadOrMsg.message.meta.mutatedViews);
+  }
+  if (Array.isArray(payloadOrMsg.agentMessages)) {
+    for (const am of payloadOrMsg.agentMessages) {
+      if (Array.isArray(am?.mutatedViews)) candidates.push(...am.mutatedViews);
+      if (Array.isArray(am?.meta?.mutatedViews)) candidates.push(...am.meta.mutatedViews);
+    }
+  }
+  const mutated = [...new Set(candidates.filter(Boolean))];
+  if (mutated.length === 0) return;
+
+  adAppliedMutationKeys.add(uniqueKey);
+  if (!AI_SPACE_VIEWS.has(store.get().currentView)) {
+    refreshCurrentView().catch(() => {});
+  }
+  refreshOverview().catch(() => {});
+  toast('✦ 小黑已同步更新左侧页面数据', 'ok');
+}
+
+function syncSpawnedChannelsIntoGlobalStore(msgs = []) {
+  const curState = store.get();
+  let nextRooms = getEffectiveChannelsList(curState);
+  let touched = false;
+  let needBootRefresh = false;
+
+  for (const m of msgs) {
+    const sc = m?.spawnedChannel;
+    if (!sc || !sc.roomId) continue;
+    const idx = nextRooms.findIndex((r) => r.id === sc.roomId);
+    if (idx >= 0) {
+      const cur = nextRooms[idx];
+      const nextName = sc.name || cur.name;
+      const nextRun = sc.runningCount ?? cur.runningCount ?? 0;
+      const nextPend = sc.pendingApprovalCount ?? cur.pendingApprovalCount ?? 0;
+      const nextCnt = sc.messageCount ?? cur.messageCount ?? 0;
+      const nextPrev = sc.lastMessagePreview ?? cur.lastMessagePreview ?? '';
+      if (
+        cur.name !== nextName ||
+        cur.runningCount !== nextRun ||
+        cur.pendingApprovalCount !== nextPend ||
+        cur.messageCount !== nextCnt ||
+        cur.lastMessagePreview !== nextPrev
+      ) {
+        nextRooms[idx] = {
+          ...cur,
+          name: nextName,
+          runningCount: nextRun,
+          pendingApprovalCount: nextPend,
+          messageCount: nextCnt,
+          lastMessagePreview: nextPrev,
+        };
+        touched = true;
+      }
+    } else if (sc.exists !== false) {
+      nextRooms = [
+        ...nextRooms,
+        normalizeRoomContract({
+          id: sc.roomId,
+          name: sc.name || '协同频道',
+          topic: sc.reason || '主助理自动派生的多角色协同频道',
+          kind: 'channel',
+          origin: 'assistant_spawn',
+          parentRoomId: ASSISTANT_ROOM_ID,
+          spawnedByMsgId: m.id,
+          archived: Boolean(sc.archived),
+          members: Array.isArray(sc.memberRoleIds) ? sc.memberRoleIds : [],
+          runningCount: Number(sc.runningCount || 0),
+          pendingApprovalCount: Number(sc.pendingApprovalCount || 0),
+          messageCount: Number(sc.messageCount || 0),
+          lastMessagePreview: sc.lastMessagePreview || '',
+        }),
+      ];
+      touched = true;
+      needBootRefresh = true;
+    }
+  }
+
+  if (touched) {
+    const totalRunning = nextRooms.reduce((acc, r) => acc + Number(r.runningCount || 0), 0);
+    store.set({
+      channelsList: nextRooms,
+      aiSummary: {
+        ...(curState.aiSummary || {}),
+        runningCount: totalRunning,
+      },
+    });
+    window.dispatchEvent(
+      new CustomEvent('homenet:channels-sync', { detail: { rooms: nextRooms, source: 'drawer' } })
+    );
+  }
+  if (needBootRefresh) {
+    refreshAiSummaryQuietly();
+  }
+}
+
+async function ensureAssistantBootstrap() {
+  if (adBootstrapped && adRoles.length) return;
+  const data = await apiGet('/api/agent-chat/bootstrap');
+  adBootstrapped = true;
+  adRoles = Array.isArray(data?.roles) ? data.roles : [];
+  if (Array.isArray(data?.rooms)) {
+    store.set({
+      channelsList: normalizeRoomsList(data.rooms),
+      rolesList: adRoles,
+    });
+  }
+}
+
+async function fetchAssistantHistory({ silent = false, scrollBottom = false } = {}) {
+  if (!store.get().authenticated) return;
+  if (!silent) {
+    adLoadingHistory = true;
+    renderAssistantDrawerStream();
+  }
+  try {
+    await ensureAssistantBootstrap();
+    const data = await apiGet(`/api/agent-chat/rooms/${encodeURIComponent(ASSISTANT_ROOM_ID)}/messages`);
+    const nextMsgs = Array.isArray(data?.messages) ? data.messages : [];
+    const prevCount = adMessages.length;
+    adLoadingHistory = false;
+    adMessages = nextMsgs;
+
+    for (const m of nextMsgs) {
+      if (m.senderType === 'agent' && (m.status === 'completed' || m.status === 'approval_required')) {
+        checkAndHandleMutatedViews(m, `msg:${m.id}:${m.status}`);
+      }
+    }
+    syncSpawnedChannelsIntoGlobalStore(nextMsgs);
+    syncAssistantTriggerButton();
+
+    if (adOpen && !adEditingSpawnCardKey && !adImeComposing) {
+      renderAssistantDrawerStream({
+        scrollBottom: scrollBottom || nextMsgs.length > prevCount,
+        stickIfNearBottom: silent,
+      });
+    }
+  } catch (err) {
+    adLoadingHistory = false;
+    if (!silent && adOpen) {
+      renderAssistantDrawerStream();
+      toast(err?.message || '读取主助理对话历史失败', 'warn');
+    }
+  }
+}
+
+function scheduleAssistantPoll() {
+  stopAssistantPolling();
+  if (!store.get().authenticated || !adOpen) return;
+  const hasLiveWork = adMessages.some(
+    (m) =>
+      m.status === 'queued' ||
+      m.status === 'running' ||
+      Number(m.spawnedChannel?.runningCount || 0) > 0
+  );
+  const delay = hasLiveWork ? 1500 : 8000;
+  adPollTimer = setTimeout(async () => {
+    if (!adOpen) return;
+    await fetchAssistantHistory({ silent: true, scrollBottom: false });
+    scheduleAssistantPoll();
+  }, delay);
+}
+
+function syncAssistantTriggerButton() {
+  const btn = document.getElementById('btnTopbarAssistant');
+  if (!btn) return;
+  const running = isAssistantRunning();
+  btn.classList.toggle('active', adOpen);
+  btn.classList.toggle('is-running', running);
+}
+
+function renderAssistantChipsHtml(state) {
+  const chips = (QUICK_ASK_SCENARIO_CHIPS[state.currentView] || QUICK_ASK_SCENARIO_CHIPS.home).slice(0, 3);
+  const regularHtml = chips
+    .map(
+      (label) =>
+        `<button type="button" class="qa-chip" data-ad-chip="${esc(label)}">${esc(label)}</button>`
+    )
+    .join('');
+  return `${regularHtml}<button type="button" class="qa-chip is-spawn-chip" data-ad-multi-chip="1" title="自动新建独立 #频道 并唤醒多角色后台联合巡检">🤝 多角色联合巡检</button>`;
+}
+
+function renderAssistantMessageHtml(m, rMap) {
+  if (m.senderType === 'divider') {
+    return `
+      <div class="ac-divider" data-ad-msg-id="${esc(m.id)}">
+        <span class="ac-divider-pill">✨ ${esc(m.content || '上下文分段')}</span>
+      </div>
+    `;
+  }
+
+  const isUser = m.senderType === 'user';
+  if (isUser) {
+    const pageCtxLabel = m.pageContext?.enabled && m.pageContext?.label ? m.pageContext.label : '';
+    return `
+      <div class="qa-user-row" data-ad-msg-id="${esc(m.id)}">
+        ${pageCtxLabel ? `<span class="qa-ctx-mini">📍 ${esc(pageCtxLabel)}</span>` : ''}
+        <div class="qa-user-bubble">${esc(m.content || '')}</div>
+      </div>
+    `;
+  }
+
+  const role = rMap.get(m.roleId) || { id: m.roleId || 'chief', name: m.roleName || m.senderName || '小黑', avatar: m.roleId || 'chief' };
+  const roleName = m.roleName || m.senderName || role.name || '小黑';
+  const isRun = m.status === 'queued' || m.status === 'running';
+  const statusHtml = isRun
+    ? `<span class="ac-pill blue"><span class="ac-pulse"></span>思考执行中…</span>`
+    : m.status === 'failed'
+      ? `<span class="ac-pill danger">失败</span>`
+      : m.status === 'approval_required'
+        ? `<span class="ac-pill warn">待审批</span>`
+        : `<span class="mono" style="font-size:10px;color:var(--text-muted);">${esc(fmtClock(m.updatedAt || m.createdAt))}</span>`;
+
+  // Compact Thinking + Tool Steps Disclosure
+  const stepItems = [];
+  if (m.thinkingText) {
+    stepItems.push(`
+      <div class="ac-step-item">
+        <div style="font-weight:650;color:var(--indigo-text);">✦ 思考与路由</div>
+        <div>${esc(m.thinkingText).replace(/\n/g, '<br>')}</div>
+      </div>
+    `);
+  }
+  if (Array.isArray(m.traces) && m.traces.length) {
+    for (const tr of m.traces) {
+      const stCls = tr.status === 'running' ? 'blue' : tr.status === 'error' ? 'danger' : 'ok';
+      const stTxt = tr.status === 'running' ? '执行中…' : tr.status === 'error' ? '失败' : fmtElapsed(tr.durationMs) || '完成';
+      stepItems.push(`
+        <div class="ac-step-item">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+            <span class="mono" style="font-weight:650;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">⌘ ${esc(tr.name || tr.tool || 'tool')}</span>
+            <span class="ac-pill ${stCls} mono">${esc(stTxt)}</span>
+          </div>
+          ${tr.output ? `<pre class="ac-code">${esc(tr.output)}</pre>` : ''}
+        </div>
+      `);
+    }
+  }
+  let stepsHtml = '';
+  if (stepItems.length) {
+    const sid = `ad-steps-${m.id}`;
+    const isOpen = adOpenTraceIds.has(sid);
+    const toolCnt = Array.isArray(m.traces) ? m.traces.length : 0;
+    stepsHtml = `
+      <div class="ac-steps-wrap ${isOpen ? 'open' : ''}">
+        <button type="button" class="ac-steps-head" data-ad-toggle-trace="${esc(sid)}">
+          <span class="ac-trace-icon ${toolCnt ? 'tool' : 'think'}">${toolCnt ? '⌘' : '✦'}</span>
+          <span style="flex:1;">${esc(`${stepItems.length} 个步骤${toolCnt ? ` · ${toolCnt} 次工具调用` : ''}`)}</span>
+          <span class="ac-steps-arrow" style="font-size:10.5px;color:var(--text-muted);">${isOpen ? '▾' : '▸'}</span>
+        </button>
+        <div class="ac-steps-body"><div class="ac-steps-inner"><div class="ac-steps-timeline">${stepItems.join('')}</div></div></div>
+      </div>
+    `;
+  }
+
+  let approvalHtml = '';
+  if (m.approval) {
+    const ap = m.approval;
+    const stCls = ap.state === 'approved' ? 'approved' : ap.state === 'denied' ? 'denied' : '';
+    approvalHtml = `
+      <div class="ac-approval-card qa-approval-card ${stCls}">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-weight:700;font-size:11.5px;">
+          <span>${ap.state === 'approved' ? '✅ 已批准执行' : ap.state === 'denied' ? '⛔ 已拒绝' : '🛡️ 高危操作待确认'}</span>
+          <span class="ac-msg-model">${esc(ap.tool || 'dsh.task')}</span>
+        </div>
+        <div style="font-size:11.5px;color:var(--text-secondary);">${esc(ap.desc || ap.summary || '请确认是否放行该操作')}</div>
+        ${
+          ap.state === 'pending'
+            ? `
+          <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;">
+            <button type="button" class="ac-btn ok sm" data-ad-approve="${esc(m.id)}" data-ad-digest="${esc(ap.digest || '')}" data-decision="approve">✓ 批准</button>
+            <button type="button" class="ac-btn danger sm" data-ad-approve="${esc(m.id)}" data-ad-digest="${esc(ap.digest || '')}" data-decision="deny">拒绝</button>
+          </div>
+        `
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  const spawnedHtml = m.spawnedChannel
+    ? renderSpawnedChannelCardHtml(m.spawnedChannel, adRoles, {
+        editingKey: adEditingSpawnCardKey,
+        draftName: adEditingSpawnDraft,
+        cardKey: `drawer-${m.id}`,
+      })
+    : '';
+
+  return `
+    <div class="qa-agent-card" data-ad-msg-id="${esc(m.id)}">
+      <div class="qa-agent-head">
+        ${renderRoleAvatar(role, '')}
+        <div style="min-width:0;flex:1;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+          <strong style="font-size:12px;">${esc(roleName)}</strong>
+          ${m.modelUsed ? `<span class="ac-msg-model">${esc(shortModelName(m.modelUsed))}</span>` : ''}
+        </div>
+        ${statusHtml}
+      </div>
+      ${stepsHtml}
+      <div class="qa-agent-text ac-msg-text">${renderMarkdownLite(m.content || (isRun ? '小黑正在读取当前页面状态并执行指令…' : ''))}</div>
+      ${spawnedHtml}
+      ${approvalHtml}
+    </div>
+  `;
+}
+
+function renderAssistantDrawerStream({ scrollBottom = false, stickIfNearBottom = false } = {}) {
+  const streamEl = document.getElementById('adMessageStream');
+  if (!streamEl) return;
+
+  const wasNearBottom =
+    streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight <= 72;
+  const prevScrollTop = streamEl.scrollTop;
+
+  const state = store.get();
+  const activeItem = ALL_NAV_ITEMS.find((i) => i.id === state.currentView) || HOME_NAV_ITEM;
+
+  if (adLoadingHistory && !adMessages.length) {
+    streamEl.innerHTML = `<div class="qa-empty"><div class="qa-empty-desc">正在同步主助理小黑历史对话…</div></div>`;
+    return;
+  }
+
+  if (!adMessages.length) {
+    streamEl.innerHTML = `
+      <div class="qa-empty">
+        <div class="qa-empty-title">✦ AI 助理 · 小黑</div>
+        <div class="qa-empty-desc">已感知当前「${esc(activeItem.label)}」上下文。日常状态查询与写操作直接在此应答并无感刷新左侧页面；复杂任务将自动新建 <code>#频道</code> 拉起多角色后台协同！</div>
+      </div>
+    `;
+    return;
+  }
+
+  const rMap = new Map(adRoles.map((r) => [r.id, r]));
+  streamEl.innerHTML = adMessages.map((m) => renderAssistantMessageHtml(m, rMap)).join('');
+
+  if (scrollBottom || (stickIfNearBottom && wasNearBottom)) {
+    streamEl.scrollTop = streamEl.scrollHeight;
+  } else {
+    streamEl.scrollTop = prevScrollTop;
+  }
+
+  streamEl.querySelectorAll('[data-ad-toggle-trace]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sid = btn.getAttribute('data-ad-toggle-trace') || '';
+      const willOpen = !adOpenTraceIds.has(sid);
+      if (willOpen) adOpenTraceIds.add(sid);
+      else adOpenTraceIds.delete(sid);
+      btn.closest('.ac-steps-wrap')?.classList.toggle('open', willOpen);
+      const arrow = btn.querySelector('.ac-steps-arrow');
+      if (arrow) arrow.textContent = willOpen ? '▾' : '▸';
+    });
+  });
+
+  streamEl.querySelectorAll('[data-ad-approve]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const msgId = btn.getAttribute('data-ad-approve');
+      const decision = btn.getAttribute('data-decision') || 'approve';
+      const digest = btn.getAttribute('data-ad-digest') || '';
+      if (!msgId) return;
+      btn.disabled = true;
+      try {
+        const res = await apiPost(`/api/agent-chat/messages/${encodeURIComponent(msgId)}/approve`, {
+          decision,
+          scope: 'once',
+          ...(digest ? { digest } : {}),
+        });
+        toast(decision === 'approve' ? '已批准并执行操作' : '已拒绝该操作', 'info');
+        if (res?.message) {
+          adMessages = adMessages.map((m) => (m.id === msgId ? res.message : m));
+        }
+        if (decision === 'approve') {
+          checkAndHandleMutatedViews(res, `approve:${msgId}`);
+          if (!adAppliedMutationKeys.has(`approve:${msgId}`)) {
+            adAppliedMutationKeys.add(`approve:${msgId}`);
+            refreshCurrentView().catch(() => {});
+            refreshOverview().catch(() => {});
+            toast('✦ 小黑已同步更新当前页面', 'ok');
+          }
+        }
+        window.dispatchEvent(
+          new CustomEvent('homenet:assistant-messages-updated', { detail: { source: 'drawer' } })
+        );
+        renderAssistantDrawerStream();
+        scheduleAssistantPoll();
+      } catch (err) {
+        btn.disabled = false;
+        toast(err?.message || '审批操作失败', 'danger');
+      }
+    });
+  });
+
+  streamEl.querySelectorAll('[data-enter-spawn-channel]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const roomId = btn.getAttribute('data-enter-spawn-channel') || '';
+      if (roomId) {
+        handleSelectChannelFromShell(roomId);
+      }
+    });
+  });
+
+  const openDrawerSpawnRename = (cardKey, curName) => {
+    if (!cardKey) return;
+    adEditingSpawnCardKey = cardKey;
+    adEditingSpawnDraft = curName || '';
+    renderAssistantDrawerStream();
+    const inp = streamEl.querySelector(`[data-spawn-card-key="${CSS.escape(cardKey)}"][data-spawn-rename-input]`);
+    if (inp) {
+      inp.focus();
+      inp.select();
+    }
+  };
+
+  streamEl.querySelectorAll('[data-spawn-rename-btn]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openDrawerSpawnRename(
+        btn.getAttribute('data-spawn-card-key') || '',
+        btn.getAttribute('data-spawn-cur-name') || ''
+      );
+    });
+  });
+
+  streamEl.querySelectorAll('[data-spawn-title-dbl]').forEach((el) => {
+    el.addEventListener('dblclick', () => {
+      openDrawerSpawnRename(
+        el.getAttribute('data-spawn-card-key') || '',
+        el.getAttribute('data-spawn-cur-name') || ''
+      );
+    });
+  });
+
+  streamEl.querySelectorAll('[data-spawn-rename-input]').forEach((inp) => {
+    let committed = false;
+    const roomId = inp.getAttribute('data-spawn-rename-input') || '';
+    inp.addEventListener('input', (e) => {
+      adEditingSpawnDraft = e.target.value;
+    });
+    inp.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (committed) return;
+        committed = true;
+        commitSidebarOrDrawerRename(roomId, inp.value);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        committed = true;
+        adEditingSpawnCardKey = '';
+        adEditingSpawnDraft = '';
+        renderAssistantDrawerStream();
+      }
+    });
+    inp.addEventListener('blur', () => {
+      if (committed) return;
+      committed = true;
+      commitSidebarOrDrawerRename(roomId, inp.value);
+    });
+  });
+
+  streamEl.querySelectorAll('[data-ac-copy]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const text = btn.getAttribute('data-ac-copy') || '';
+      navigator.clipboard?.writeText?.(text).then(
+        () => toast('已复制到剪贴板', 'ok'),
+        () => toast('复制失败', 'warn')
+      );
+    });
+  });
+}
+
+function syncAssistantDrawerChrome(state) {
+  const drawer = document.getElementById('aiAssistantDrawer');
+  if (!drawer) return;
+  const activeItem = ALL_NAV_ITEMS.find((i) => i.id === state.currentView) || HOME_NAV_ITEM;
+  const ctxEnabled = Boolean(state.copilotContextAware);
+  const ctxBtn = document.getElementById('adBtnCtxToggle');
+  if (ctxBtn) {
+    ctxBtn.classList.toggle('enabled', ctxEnabled);
+    ctxBtn.textContent = ctxEnabled
+      ? `📍 当前页：${activeItem.label}`
+      : `📍 当前页：${activeItem.label} (已关)`;
+  }
+  const chipsBar = document.getElementById('adChipsBar');
+  if (chipsBar) {
+    chipsBar.innerHTML = renderAssistantChipsHtml(state);
+    bindAssistantChipEvents(chipsBar);
+  }
+  const forceBtn = document.getElementById('adBtnForceSpawn');
+  if (forceBtn) {
+    forceBtn.classList.toggle('active', adForceSpawn);
+    forceBtn.textContent = adForceSpawn ? '✓ 多角色建频道 (已开)' : '🤝 多角色建频道';
+  }
+  if (!adMessages.length && !adLoadingHistory) {
+    renderAssistantDrawerStream();
+  }
+}
+
+function bindAssistantChipEvents(chipsBar) {
+  chipsBar.querySelectorAll('[data-ad-chip]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const promptText = btn.getAttribute('data-ad-chip') || '';
+      const inputEl = document.getElementById('adInput');
+      if (promptText.endsWith('：') || promptText.endsWith(':')) {
+        adInputText = promptText;
+        if (inputEl) {
+          inputEl.value = promptText;
+          inputEl.focus();
+          inputEl.setSelectionRange(promptText.length, promptText.length);
+        }
+        return;
+      }
+      sendAssistantMessage({ overrideText: promptText });
+    });
+  });
+
+  chipsBar.querySelectorAll('[data-ad-multi-chip]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const state = store.get();
+      const activeItem = ALL_NAV_ITEMS.find((i) => i.id === state.currentView) || HOME_NAV_ITEM;
+      const promptText = `请针对当前「${activeItem.label}」关联的节点、网关、安全与资源状态执行多角色联合深度巡检，并输出交叉复核结论与优化建议。`;
+      sendAssistantMessage({ overrideText: promptText, explicitForceSpawn: true });
+    });
+  });
+}
+
+async function sendAssistantMessage({ overrideText = '', explicitForceSpawn = false } = {}) {
+  const inputEl = document.getElementById('adInput');
+  const text = String(overrideText || (inputEl ? inputEl.value : adInputText)).trim();
+  if (!text || adSending) return;
+
+  const state = store.get();
+  const activeItem = ALL_NAV_ITEMS.find((i) => i.id === state.currentView) || HOME_NAV_ITEM;
+  const ctxEnabled = Boolean(state.copilotContextAware);
+  const useForceSpawn = Boolean(explicitForceSpawn || adForceSpawn);
+
+  adSending = true;
+  if (!overrideText) {
+    adInputText = '';
+    if (inputEl) inputEl.value = '';
+  }
+  adForceSpawn = false;
+  syncAssistantDrawerChrome(state);
+
+  const sendBtn = document.getElementById('adBtnSend');
+  if (sendBtn) {
+    sendBtn.disabled = true;
+    sendBtn.textContent = '发送中…';
+  }
+
+  const tempUserMsg = {
+    id: `temp-u-${Date.now()}`,
+    senderType: 'user',
+    content: text,
+    pageContext: { view: state.currentView, label: activeItem.label, enabled: ctxEnabled },
+    createdAt: new Date().toISOString(),
+  };
+  const tempAgentMsg = {
+    id: `temp-a-${Date.now()}`,
+    senderType: 'agent',
+    roleId: 'chief',
+    roleName: '小黑',
+    status: 'running',
+    content: useForceSpawn ? '正在分析任务并拉起独立 #频道 组织多角色协同…' : '',
+    createdAt: new Date().toISOString(),
+  };
+  adMessages = [...adMessages, tempUserMsg, tempAgentMsg];
+  renderAssistantDrawerStream({ scrollBottom: true });
+  syncAssistantTriggerButton();
+
+  try {
+    await ensureAssistantBootstrap();
+    const res = await apiPost(
+      `/api/agent-chat/rooms/${encodeURIComponent(ASSISTANT_ROOM_ID)}/messages`,
+      {
+        content: text,
+        pageContext: {
+          view: state.currentView,
+          label: activeItem.label,
+          enabled: ctxEnabled,
+        },
+        ...(useForceSpawn ? { forceSpawnChannel: true } : {}),
+      }
+    );
+
+    checkAndHandleMutatedViews(res, `post:${res?.userMessage?.id || Date.now()}`);
+    const spawnedMsg = (Array.isArray(res?.agentMessages) ? res.agentMessages : []).find(
+      (am) => am?.spawnedChannel?.roomId
+    );
+    if (spawnedMsg?.spawnedChannel) {
+      syncSpawnedChannelsIntoGlobalStore([spawnedMsg]);
+      toast(`✦ 小黑已自动新建协同频道 #${spawnedMsg.spawnedChannel.name || '协同频道'}`, 'ok');
+    }
+
+    window.dispatchEvent(
+      new CustomEvent('homenet:assistant-messages-updated', { detail: { source: 'drawer' } })
+    );
+    await fetchAssistantHistory({ silent: true, scrollBottom: true });
+    scheduleAssistantPoll();
+    refreshAiSummaryQuietly();
+  } catch (err) {
+    adMessages = adMessages.filter((m) => m !== tempUserMsg && m !== tempAgentMsg);
+    if (!overrideText) {
+      adInputText = text;
+      if (inputEl) inputEl.value = text;
+    }
+    if (useForceSpawn && !explicitForceSpawn) adForceSpawn = true;
+    renderAssistantDrawerStream();
+    syncAssistantDrawerChrome(store.get());
+    toast(err?.message || '发送指令失败', 'danger');
+  } finally {
+    adSending = false;
+    const nextBtn = document.getElementById('adBtnSend');
+    if (nextBtn) {
+      nextBtn.disabled = false;
+      nextBtn.textContent = '发送';
+    }
+    syncAssistantTriggerButton();
+  }
+}
+
+function closeAssistantDrawer() {
+  adOpen = false;
+  adEditingSpawnCardKey = '';
+  stopAssistantPolling();
+  const drawer = document.getElementById('aiAssistantDrawer');
+  if (drawer) drawer.classList.remove('open');
+  if (store.get().copilotOpen) {
+    store.set({ copilotOpen: false });
+  }
+  syncAssistantTriggerButton();
+}
+
+function openAssistantDrawer() {
+  const state = store.get();
+  if (!state.authenticated) return;
+
+  // In Chat mode: switch directly to top-pinned `✦ 主助理 · 小黑` and focus composer (NO overlapping drawer!)
+  if (AI_SPACE_VIEWS.has(state.currentView) || state.navSpace === 'ai') {
+    handleSelectChannelFromShell(ASSISTANT_ROOM_ID, { focusComposer: true });
+    return;
+  }
+
+  adOpen = true;
+  store.set({ copilotOpen: true });
+  const drawer = document.getElementById('aiAssistantDrawer');
+  if (drawer) {
+    syncAssistantDrawerChrome(store.get());
+    drawer.classList.add('open');
+  }
+  syncAssistantTriggerButton();
+  fetchAssistantHistory({ silent: adMessages.length > 0, scrollBottom: adMessages.length === 0 }).then(() => {
+    if (adOpen) scheduleAssistantPoll();
+  });
+  requestAnimationFrame(() => {
+    document.getElementById('adInput')?.focus();
+  });
+}
+
+function toggleAssistantDrawer() {
+  const state = store.get();
+  if (!state.authenticated) return;
+  if (AI_SPACE_VIEWS.has(state.currentView) || state.navSpace === 'ai') {
+    handleSelectChannelFromShell(ASSISTANT_ROOM_ID, { focusComposer: true });
+    return;
+  }
+  if (adOpen) closeAssistantDrawer();
+  else openAssistantDrawer();
+}
+
+async function openSettings(options = {}) {
+  if (!store.get().authenticated) return;
+  try {
+    settingsModPromise = settingsModPromise || import('./views/settings.js?v=20261205v2');
+    const mod = await settingsModPromise;
+    if (typeof mod.openSettingsModal === 'function') {
+      mod.openSettingsModal(buildViewCtx(), options);
+    }
+  } catch (err) {
+    console.error('[app] failed to open settings modal:', err);
+    toast(err?.message || '打开系统设置失败', 'danger');
+  }
+}
+
+function closeSettings(immediate = true) {
+  if (!settingsModPromise) return;
+  settingsModPromise
+    .then((mod) => {
+      if (typeof mod.closeSettingsModal === 'function') {
+        mod.closeSettingsModal(immediate);
+      }
+    })
+    .catch(() => {});
+}
 
 function runCleanup(fn) {
   if (typeof fn === 'function') {
@@ -220,8 +1476,46 @@ function openCommandPalette() {
   if (!host) return;
 
   const isDark = getTheme() === 'dark';
+  const channelActions = getEffectiveChannelsList(state)
+    .filter((r) => !isAssistantRoom(r) && !r.archived)
+    .map((r) => ({
+      id: `ch:${r.id}`,
+      title: `进入频道 #${r.name}`,
+      sub: r.topic || (isSpawnedChannel(r) ? '✦ 主助理自动派生协同频道' : '多角色协作频道'),
+      tag: '# CHANNEL',
+      run: () => handleSelectChannelFromShell(r.id),
+    }));
 
   const actions = [
+    {
+      id: 'act:assistant-main',
+      title: '前往 ✦ 主助理 · 小黑',
+      sub: '打开 Chat 主助理 1v1 会话（与 Work 右侧悬浮栏互通）',
+      tag: '💬 CHAT',
+      run: () => handleSelectChannelFromShell(ASSISTANT_ROOM_ID, { focusComposer: true }),
+    },
+    {
+      id: 'act:assistant-drawer',
+      title: '唤醒 / 聚焦 AI 助理 · 小黑 (Ctrl+J)',
+      sub: '在 Work 页面滑出右侧悬浮助理边栏，或在 Chat 页面聚焦主助理',
+      tag: 'Ctrl J',
+      run: () => toggleAssistantDrawer(),
+    },
+    {
+      id: 'act:switch-chat',
+      title: '切换至 💬 Chat 协同模块',
+      sub: '进入主助理小黑、#频道 多角色工作空间与定时任务',
+      tag: 'MODE',
+      run: () => switchTopbarMode('chat'),
+    },
+    {
+      id: 'act:switch-work',
+      title: '切换至 🖥 Work 控制平面',
+      sub: '返回基础设施监控、门户、个人空间、网络与安全业务页',
+      tag: 'MODE',
+      run: () => switchTopbarMode('work'),
+    },
+    ...channelActions,
     ...ALL_NAV_ITEMS.map((item) => ({
       id: `nav:${item.id}`,
       title: `前往 ${item.label}`,
@@ -229,6 +1523,27 @@ function openCommandPalette() {
       tag: item.groupTitle || 'VIEW',
       run: () => store.navigate(item.id),
     })),
+    {
+      id: 'act:dsh-settings',
+      title: '配置 12 号机 DSH 连接与罗小黑角色池',
+      sub: '前往角色池与 MCP 管理 DSH Token、LiteLLM 密钥与 19 款栖序罗小黑角色外观',
+      tag: '💬 CHAT',
+      run: () => store.navigate('agent-settings', { section: 'dsh' }),
+    },
+    {
+      id: 'act:mcp-settings',
+      title: '打开 HomeNet MCP 42 工具授权与在线调试台',
+      sub: '管理分级授权令牌、12 号机 DSH 一键接入向导与 42 项全站工具在线试跑',
+      tag: '💬 CHAT',
+      run: () => store.navigate('agent-settings', { section: 'mcp' }),
+    },
+    {
+      id: 'act:settings',
+      title: '系统设置',
+      sub: '外观主题、订阅策略、管理员密码、OIDC/Webhook 与审计导出',
+      tag: 'SETTINGS',
+      run: () => openSettings(),
+    },
     {
       id: 'act:pve-hosts',
       title: '管理 PVE 主机连接与 API Token',
@@ -268,10 +1583,7 @@ function openCommandPalette() {
       title: '刷新当前视图与遥测数据',
       sub: '重新拉取当前模块实时状态',
       tag: 'ACTION',
-      run: () => {
-        renderedViewKey = null;
-        mountCurrentView(true);
-      },
+      run: () => refreshCurrentView(),
     },
     {
       id: 'act:logout',
@@ -290,7 +1602,7 @@ function openCommandPalette() {
       <div class="cmd-box" role="dialog" aria-modal="true" aria-label="Spotlight 快捷命令">
         <div class="cmd-input-row">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input id="cmdSearchInput" type="text" placeholder="搜索模块、服务、图标或操作…" aria-label="搜索模块、主题或快捷操作" autocomplete="off" />
+          <input id="cmdSearchInput" type="text" placeholder="搜索 #频道、Work 页面或快捷操作…" aria-label="搜索模块、频道或快捷操作" autocomplete="off" />
           <span class="kbd">ESC</span>
         </div>
         <div class="cmd-list" id="cmdList"></div>
@@ -374,6 +1686,23 @@ function openCommandPalette() {
   input?.focus();
 }
 
+function switchTopbarMode(targetMode) {
+  const cur = store.get();
+  hideNavFloatTip();
+  hideRichTooltip();
+  document.getElementById('appShell')?.classList.remove('mobile-nav-open');
+  document.getElementById('sidebarScrim')?.classList.remove('open');
+
+  if (targetMode === 'chat') {
+    if (adOpen) closeAssistantDrawer();
+    if (cur.navSpace !== 'ai' || !AI_SPACE_VIEWS.has(cur.currentView)) {
+      store.navigate(cur.lastAiView || 'agent-chat');
+    }
+  } else if (cur.navSpace !== 'infra' || AI_SPACE_VIEWS.has(cur.currentView)) {
+    store.navigate(cur.lastInfraView || 'home');
+  }
+}
+
 /* ============================================================================
  * Auth / Logout
  * ============================================================================ */
@@ -383,33 +1712,69 @@ async function handleLogout() {
   } catch {
     // ignore logout error
   }
+  stopAssistantPolling();
+  closeAssistantDrawer();
+  adMessages = [];
   closeDrawer(true);
   closeModal(true);
+  closeSettings(true);
   closeCommandPalette();
   hideRichTooltip();
   shellMounted = false;
   renderedViewKey = null;
   runCleanup(currentCleanup);
   currentCleanup = null;
-  store.set({ authenticated: false, user: null, overview: null });
+  store.set({ authenticated: false, user: null, overview: null, aiSummary: null, agentChatSummary: null });
   installUnifiedSelects();
   bootstrap();
 }
 
 /* ============================================================================
- * Shell Rendering (Floating iOS Liquid Glass 2-Level Sidebar + Floating Topbar)
+ * Shell Rendering (Single-Layer Chat / Work Sidebar + Topbar Switch + Right Drawer)
  * ============================================================================ */
+function resolveTopbarMeta(state) {
+  const isAiSpace = state.navSpace === 'ai';
+  if (state.currentView === 'agent-chat') {
+    const rooms = getEffectiveChannelsList(state);
+    const activeRoom = rooms.find((r) => r.id === state.activeChannelId);
+    if (!activeRoom || isAssistantRoom(activeRoom)) {
+      return {
+        groupTitle: '💬 Chat',
+        label: '✦ 主助理 · 小黑',
+        desc: '1v1 个人常驻助理 · 与 Work 右侧悬浮栏互通',
+      };
+    }
+    return {
+      groupTitle: isSpawnedChannel(activeRoom) ? '✦ 助理派生' : '💬 频道',
+      label: `# ${activeRoom.name}`,
+      desc: activeRoom.description || activeRoom.topic || '多角色协作频道',
+    };
+  }
+  const activeItem = ALL_NAV_ITEMS.find((i) => i.id === state.currentView) || HOME_NAV_ITEM;
+  return {
+    groupTitle: activeItem.groupTitle || (isAiSpace ? '💬 Chat' : 'Work · 主面板'),
+    label: activeItem.label,
+    desc: activeItem.desc || '',
+  };
+}
+
 function buildShellHtml(state) {
   const user = state.user || {};
   const username = user.username || 'admin';
-  const activeItem = ALL_NAV_ITEMS.find((i) => i.id === state.currentView) || HOME_NAV_ITEM;
+  const topMeta = resolveTopbarMeta(state);
+  const activeWorkItem = ALL_NAV_ITEMS.find((i) => i.id === state.currentView) || HOME_NAV_ITEM;
   const isDark = getTheme() === 'dark';
+  const isAiSpace = state.navSpace === 'ai';
+  const ctxEnabled = Boolean(state.copilotContextAware);
+  const isAssistantActive =
+    state.currentView === 'agent-chat' &&
+    (state.activeChannelId === ASSISTANT_ROOM_ID || !state.activeChannelId);
 
   return `
     <div class="app-shell ${state.sidebarCollapsed ? 'sidebar-collapsed' : ''}" id="appShell">
       <div class="sidebar-scrim" id="sidebarScrim"></div>
 
-      <aside class="sidebar" aria-label="主导航">
+      <aside class="sidebar ${isAiSpace ? 'is-chat-mode' : 'is-work-mode'}" aria-label="主导航">
         <div class="sidebar-head">
           <div class="brand">
             <span class="brand-mark" aria-hidden="true">
@@ -420,7 +1785,7 @@ function buildShellHtml(state) {
             </span>
             <div class="brand-title-col">
               <span class="brand-name">HOMENET HUB</span>
-              <span class="brand-sub">CONTROL PLANE</span>
+              <span class="brand-sub" id="sidebarBrandSub">${isAiSpace ? 'CHAT · MULTI-AGENT' : 'WORK · CONTROL PLANE'}</span>
             </div>
           </div>
           <button class="sidebar-collapse-btn" id="btnToggleSidebar" type="button" title="折叠/展开侧边栏" aria-label="折叠侧边栏">
@@ -428,63 +1793,154 @@ function buildShellHtml(state) {
           </button>
         </div>
 
-        <nav class="sidebar-nav" aria-label="功能分组导航">
-          <!-- Standalone Top-Level Home (No Submenu) -->
-          <button
-            type="button"
-            class="nav-home-solo ${state.currentView === 'home' ? 'active' : ''}"
-            data-nav-view="home"
-            title="首页"
-          >
-            <span class="nav-group-icon-box tone-blue">${HOME_NAV_ITEM.icon}</span>
-            <span class="nav-label">首页</span>
-            <span class="nav-badge" data-nav-badge="home" style="display:none;"></span>
-          </button>
+        <nav class="sidebar-nav" aria-label="模块导航">
+          <!-- Mode 1: Work (Infra Control Plane) -->
+          <div class="sidebar-space-pane ${isAiSpace ? 'is-hidden' : ''}" data-space-pane="infra">
+            <button
+              type="button"
+              class="nav-home-solo ${state.currentView === 'home' ? 'active' : ''}"
+              data-nav-view="home"
+              title="首页"
+            >
+              <span class="nav-group-icon-box tone-blue">${HOME_NAV_ITEM.icon}</span>
+              <span class="nav-label">首页</span>
+              <span class="nav-badge" data-nav-badge="home" style="display:none;"></span>
+            </button>
 
-          <!-- 4 Collapsible Level-1 Domain Groups with Indented Level-2 Rail -->
-          ${NAV_GROUPS.map((group) => {
-            const hasActive = group.items.some((i) => i.id === state.currentView);
-            const isCollapsed = Boolean(collapsedGroups[group.id]) && !hasActive;
-            return `
-              <div class="nav-group ${hasActive ? 'has-active' : ''} ${isCollapsed ? 'collapsed' : ''}" data-nav-group="${group.id}">
-                <button type="button" class="nav-group-trigger" data-toggle-group="${group.id}" aria-expanded="${String(!isCollapsed)}">
-                  <span class="nav-group-icon-box tone-${group.tone}">${group.icon}</span>
-                  <span class="nav-group-title">${esc(group.title)}</span>
-                  ${CHEVRON_SVG}
-                </button>
-                <div class="nav-sublist" style="max-height:${group.items.length * 42 + 12}px;">
-                  ${group.items
-                    .map(
-                      (item) => `
-                    <button
-                      type="button"
-                      class="nav-item ${item.id === state.currentView ? 'active' : ''}"
-                      data-nav-view="${item.id}"
-                      title="${esc(item.label)}"
-                    >
-                      ${item.icon}
-                      <span class="nav-label">${esc(item.label)}</span>
-                      <span class="nav-badge" data-nav-badge="${item.id}" style="display:none;"></span>
-                    </button>
-                  `
-                    )
-                    .join('')}
+            ${NAV_GROUPS.map((group) => {
+              const hasActive = group.items.some((i) => i.id === state.currentView);
+              const isCollapsed = Boolean(collapsedGroups[group.id]) && !hasActive;
+              return `
+                <div class="nav-group ${hasActive ? 'has-active' : ''} ${isCollapsed ? 'collapsed' : ''}" data-nav-group="${group.id}">
+                  <button type="button" class="nav-group-trigger" data-toggle-group="${group.id}" aria-expanded="${String(!isCollapsed)}">
+                    <span class="nav-group-icon-box tone-${group.tone}">${group.icon}</span>
+                    <span class="nav-group-title">${esc(group.title)}</span>
+                    ${CHEVRON_SVG}
+                  </button>
+                  <div class="nav-sublist" style="max-height:${group.items.length * 42 + 12}px;">
+                    ${group.items
+                      .map(
+                        (item) => `
+                      <button
+                        type="button"
+                        class="nav-item ${item.id === state.currentView ? 'active' : ''}"
+                        data-nav-view="${item.id}"
+                        title="${esc(item.label)}"
+                      >
+                        ${item.icon}
+                        <span class="nav-label">${esc(item.label)}</span>
+                        <span class="nav-badge" data-nav-badge="${item.id}" style="display:none;"></span>
+                      </button>
+                    `
+                      )
+                      .join('')}
+                  </div>
                 </div>
+              `;
+            }).join('')}
+          </div>
+
+          <!-- Mode 2: Single-Layer 💬 Chat Navigation (No Nested Room Column!) -->
+          <div class="sidebar-space-pane sidebar-chat-pane ${!isAiSpace ? 'is-hidden' : ''}" data-space-pane="ai">
+            <div class="sidebar-chat-core">
+              <button
+                type="button"
+                class="chat-core-item is-assistant-item ${isAssistantActive ? 'active' : ''}"
+                id="navChatAssistantMain"
+                title="✦ 主助理 · 小黑（1v1 个人常驻助理 · 与 Work 右侧悬浮栏互通）"
+              >
+                <span class="chat-core-avatar">
+                  ${renderRoleAvatar({ id: 'chief', name: '小黑', avatar: 'chief' }, '')}
+                </span>
+                <span class="chat-core-col">
+                  <span class="chat-core-title">✦ 主助理 · 小黑</span>
+                  <span class="chat-core-sub">1v1 常驻 · 与 Work 互通</span>
+                </span>
+                <span class="nav-badge" id="sidebarAssistantBadge" style="display:none;"></span>
+              </button>
+
+              <button
+                type="button"
+                class="chat-core-item ${state.currentView === 'agent-schedules' ? 'active' : ''}"
+                id="navChatSchedules"
+                data-nav-view="agent-schedules"
+                title="⏰ 定时任务 · Cron 与 12 机计划同步"
+              >
+                <span class="nav-group-icon-box tone-teal">${SCHED_ICON_SVG}</span>
+                <span class="chat-core-col">
+                  <span class="chat-core-title">⏰ 定时任务</span>
+                </span>
+                <span class="nav-badge" data-nav-badge="agent-schedules" style="display:none;"></span>
+              </button>
+            </div>
+
+            <div class="sidebar-channels-sec" id="sidebarChannelsSec">
+              <div class="sidebar-channels-head">
+                <span class="sidebar-channels-label">频道 · CHANNELS</span>
+                <button
+                  type="button"
+                  class="sidebar-new-channel-btn"
+                  id="btnSidebarNewChannel"
+                  title="新建 #频道"
+                  aria-label="新建频道"
+                >
+                  <span class="new-ch-plus">＋</span>
+                  <span class="new-ch-txt">新建</span>
+                </button>
               </div>
-            `;
-          }).join('')}
+              <div class="sidebar-channels-dynamic" id="sidebarChannelsDynamic">
+                ${renderSidebarChannelsInnerHtml(state)}
+              </div>
+            </div>
+          </div>
         </nav>
 
-        <div class="sidebar-foot">
-          <div class="sidebar-native-links">
-            <a class="sidebar-native-link" href="/native/pve/" target="_blank" rel="noopener noreferrer" title="打开 PVE 原生控制台">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-              <span class="native-link-text">原生 PVE</span>
+        <!-- Mode-Aware Sidebar Footer -->
+        <div class="sidebar-foot" id="sidebarFoot">
+          <div class="sidebar-foot-pane sidebar-native-links ${isAiSpace ? 'is-hidden' : ''}" data-foot-pane="infra">
+            <a
+              class="sidebar-native-link"
+              href="/native/pve/"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="打开 PVE 原生管理面板 (/native/pve/)"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m5 4 14 16M19 4 5 20"/></svg>
+              <span class="native-link-text">PVE 面板 ↗</span>
             </a>
-            <a class="sidebar-native-link" href="/native/openlucky/" target="_blank" rel="noopener noreferrer" title="打开 OpenLucky 原生控制台">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-              <span class="native-link-text">OpenLucky</span>
+            <a
+              class="sidebar-native-link"
+              href="/native/openlucky/"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="打开 OpenLucky 原生控制台 (/native/openlucky/)"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M2 12h20"/></svg>
+              <span class="native-link-text">OpenLucky ↗</span>
             </a>
+          </div>
+
+          <div class="sidebar-foot-pane sidebar-native-links ${!isAiSpace ? 'is-hidden' : ''}" data-foot-pane="ai">
+            <button
+              type="button"
+              class="sidebar-native-link sidebar-ai-foot-btn ${state.currentView === 'agent-usage' ? 'active' : ''}"
+              id="navFootUsage"
+              data-nav-view="agent-usage"
+              title="📊 模型与额度 (#/agent-usage)"
+            >
+              <span class="foot-emoji" aria-hidden="true">📊</span>
+              <span class="native-link-text">模型与额度</span>
+            </button>
+            <button
+              type="button"
+              class="sidebar-native-link sidebar-ai-foot-btn ${state.currentView === 'agent-settings' ? 'active' : ''}"
+              id="navFootSettings"
+              data-nav-view="agent-settings"
+              title="🤖 角色池与 MCP (#/agent-settings)"
+            >
+              <span class="foot-emoji" aria-hidden="true">🤖</span>
+              <span class="native-link-text">角色池与 MCP</span>
+            </button>
           </div>
         </div>
       </aside>
@@ -495,9 +1951,39 @@ function buildShellHtml(state) {
             <button class="mobile-menu-btn" id="btnMobileMenu" type="button" aria-label="打开导航菜单">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
             </button>
-            <span class="topbar-group-pill" id="topbarGroupPill">${esc(activeItem.groupTitle || '主面板')}</span>
-            <span class="topbar-page-title" id="topbarBreadcrumb">${esc(activeItem.label)}</span>
-            <span class="topbar-page-sub" id="topbarPageSub">${esc(activeItem.desc || '')}</span>
+
+            <!-- Primary Apple Liquid Glass Segmented Switcher: 💬 Chat | 🖥 Work -->
+            <div class="topbar-mode-switch" id="topbarModeSwitch" role="tablist" aria-label="主模块切换">
+              <button
+                type="button"
+                role="tab"
+                id="btnModeChat"
+                aria-selected="${String(isAiSpace)}"
+                class="topbar-mode-btn mode-chat ${isAiSpace ? 'active' : ''}"
+                data-mode-switch="chat"
+                title="进入 💬 Chat 多角色协同与主助理空间"
+              >
+                <span class="topbar-mode-ic" aria-hidden="true">💬</span>
+                <span>Chat</span>
+                <span class="topbar-mode-live-badge" id="topbarChatLiveBadge" style="display:none;"></span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="btnModeWork"
+                aria-selected="${String(!isAiSpace)}"
+                class="topbar-mode-btn mode-work ${!isAiSpace ? 'active' : ''}"
+                data-mode-switch="work"
+                title="返回 🖥 Work 基础设施控制平面"
+              >
+                <span class="topbar-mode-ic" aria-hidden="true">🖥</span>
+                <span>Work</span>
+              </button>
+            </div>
+
+            <span class="topbar-group-pill ${isAiSpace ? 'is-ai' : ''}" id="topbarGroupPill">${esc(topMeta.groupTitle)}</span>
+            <span class="topbar-page-title" id="topbarBreadcrumb">${esc(topMeta.label)}</span>
+            <span class="topbar-page-sub" id="topbarPageSub">${esc(topMeta.desc)}</span>
             ${state.app?.demoMode ? `<span class="badge badge-indigo mono">DEMO</span>` : ''}
           </div>
 
@@ -506,6 +1992,20 @@ function buildShellHtml(state) {
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
               <span class="cmd-trigger-label">搜索或跳转…</span>
               <span class="kbd">Ctrl K</span>
+            </button>
+
+            <!-- Forest Xiaohei AI Assistant Trigger (Ctrl+J) -->
+            <button
+              class="ai-assistant-trigger ${adOpen ? 'active' : ''}"
+              id="btnTopbarAssistant"
+              type="button"
+              title="森林小黑 · AI 助理 (Ctrl+J)"
+            >
+              <span class="ai-assistant-avatar-ring">
+                ${renderRoleAvatar({ id: 'chief', name: '小黑', avatar: 'chief' }, 'xs')}
+              </span>
+              <span class="ai-assistant-label">AI 助理</span>
+              <span class="kbd">Ctrl J</span>
             </button>
 
             <button class="theme-toggle-btn" id="btnTopbarTheme" type="button" title="一键切换明暗外观" aria-label="切换明暗主题">
@@ -523,13 +2023,67 @@ function buildShellHtml(state) {
                   <div class="user-dropdown-name">${esc(username)}</div>
                   <div class="user-dropdown-sub">${esc(user.role || 'admin')} · ${esc(user.authMethod || 'local')}</div>
                 </div>
-                <button class="dropdown-item" type="button" id="menuGoSettings">系统设置与外观</button>
+                <button class="dropdown-item" type="button" id="menuGoSettings">系统设置</button>
                 <button class="dropdown-item" type="button" id="menuForceRefresh">刷新当前模块</button>
                 <button class="dropdown-item danger" type="button" id="menuLogout">退出登录</button>
               </div>
             </div>
           </div>
         </header>
+
+        <!-- Right Floating Liquid Glass Forest Xiaohei Assistant Drawer (Work Mode) -->
+        <aside
+          class="ai-assistant-drawer ${adOpen ? 'open' : ''}"
+          id="aiAssistantDrawer"
+          role="complementary"
+          aria-label="AI 助理 · 小黑"
+        >
+          <div class="ad-head">
+            <div class="ad-head-left">
+              ${renderRoleAvatar({ id: 'chief', name: '小黑', avatar: 'chief' }, '')}
+              <div class="ad-head-meta">
+                <span class="ad-head-title">AI 助理 · 小黑</span>
+                <button
+                  type="button"
+                  class="qa-ctx-pill ${ctxEnabled ? 'enabled' : ''}"
+                  id="adBtnCtxToggle"
+                  title="点击切换是否附带左侧当前 Work 页面实时上下文"
+                >${esc(ctxEnabled ? `📍 当前页：${activeWorkItem.label}` : `📍 当前页：${activeWorkItem.label} (已关)`)}</button>
+              </div>
+            </div>
+            <div class="ad-head-right">
+              <button type="button" class="qa-expand-btn" id="adBtnOpenInChat" title="切入 Chat 模块查看完整主助理会话">在 Chat 打开 ↗</button>
+              <button type="button" class="qa-close-btn" id="adBtnClose" aria-label="收起 AI 助理边栏">✕</button>
+            </div>
+          </div>
+
+          <div class="qa-chips-bar ad-chips-bar" id="adChipsBar">
+            ${renderAssistantChipsHtml(state)}
+          </div>
+
+          <div class="ad-stream" id="adMessageStream"></div>
+
+          <div class="ad-foot">
+            <div class="ad-foot-bar">
+              <button
+                type="button"
+                class="ad-spawn-toggle ${adForceSpawn ? 'active' : ''}"
+                id="adBtnForceSpawn"
+                title="默认由小黑自动判断；点亮后本条消息强制新建 #频道 多角色后台协同"
+              >${adForceSpawn ? '✓ 多角色建频道 (已开)' : '🤝 多角色建频道'}</button>
+              <span class="ad-foot-hint mono">Enter 发送 · Shift+Enter 换行</span>
+            </div>
+            <div class="ad-input-row">
+              <textarea
+                id="adInput"
+                class="qa-input ad-textarea"
+                rows="2"
+                placeholder="边看边问小黑，复杂任务自动拉起 #频道 协同…"
+              >${esc(adInputText)}</textarea>
+              <button type="button" class="ac-btn primary sm" id="adBtnSend">发送</button>
+            </div>
+          </div>
+        </aside>
 
         <main class="view-host" id="viewHost"></main>
       </div>
@@ -543,20 +2097,98 @@ function updateShellChrome(state) {
 
   shell.classList.toggle('sidebar-collapsed', Boolean(state.sidebarCollapsed));
 
-  const activeItem = ALL_NAV_ITEMS.find((i) => i.id === state.currentView) || HOME_NAV_ITEM;
+  const isAiSpace = state.navSpace === 'ai';
+  const sidebarEl = shell.querySelector('.sidebar');
+  if (sidebarEl) {
+    sidebarEl.classList.toggle('is-chat-mode', isAiSpace);
+    sidebarEl.classList.toggle('is-work-mode', !isAiSpace);
+  }
+
+  const brandSub = document.getElementById('sidebarBrandSub');
+  if (brandSub) brandSub.textContent = isAiSpace ? 'CHAT · MULTI-AGENT' : 'WORK · CONTROL PLANE';
+
+  // Sync topbar 💬 Chat | 🖥 Work segmented switcher
+  shell.querySelectorAll('[data-mode-switch]').forEach((btn) => {
+    const mode = btn.getAttribute('data-mode-switch');
+    const active = (mode === 'chat' && isAiSpace) || (mode === 'work' && !isAiSpace);
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+
+  // Sync sidebar panes & footer panes
+  shell.querySelectorAll('[data-space-pane]').forEach((pane) => {
+    const sp = pane.getAttribute('data-space-pane');
+    const show = (sp === 'ai' && isAiSpace) || (sp === 'infra' && !isAiSpace);
+    pane.classList.toggle('is-hidden', !show);
+  });
+
+  shell.querySelectorAll('[data-foot-pane]').forEach((pane) => {
+    const fp = pane.getAttribute('data-foot-pane');
+    const show = (fp === 'ai' && isAiSpace) || (fp === 'infra' && !isAiSpace);
+    pane.classList.toggle('is-hidden', !show);
+  });
+
+  // Auto-collapse right assistant drawer whenever entering Chat mode
+  if ((AI_SPACE_VIEWS.has(state.currentView) || isAiSpace) && adOpen) {
+    closeAssistantDrawer();
+  } else if (adOpen) {
+    syncAssistantDrawerChrome(state);
+  }
+
+  // Topbar breadcrumbs
+  const topMeta = resolveTopbarMeta(state);
   const groupPill = document.getElementById('topbarGroupPill');
   const crumb = document.getElementById('topbarBreadcrumb');
   const sub = document.getElementById('topbarPageSub');
-  if (groupPill) groupPill.textContent = activeItem.groupTitle || '主面板';
-  if (crumb) crumb.textContent = activeItem.label;
-  if (sub) sub.textContent = activeItem.desc || '';
-  document.title = `${activeItem.label} · HomeNet Hub`;
+  if (groupPill) {
+    groupPill.textContent = topMeta.groupTitle;
+    groupPill.classList.toggle('is-ai', isAiSpace);
+  }
+  if (crumb) crumb.textContent = topMeta.label;
+  if (sub) sub.textContent = topMeta.desc;
+  document.title = `${topMeta.label} · HomeNet Hub`;
 
+  // Active nav buttons (Work views + Chat schedules / usage / settings)
   shell.querySelectorAll('[data-nav-view]').forEach((btn) => {
     btn.classList.toggle('active', btn.getAttribute('data-nav-view') === state.currentView);
   });
 
-  // Ensure active item's parent group is highlighted & expanded
+  // Assistant main item active state & live badge
+  const asstNavBtn = document.getElementById('navChatAssistantMain');
+  const isAsstActive =
+    state.currentView === 'agent-chat' &&
+    (state.activeChannelId === ASSISTANT_ROOM_ID || !state.activeChannelId);
+  if (asstNavBtn) {
+    asstNavBtn.classList.toggle('active', isAsstActive);
+  }
+
+  const rooms = getEffectiveChannelsList(state);
+  const asstRoom = rooms.find((r) => isAssistantRoom(r));
+  const asstBadge = document.getElementById('sidebarAssistantBadge');
+  if (asstBadge) {
+    const arRun = Number(asstRoom?.runningCount || 0);
+    const arPend = Number(asstRoom?.pendingApprovalCount || 0);
+    if (arRun > 0) {
+      asstBadge.textContent = `${arRun} 运行`;
+      asstBadge.style.display = '';
+    } else if (arPend > 0) {
+      asstBadge.textContent = `${arPend} 待批`;
+      asstBadge.style.display = '';
+    } else {
+      asstBadge.style.display = 'none';
+    }
+  }
+
+  // Refresh sidebar #channels list unless user is actively typing inside sidebar filter/rename input
+  const activeDomEl = document.activeElement;
+  const isEditingInSidebarChannels =
+    activeDomEl &&
+    (activeDomEl.id === 'sidebarChannelFilter' || activeDomEl.id === 'sidebarChannelRenameInput');
+  if (!isEditingInSidebarChannels) {
+    refreshSidebarChannelsDom();
+  }
+
+  // Ensure active item's parent group in Work space is highlighted & expanded
   shell.querySelectorAll('[data-nav-group]').forEach((groupEl) => {
     const gid = groupEl.getAttribute('data-nav-group');
     const grp = NAV_GROUPS.find((g) => g.id === gid);
@@ -585,6 +2217,31 @@ function updateShellChrome(state) {
   if (state.iconhubSummary?.total !== undefined) {
     setBadge('iconhub', String(state.iconhubSummary.total));
   }
+  if (state.personalNotesSummary?.total !== undefined) {
+    setBadge('notes', String(state.personalNotesSummary.total));
+  }
+
+  // Topbar 💬 Chat live pulse badge & schedules badge
+  const ais = state.aiSummary;
+  const topbarLiveBadge = document.getElementById('topbarChatLiveBadge');
+  const roomsRunningTotal = rooms.reduce((acc, r) => acc + Number(r.runningCount || 0), 0);
+  const runningCount = Math.max(
+    roomsRunningTotal,
+    Number(ais?.runningCount ?? state.agentChatSummary?.runningCount ?? 0)
+  );
+  if (topbarLiveBadge) {
+    if (runningCount > 0) {
+      topbarLiveBadge.innerHTML = `<span class="space-pulse-dot"></span><span>${esc(String(runningCount))}</span>`;
+      topbarLiveBadge.style.display = 'inline-flex';
+    } else {
+      topbarLiveBadge.innerHTML = '';
+      topbarLiveBadge.style.display = 'none';
+    }
+  }
+  if (ais?.schedulesLabel !== undefined) {
+    setBadge('agent-schedules', ais.schedulesLabel);
+  }
+  syncAssistantTriggerButton();
 
   const ov = state.overview;
   if (ov) {
@@ -610,7 +2267,6 @@ function updateShellChrome(state) {
     setBadge('openlucky', s.proxyTotal !== undefined ? `${s.proxyTotal}` : '');
     setBadge('pve', pveRunning !== null && pveTotal !== null && pveTotal > 0 ? `${pveRunning}/${pveTotal}` : '');
 
-    // Security & Anomaly Logs live hit-count badge + hover tip
     const logsBtn = shell.querySelector('[data-nav-view="logs"]');
     const logsBadge = shell.querySelector('[data-nav-badge="logs"]');
     if (logsBtn && logsBadge && s.anomalyHits24h !== undefined) {
@@ -688,12 +2344,24 @@ function mountShell(state) {
   const scrim = document.getElementById('sidebarScrim');
   const dropdown = document.getElementById('userDropdown');
   const topbar = document.getElementById('appTopbar');
+  const adDrawer = document.getElementById('aiAssistantDrawer');
+
+  if (shell) bindAvatarImageFallback(shell);
 
   const closeMobileNav = () => {
     shell?.classList.remove('mobile-nav-open');
     scrim?.classList.remove('open');
   };
 
+  // Topbar primary 💬 Chat | 🖥 Work segmented switcher
+  shell?.querySelectorAll('[data-mode-switch]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetMode = btn.getAttribute('data-mode-switch') === 'chat' ? 'chat' : 'work';
+      switchTopbarMode(targetMode);
+    });
+  });
+
+  // Work group collapse toggles
   shell?.querySelectorAll('[data-toggle-group]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const gid = btn.getAttribute('data-toggle-group');
@@ -707,6 +2375,7 @@ function mountShell(state) {
     });
   });
 
+  // Standard view navigation buttons (Work views + Chat schedules / usage / settings)
   shell?.querySelectorAll('[data-nav-view]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const target = btn.getAttribute('data-nav-view');
@@ -723,9 +2392,26 @@ function mountShell(state) {
     }
   });
 
+  // Chat sidebar: pinned `✦ 主助理 · 小黑` + `+ 新建` channel button + dynamic channels list
+  document.getElementById('navChatAssistantMain')?.addEventListener('click', () => {
+    handleSelectChannelFromShell(ASSISTANT_ROOM_ID);
+  });
+
+  document.getElementById('btnSidebarNewChannel')?.addEventListener('click', () => {
+    closeMobileNav();
+    const cur = store.get();
+    if (cur.currentView === 'agent-chat') {
+      window.dispatchEvent(new CustomEvent('homenet:open-new-channel'));
+    } else {
+      store.navigate('agent-chat', { openCreateChannel: true });
+    }
+  });
+
+  bindSidebarChannelsEvents(document.getElementById('sidebarChannelsDynamic'));
+
   document.getElementById('btnToggleSidebar')?.addEventListener('click', () => {
     const next = !store.get().sidebarCollapsed;
-    localStorage.setItem('homenet.sidebarCollapsed', next ? '1' : '0');
+    safeSetStorage('homenet.sidebarCollapsed', next ? '1' : '0');
     store.set({ sidebarCollapsed: next });
   });
 
@@ -739,6 +2425,66 @@ function mountShell(state) {
 
   document.getElementById('btnOpenCmdPalette')?.addEventListener('click', openCommandPalette);
 
+  // Right Floating Forest Xiaohei Assistant Drawer bindings
+  document.getElementById('btnTopbarAssistant')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleAssistantDrawer();
+  });
+
+  document.getElementById('adBtnClose')?.addEventListener('click', () => {
+    closeAssistantDrawer();
+  });
+
+  document.getElementById('adBtnCtxToggle')?.addEventListener('click', () => {
+    const next = !store.get().copilotContextAware;
+    safeSetStorage('homenet.copilotCtx', next ? '1' : '0');
+    store.set({ copilotContextAware: next });
+  });
+
+  document.getElementById('adBtnOpenInChat')?.addEventListener('click', () => {
+    const lastMsg = adMessages[adMessages.length - 1];
+    closeAssistantDrawer();
+    handleSelectChannelFromShell(ASSISTANT_ROOM_ID, {
+      jumpMsgId: lastMsg?.id && !String(lastMsg.id).startsWith('temp-') ? lastMsg.id : '',
+      focusComposer: true,
+    });
+  });
+
+  document.getElementById('adBtnForceSpawn')?.addEventListener('click', () => {
+    adForceSpawn = !adForceSpawn;
+    syncAssistantDrawerChrome(store.get());
+    document.getElementById('adInput')?.focus();
+  });
+
+  const chipsBar = document.getElementById('adChipsBar');
+  if (chipsBar) bindAssistantChipEvents(chipsBar);
+
+  if (adDrawer) {
+    adDrawer.addEventListener('compositionstart', () => {
+      adImeComposing = true;
+    });
+    adDrawer.addEventListener('compositionend', () => {
+      adImeComposing = false;
+    });
+  }
+
+  const adInput = document.getElementById('adInput');
+  adInput?.addEventListener('input', (e) => {
+    adInputText = e.target.value;
+  });
+  adInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeAssistantDrawer();
+    } else if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.isComposing || e.keyCode === 229 || adImeComposing) return;
+      e.preventDefault();
+      sendAssistantMessage();
+    }
+  });
+
+  document.getElementById('adBtnSend')?.addEventListener('click', () => sendAssistantMessage());
+
   document.getElementById('btnTopbarTheme')?.addEventListener('click', () => {
     const next = toggleTheme();
     toast(next === 'dark' ? '已切换至 Apple Graphite 深色模式' : '已切换至 Apple Porcelain 浅色模式', 'info');
@@ -751,6 +2497,7 @@ function mountShell(state) {
     userBtn.setAttribute('aria-expanded', String(isOpen));
   });
 
+  // Note: Clicking left Work workspace intentionally keeps #aiAssistantDrawer open!
   if (shellDocClickHandler) {
     document.removeEventListener('click', shellDocClickHandler);
   }
@@ -771,13 +2518,13 @@ function mountShell(state) {
 
   document.getElementById('menuGoSettings')?.addEventListener('click', () => {
     dropdown?.classList.remove('open');
-    store.navigate('settings');
+    userBtn?.setAttribute('aria-expanded', 'false');
+    openSettings();
   });
 
   document.getElementById('menuForceRefresh')?.addEventListener('click', () => {
     dropdown?.classList.remove('open');
-    renderedViewKey = null;
-    mountCurrentView(true);
+    refreshCurrentView();
   });
 
   document.getElementById('menuLogout')?.addEventListener('click', () => {
@@ -786,6 +2533,8 @@ function mountShell(state) {
   });
 
   syncThemeToggleButton();
+  syncAssistantTriggerButton();
+  renderAssistantDrawerStream();
   updateShellChrome(state);
 }
 
@@ -818,17 +2567,7 @@ async function mountCurrentView(force = false) {
       throw new Error(`视图模块 ${viewKey}.js 未导出 renderView`);
     }
 
-    const ctx = {
-      store,
-      navigate: (v, params) => store.navigate(v, params),
-      consumeRouteParams: () => store.consumeRouteParams(),
-      refreshAuth,
-      refreshOverview,
-      openCommandPalette,
-      getTheme,
-      applyTheme,
-      toggleTheme,
-    };
+    const ctx = buildViewCtx();
 
     const cleanup = await mod.renderView(viewHost, ctx);
     if (seq !== renderSeq) {
@@ -892,15 +2631,86 @@ async function bootstrap() {
     return;
   }
 
+  // Already authenticated: honor safe cross-subdomain ?next= redirect immediately
+  const rawNext = extractNextParam();
+  if (rawNext) {
+    let nextInfo = parseNextTarget(rawNext, { baseUrl: state.app?.baseUrl || '' });
+    if (nextInfo && nextInfo.isHttpsExternal && !nextInfo.sameRootValid) {
+      try {
+        const gw = await apiGet('/api/gateway/routes');
+        if (gw?.cookieDomain) {
+          nextInfo = parseNextTarget(rawNext, {
+            cookieDomain: gw.cookieDomain,
+            baseUrl: state.app?.baseUrl || '',
+          });
+        }
+      } catch {
+        // ignore gateway lookup error
+      }
+    }
+    if (
+      nextInfo &&
+      nextInfo.isHttpsExternal &&
+      nextInfo.sameRootValid &&
+      nextInfo.url !== window.location.href &&
+      nextInfo.host !== window.location.hostname.toLowerCase()
+    ) {
+      window.location.replace(nextInfo.url);
+      return;
+    }
+  }
+
   mountShell(state);
   await mountCurrentView(true);
 
-  if (state.currentView !== 'overview' && state.currentView !== 'home') {
+  if (pendingOpenSettings) {
+    pendingOpenSettings = false;
+    if (isSettingsHash(window.location.hash)) {
+      window.history.replaceState(null, '', `#/${store.get().currentView || 'home'}`);
+    }
+    openSettings();
+  }
+
+  if (state.currentView !== 'home') {
     refreshOverview().catch(() => {});
   }
+  refreshAiSummaryQuietly();
 }
 
 window.addEventListener('homenet:theme-change', syncThemeToggleButton);
+
+window.addEventListener('homenet:channels-sync', (e) => {
+  const detail = e?.detail || {};
+  if (detail.source === 'shell') return;
+  if (shellMounted) {
+    updateShellChrome(store.get());
+  }
+  if (adOpen && Array.isArray(detail.rooms)) {
+    const map = new Map(detail.rooms.map((r) => [r.id, r]));
+    let touched = false;
+    adMessages = adMessages.map((m) => {
+      const rid = m?.spawnedChannel?.roomId;
+      if (rid && map.has(rid)) {
+        const rm = map.get(rid);
+        if (m.spawnedChannel.name !== rm.name) {
+          touched = true;
+          return { ...m, spawnedChannel: { ...m.spawnedChannel, name: rm.name } };
+        }
+      }
+      return m;
+    });
+    if (touched && !adEditingSpawnCardKey) {
+      renderAssistantDrawerStream();
+    }
+  }
+});
+
+window.addEventListener('homenet:assistant-messages-updated', (e) => {
+  if (e?.detail?.source === 'drawer') return;
+  if (adOpen) {
+    fetchAssistantHistory({ silent: true, scrollBottom: true });
+  }
+});
 
 store.subscribe((nextState) => {
   if (nextState.authenticated && shellMounted) {
@@ -912,9 +2722,35 @@ store.subscribe((nextState) => {
 });
 
 window.addEventListener('hashchange', () => {
+  if (isSettingsHash(window.location.hash)) {
+    const stay = store.get().currentView || 'home';
+    window.history.replaceState(null, '', `#/${stay}`);
+    if (store.get().authenticated) {
+      openSettings();
+    } else {
+      pendingOpenSettings = true;
+    }
+    return;
+  }
   const target = normalizeViewName(window.location.hash || '');
-  if (VIEW_LOADERS[target] && store.get().currentView !== target) {
-    store.set({ currentView: target });
+  const cur = store.get();
+  if (VIEW_LOADERS[target] && cur.currentView !== target) {
+    const spacePatch = buildSpaceStateForView(target, cur);
+    store.set({ ...spacePatch, currentView: target });
+  }
+});
+
+window.addEventListener('homenet:open-settings', (e) => {
+  if (store.get().authenticated) {
+    openSettings(e?.detail || {});
+  } else {
+    pendingOpenSettings = true;
+  }
+});
+
+window.addEventListener('homenet:open-dsh-drawer', () => {
+  if (store.get().authenticated) {
+    store.navigate('agent-settings', { section: 'dsh' });
   }
 });
 
@@ -924,6 +2760,20 @@ window.addEventListener('keydown', (e) => {
     const host = document.getElementById('cmdPaletteHost');
     if (host && host.innerHTML.trim()) closeCommandPalette();
     else openCommandPalette();
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') {
+    e.preventDefault();
+    toggleAssistantDrawer();
+    return;
+  }
+  if (e.key === 'Escape' && adOpen) {
+    const hasOpenModal = Boolean(document.getElementById('modalHost')?.innerHTML.trim());
+    const hasOpenCmd = Boolean(document.getElementById('cmdPaletteHost')?.innerHTML.trim());
+    const hasOpenSysDrawer = Boolean(document.getElementById('drawerHost')?.innerHTML.trim());
+    if (!hasOpenModal && !hasOpenCmd && !hasOpenSysDrawer && !adEditingSpawnCardKey) {
+      closeAssistantDrawer();
+    }
   }
 });
 
@@ -934,8 +2784,11 @@ window.addEventListener('homenet:unauthorized', (e) => {
   if (!store.get().authenticated || unauthHandling) return;
   unauthHandling = true;
   toast('登录会话已失效，请重新验证身份', 'warn');
+  stopAssistantPolling();
+  closeAssistantDrawer();
   closeDrawer(true);
   closeModal(true);
+  closeSettings(true);
   closeCommandPalette();
   hideRichTooltip();
   shellMounted = false;

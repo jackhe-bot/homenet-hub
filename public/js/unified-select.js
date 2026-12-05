@@ -278,7 +278,8 @@ export function installUnifiedSelects() {
 
     const arrow = document.createElement('span');
     arrow.className = 'unified-select-arrow';
-    arrow.textContent = '⌄';
+    arrow.innerHTML =
+      '<svg viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true"><path d="M2.75 4.5L6 7.75L9.25 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     arrow.setAttribute('aria-hidden', 'true');
     trigger.append(arrow);
     wrap.append(trigger);
@@ -307,6 +308,18 @@ export function installUnifiedSelects() {
       }
     });
     select.addEventListener('change', sync);
+    select.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      trigger.focus();
+      open(select, trigger);
+    });
+    select.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      trigger.focus();
+      open(select, trigger);
+    });
     select.addEventListener('focus', () => trigger.focus());
     select.addEventListener('invalid', (e) => {
       e.preventDefault();
@@ -344,10 +357,23 @@ export function installUnifiedSelects() {
   });
 
   document.addEventListener('click', (e) => {
+    const lbl = e.target?.closest?.('label[for]');
+    if (lbl) {
+      const forId = lbl.getAttribute('for');
+      const targetEl = forId ? document.getElementById(forId) : null;
+      const ctrl = targetEl && targetEl.tagName === 'SELECT' ? controls.get(targetEl) : null;
+      if (ctrl) {
+        e.preventDefault();
+        ctrl.trigger.focus();
+        open(targetEl, ctrl.trigger);
+        return;
+      }
+    }
     if (current && !current.menu.contains(e.target) && !current.trigger.contains(e.target)) close();
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && current) {
+      e.preventDefault();
       const trigger = current.trigger;
       close();
       trigger.focus();

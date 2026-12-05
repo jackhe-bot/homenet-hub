@@ -7,11 +7,14 @@ ENV NODE_ENV=production \
     PORT=8787 \
     DATA_DIR=/app/data
 
-COPY package.json LICENSE ./
-COPY server ./server
-COPY public ./public
+RUN sed -i 's|https://dl-cdn.alpinelinux.org|https://mirrors.aliyun.com|g' /etc/apk/repositories \
+    && apk add --no-cache openssh-client \
+    && mkdir -p /app/data \
+    && chown -R node:node /app
 
-RUN apk add --no-cache openssh-client && mkdir -p /app/data && chown -R node:node /app
+COPY --chown=node:node package.json LICENSE ./
+COPY --chown=node:node server ./server
+COPY --chown=node:node public ./public
 
 USER node
 

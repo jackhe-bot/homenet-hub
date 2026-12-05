@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isValidHttpUrl } from '../http-utils.mjs';
 import { describeSite, siteError, validateSitePatch } from '../site-access.mjs';
+import { isIgnorableAccessLogAnomaly } from '../access-log-classification.mjs';
 
 const MAX_BACKUPS_RETAINED = 30;
 const AUTO_RENEW_COOLDOWN_MS = 12 * 3600 * 1000;
@@ -864,6 +865,10 @@ export class OpenLuckyAdapter {
         this._demoWebRules.push(item);
         created.push(this._normalizeWebRule(item));
       } else {
+        const rawOptions = { ...(rulePayload.options || {}) };
+        delete rawOptions.sso;
+        delete rawOptions.sso_enabled;
+        delete rawOptions.waf;
         const mergedOptions = {
           access_mode: 'both',
           connect_timeout: 10,
@@ -875,7 +880,7 @@ export class OpenLuckyAdapter {
           rewrite_location: false,
           tls_min: '1.2',
           upstream_version: 'auto',
-          ...(rulePayload.options || {}),
+          ...rawOptions,
           request_headers: {
             ...(rulePayload.options?.request_headers || {}),
             ...(rulePayload.requestHeaders || {}),
@@ -1111,11 +1116,17 @@ export class OpenLuckyAdapter {
       }
     }
 
+    delete incomingOptions.sso;
+    delete incomingOptions.sso_enabled;
+    delete incomingOptions.waf;
     const mergedOptions = {
       ...existingOptions,
       ...incomingOptions,
       request_headers: mergedReqHeaders,
     };
+    delete mergedOptions.sso;
+    delete mergedOptions.sso_enabled;
+    delete mergedOptions.waf;
 
     const fullPutBody = {
       ...(existing.revision !== undefined ? { revision: existing.revision } : {}),
@@ -1463,6 +1474,8 @@ export class OpenLuckyAdapter {
         const statusCode = Number(
           item.statusCode ?? item.status_code ?? item.status ?? item.resp_status ?? 0
         ) || 0;
+        // Normal WebSocket / HTTP Upgrade tunnel disconnects (e.g. Headscale /ts2021, /derp, Vaultwarden /notifications/hub)
+        if (statusCode === 101) continue;
         const errText = String(item.error || item.err || item.error_message || '').trim();
         const isFailed = Boolean(item.failed || item.is_error || errText);
         if (statusCode < 400 && !isFailed) continue;
@@ -1488,6 +1501,18 @@ export class OpenLuckyAdapter {
         );
         const upstream = String(item.upstream || item.target || item.backend || '').trim();
         const viaWaf = Boolean(item.viaWaf || item.via_waf);
+
+        if (
+          isIgnorableAccessLogAnomaly({
+            statusCode,
+            method,
+            path: reqPath,
+            viaWaf,
+            error: errText,
+          })
+        ) {
+          continue;
+        }
 
         const dedupeKey = String(
           item.dedupeKey ||

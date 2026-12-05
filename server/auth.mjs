@@ -18,16 +18,45 @@ const OIDC_TX_COOKIE_NAME = 'homenet_oidc_tx';
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const RATE_LIMIT_MAX_ATTEMPTS = 10;
 
+function isHostnameInCookieDomain(hostname, rawCookieDomain) {
+  const host = String(hostname || '').trim().toLowerCase().replace(/\.$/, '');
+  const baseDomain = String(rawCookieDomain || '').trim().toLowerCase().replace(/^\./, '').replace(/\.$/, '');
+  if (!host || !baseDomain || !baseDomain.includes('.')) return false;
+  if (/^\d+(?:\.\d+)+$/.test(baseDomain) || baseDomain.includes(':')) return false;
+  return host === baseDomain || host.endsWith(`.${baseDomain}`);
+}
+
 /**
- * Strictly sanitize local redirect target (`next` param) to prevent Open Redirect.
+ * Strictly sanitize redirect target (`next` param) to prevent Open Redirect.
+ * Allows same-origin relative paths, and when `cookieDomain` is provided,
+ * also allows `https://` URLs whose hostname strictly belongs to that domain or its subdomains.
  * Rejects protocol-relative URLs (`//evil.com`), backslash tricks (`/\evil.com`, `/%5cevil.com`),
- * absolute URLs (`https://evil.com`), and control characters.
+ * credentialed URLs, non-https external schemes (`javascript:`, `http:`), and control characters.
  */
-export function sanitizeNextPath(rawNext) {
+export function sanitizeNextPath(rawNext, options = {}) {
   if (typeof rawNext !== 'string') return '/';
   const trimmed = rawNext.trim();
-  if (!trimmed || !trimmed.startsWith('/')) return '/';
+  if (!trimmed) return '/';
   if (/[\x00-\x1f\x7f\\]/.test(trimmed)) return '/';
+
+  const cookieDomain =
+    typeof options === 'string'
+      ? options.trim()
+      : String(options?.cookieDomain || '').trim();
+
+  if (!trimmed.startsWith('/')) {
+    if (!cookieDomain) return '/';
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'https:') return '/';
+      if (parsed.username || parsed.password) return '/';
+      if (!isHostnameInCookieDomain(parsed.hostname, cookieDomain)) return '/';
+      return parsed.href;
+    } catch {
+      return '/';
+    }
+  }
+
   if (trimmed.startsWith('//')) return '/';
   if (/^\/[\\/]|^\/%2f|^\/%5c/i.test(trimmed)) return '/';
   try {
@@ -168,10 +197,12 @@ export class AuthManager {
 
   issueSessionCookie(req, res, session) {
     const secure = isSecureRequest(req, this.config.baseUrl);
+    const domain = this.config.auth?.cookieDomain || '';
     const cookie = serializeCookie(SESSION_COOKIE_NAME, session.token, {
       httpOnly: true,
       sameSite: 'Lax',
       path: '/',
+      ...(domain ? { domain } : {}),
       maxAge: this.config.sessionTtlHours * 3600,
       secure,
     });
@@ -180,14 +211,29 @@ export class AuthManager {
 
   clearSessionCookie(req, res) {
     const secure = isSecureRequest(req, this.config.baseUrl);
-    const cookie = serializeCookie(SESSION_COOKIE_NAME, '', {
-      httpOnly: true,
-      sameSite: 'Lax',
-      path: '/',
-      maxAge: 0,
-      secure,
-    });
-    appendSetCookie(res, cookie);
+    const domain = this.config.auth?.cookieDomain || '';
+    const cookies = [
+      serializeCookie(SESSION_COOKIE_NAME, '', {
+        httpOnly: true,
+        sameSite: 'Lax',
+        path: '/',
+        maxAge: 0,
+        secure,
+      }),
+    ];
+    if (domain) {
+      cookies.push(
+        serializeCookie(SESSION_COOKIE_NAME, '', {
+          httpOnly: true,
+          sameSite: 'Lax',
+          path: '/',
+          domain,
+          maxAge: 0,
+          secure,
+        })
+      );
+    }
+    appendSetCookie(res, cookies);
   }
 
   authenticateRequest(req) {
@@ -336,7 +382,9 @@ export class AuthManager {
         .update(codeVerifier)
         .digest('base64url');
 
-      const nextPath = sanitizeNextPath(reqUrl.searchParams.get('next') || '/');
+      const nextPath = sanitizeNextPath(reqUrl.searchParams.get('next') || '/', {
+        cookieDomain: this.config.auth?.cookieDomain,
+      });
 
       const txCookieVal = this._signTxPayload({
         state,
@@ -580,7 +628,11 @@ export class AuthManager {
         status: 'ok',
       });
 
-      return sendRedirect(res, sanitizeNextPath(tx.next), 302);
+      return sendRedirect(
+        res,
+        sanitizeNextPath(tx.next, { cookieDomain: this.config.auth?.cookieDomain }),
+        302
+      );
     } catch (err) {
       this.db.addAudit({
         actor: 'anonymous',

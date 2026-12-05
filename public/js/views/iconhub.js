@@ -13,6 +13,7 @@
 import { apiGet, apiPost, apiPut, apiDelete } from '../api.js';
 import {
   esc,
+  safeUrl,
   fmtBytes,
   toast,
   copyText,
@@ -20,6 +21,13 @@ import {
   closeModal,
   confirmAction,
 } from '../components.js';
+import {
+  normalizeDomainHost,
+  isBrokenIconRef,
+  extractIconSlugFromUrl,
+  findBestIconMatch,
+  syncGatewayRouteFields,
+} from '../hub-linkage.js';
 
 const LS_FAVORITES = 'homenet.iconhub.favorites';
 const LS_RECENT = 'homenet.iconhub.recent';
@@ -251,24 +259,474 @@ function attachImgFallbacks(rootEl) {
   });
 }
 
-function renderOriginalEmbed(hostEl, ctx) {
+/* ============================================================================
+ * Shared Service References & One-Click Binding Panel (Both Embed & Builtin Modes)
+ * ============================================================================ */
+function buildUnifiedServiceEntries(portalData, gatewayRoutes, icons) {
+  const services = Array.isArray(portalData?.services) ? portalData.services : [];
+  const gwList = Array.isArray(gatewayRoutes) ? gatewayRoutes : [];
+  const gwByHost = new Map();
+  for (const rt of gwList) {
+    const h = normalizeDomainHost(rt?.domain);
+    if (h) gwByHost.set(h, rt);
+  }
+
+  const entries = [];
+  const seenGwHosts = new Set();
+
+  for (const svc of services) {
+    const host = normalizeDomainHost(svc?.href);
+    const gw = host ? gwByHost.get(host) || null : null;
+    if (gw && host) seenGwHosts.add(host);
+
+    const effectiveIcon = svc.icon || gw?.icon || '';
+    const portalBroken = isBrokenIconRef(svc.icon, icons);
+    const gwBroken = gw ? isBrokenIconRef(gw.icon, icons) : false;
+    const broken = portalBroken || gwBroken;
+    const brokenSlug = portalBroken
+      ? extractIconSlugFromUrl(svc.icon)
+      : gwBroken
+        ? extractIconSlugFromUrl(gw.icon)
+        : '';
+
+    entries.push({
+      key: `svc:${svc.id}`,
+      name: svc.name || host || svc.id,
+      href: svc.href || '',
+      domain: host,
+      icon: effectiveIcon,
+      portalService: svc,
+      gatewayRoute: gw,
+      broken,
+      brokenSlug,
+    });
+  }
+
+  for (const rt of gwList) {
+    const host = normalizeDomainHost(rt?.domain);
+    if (!host || seenGwHosts.has(host)) continue;
+    const broken = isBrokenIconRef(rt.icon, icons);
+    entries.push({
+      key: `gw:${host}`,
+      name: rt.serviceName || host,
+      href: `https://${host}/`,
+      domain: host,
+      icon: rt.icon || '',
+      portalService: null,
+      gatewayRoute: rt,
+      broken,
+      brokenSlug: broken ? extractIconSlugFromUrl(rt.icon) : '',
+    });
+  }
+
+  return entries;
+}
+
+async function applyIconToServiceEntry(entry, nextIconUrl, { ctx, portalData }) {
+  const cleanIcon = nextIconUrl ? safeUrl(nextIconUrl, { allowRelative: true }) : '';
+  let updatedPortal = false;
+  let updatedGateway = false;
+
+  // Update Homepage service(s) if linked
+  if (entry.portalService || entry.domain) {
+    const latestPortal = portalData || (await apiGet('/api/portal'));
+    const services = Array.isArray(latestPortal?.services) ? latestPortal.services : [];
+    let touched = 0;
+    const nextServices = services.map((s) => {
+      const matchId = entry.portalService && s.id === entry.portalService.id;
+      const matchHost = !entry.portalService && entry.domain && normalizeDomainHost(s.href) === entry.domain;
+      if (matchId || matchHost) {
+        touched += 1;
+        return { ...s, icon: cleanIcon };
+      }
+      return s;
+    });
+    if (touched > 0) {
+      const saved = await apiPut('/api/portal', {
+        revision: latestPortal.revision,
+        groups: latestPortal.groups,
+        services: nextServices,
+      });
+      updatedPortal = true;
+      if (saved?.services && ctx?.store) {
+        ctx.store.set({ portalSummary: { total: saved.services.length } });
+      }
+    }
+  }
+
+  // Sync Gateway Route icon if linked
+  if (entry.gatewayRoute && entry.domain) {
+    await syncGatewayRouteFields(
+      entry.domain,
+      { icon: cleanIcon, onlyIfExists: true },
+      entry.gatewayRoute
+    );
+    updatedGateway = true;
+  }
+
+  return { updatedPortal, updatedGateway };
+}
+
+function createServiceLinkageController({ ctx, getIcons, onAfterBind }) {
+  let controllerDestroyed = false;
+  let slotEl = null;
+  let panelOpen = false;
+  let filterMode = 'all'; // all | broken | empty
+  let searchQ = '';
+  let loading = false;
+  let portalData = { revision: 0, groups: [], services: [] };
+  let gatewayRoutes = [];
+  let cachedIcons = [];
+
+  async function refresh({ prefetchedIcons = null } = {}) {
+    if (controllerDestroyed) return;
+    loading = true;
+    const [pRes, gRes, iRes] = await Promise.allSettled([
+      apiGet('/api/portal'),
+      apiGet('/api/gateway/routes'),
+      prefetchedIcons !== null ? Promise.resolve({ icons: prefetchedIcons }) : apiGet('/api/iconhub/icons'),
+    ]);
+    if (controllerDestroyed) return;
+    loading = false;
+
+    if (pRes.status === 'fulfilled' && pRes.value) {
+      portalData = pRes.value;
+    }
+    if (gRes.status === 'fulfilled' && Array.isArray(gRes.value?.routes)) {
+      gatewayRoutes = gRes.value.routes;
+    }
+    if (iRes.status === 'fulfilled' && Array.isArray(iRes.value?.icons)) {
+      cachedIcons = iRes.value.icons;
+    } else if (typeof getIcons === 'function') {
+      cachedIcons = getIcons() || [];
+    }
+    render();
+  }
+
+  function currentIcons() {
+    const live = typeof getIcons === 'function' ? getIcons() : null;
+    return Array.isArray(live) && live.length ? live : cachedIcons;
+  }
+
+  function openPickerModalForEntry(entry) {
+    const icons = currentIcons();
+    let q = '';
+
+    openModal({
+      title: `为「${entry.name}」绑定 IconHub 图标`,
+      subtitle: `${entry.domain || entry.href || '服务入口'} · 保存后同步更新 Homepage 与 Web 代理图标`,
+      width: 600,
+      contentHtml: `
+        <div class="hp-drawer-stack">
+          <input class="input" id="ihLinkPickSearch" type="text" placeholder="搜索图标名称、标识或分类…" autocomplete="off" />
+          <div class="icon-picker-grid" id="ihLinkPickGrid" style="max-height:320px;"></div>
+          <div class="hp-drawer-foot">
+            <button type="button" class="btn btn-ghost btn-sm" id="ihLinkPickClear">清除图标</button>
+            <button type="button" class="btn btn-tonal btn-sm" id="ihLinkPickCancel">取消</button>
+          </div>
+        </div>
+      `,
+      onMount(bodyEl, { close }) {
+        const searchEl = bodyEl.querySelector('#ihLinkPickSearch');
+        const gridEl = bodyEl.querySelector('#ihLinkPickGrid');
+
+        const doApply = async (nextUrl, iconName) => {
+          try {
+            const res = await applyIconToServiceEntry(entry, nextUrl, { ctx, portalData: null });
+            close();
+            const targets = [
+              res.updatedPortal ? 'Homepage' : '',
+              res.updatedGateway ? 'Web 代理' : '',
+            ].filter(Boolean);
+            toast(
+              nextUrl
+                ? `已将「${iconName || nextUrl}」绑定到「${entry.name}」${targets.length ? `（已同步 ${targets.join(' + ')}）` : ''}`
+                : `已清除「${entry.name}」的图标`,
+              'ok'
+            );
+            await refresh();
+            if (typeof onAfterBind === 'function') await onAfterBind();
+          } catch (err) {
+            toast(err?.message || '绑定图标失败', 'danger');
+          }
+        };
+
+        const draw = () => {
+          const kw = q.trim().toLowerCase();
+          const list = kw
+            ? icons.filter(
+                (ic) =>
+                  String(ic.name || '').toLowerCase().includes(kw) ||
+                  String(ic.slug || '').toLowerCase().includes(kw) ||
+                  String(ic.category || '').toLowerCase().includes(kw)
+              )
+            : icons;
+          if (!list.length) {
+            gridEl.innerHTML = `<div class="muted" style="grid-column:1/-1;text-align:center;padding:24px;">未找到匹配的图标</div>`;
+            return;
+          }
+          gridEl.innerHTML = list
+            .map((ic) => {
+              const src = safeUrl(ic.url, { allowRelative: true });
+              if (!src) return '';
+              const active = entry.icon === src || (ic.legacyUrl && entry.icon === ic.legacyUrl);
+              return `
+                <button type="button" class="icon-picker-btn ${active ? 'selected' : ''}" data-link-pick-url="${esc(src)}" data-link-pick-name="${esc(ic.name)}" title="${esc(ic.name)} (${esc(ic.url)})">
+                  <img src="${esc(src)}" alt="${esc(ic.name)}" loading="lazy" />
+                  <span>${esc(ic.name)}</span>
+                </button>
+              `;
+            })
+            .join('');
+
+          gridEl.querySelectorAll('[data-link-pick-url]').forEach((btn) => {
+            btn.addEventListener('click', () =>
+              doApply(btn.getAttribute('data-link-pick-url') || '', btn.getAttribute('data-link-pick-name') || '')
+            );
+          });
+        };
+
+        searchEl?.addEventListener('input', () => {
+          q = searchEl.value;
+          draw();
+        });
+        bodyEl.querySelector('#ihLinkPickClear')?.addEventListener('click', () => doApply('', ''));
+        bodyEl.querySelector('#ihLinkPickCancel')?.addEventListener('click', () => close());
+
+        draw();
+        searchEl?.focus();
+      },
+    });
+  }
+
+  function render() {
+    if (controllerDestroyed || !slotEl) return;
+    const icons = currentIcons();
+    const entries = buildUnifiedServiceEntries(portalData, gatewayRoutes, icons);
+    const brokenEntries = entries.filter((e) => e.broken);
+    const emptyEntries = entries.filter((e) => !e.icon);
+    const portalCount = Array.isArray(portalData?.services) ? portalData.services.length : 0;
+    const gwCount = gatewayRoutes.length;
+
+    const kw = searchQ.trim().toLowerCase();
+    const visibleEntries = entries.filter((e) => {
+      if (filterMode === 'broken' && !e.broken) return false;
+      if (filterMode === 'empty' && e.icon) return false;
+      if (!kw) return true;
+      return (
+        String(e.name || '').toLowerCase().includes(kw) ||
+        String(e.domain || '').toLowerCase().includes(kw) ||
+        String(e.href || '').toLowerCase().includes(kw) ||
+        String(e.icon || '').toLowerCase().includes(kw)
+      );
+    });
+
+    const brokenSummaryNames = brokenEntries
+      .slice(0, 3)
+      .map((e) => `${e.name} (/i/${e.brokenSlug || '?'})`)
+      .join('、');
+
+    slotEl.innerHTML = `
+      <section class="ih-linkage-wrap" aria-label="服务引用与一键绑定">
+        ${
+          brokenEntries.length > 0
+            ? `<div class="ih-broken-alert" role="alert">
+                <div class="ih-broken-alert-left">
+                  <span class="ih-broken-alert-badge">⚠️ 失效图标引用 ${brokenEntries.length} 处</span>
+                  <span class="ih-broken-alert-text">检测到服务引用了不存在的图标：${esc(brokenSummaryNames)}${brokenEntries.length > 3 ? ` 等 ${brokenEntries.length} 项` : ''}</span>
+                </div>
+                <div class="ih-broken-alert-actions">
+                  <button type="button" class="btn btn-primary btn-sm" id="ihBrokenFixBtn">一键修复替换</button>
+                </div>
+              </div>`
+            : ''
+        }
+
+        <div class="ih-linkage-bar">
+          <div class="ih-linkage-bar-left">
+            <span class="ih-linkage-title">服务引用与一键绑定</span>
+            <span class="badge badge-neutral mono">Homepage ${portalCount}</span>
+            <span class="badge badge-neutral mono">Web 代理 ${gwCount}</span>
+            ${
+              brokenEntries.length > 0
+                ? `<span class="badge badge-danger mono">失效 ${brokenEntries.length}</span>`
+                : `<span class="badge badge-ok">引用正常</span>`
+            }
+          </div>
+          <div class="ih-linkage-bar-right">
+            <button type="button" class="btn btn-ghost btn-sm" id="ihLinkRefreshBtn" ${loading ? 'disabled' : ''}>↻ 刷新引用</button>
+            <button type="button" class="btn btn-tonal btn-sm" id="ihLinkToggleBtn" aria-expanded="${panelOpen ? 'true' : 'false'}">
+              ${panelOpen ? '收起服务列表 ▴' : '展开服务绑定 ▾'}
+            </button>
+          </div>
+        </div>
+
+        <div class="ih-linkage-panel" id="ihLinkPanel" ${panelOpen ? '' : 'hidden'}>
+          <div class="ih-linkage-toolbar">
+            <input type="text" class="input" id="ihLinkSearchInput" value="${esc(searchQ)}" placeholder="筛选服务名称、域名或图标路径…" style="flex:1;min-width:180px;height:32px;" />
+            <div class="ios-segmented" role="tablist" aria-label="服务筛选">
+              <button type="button" class="ios-seg-btn ${filterMode === 'all' ? 'active' : ''}" data-link-filter="all">全部 (${entries.length})</button>
+              <button type="button" class="ios-seg-btn ${filterMode === 'broken' ? 'active' : ''}" data-link-filter="broken">失效引用 (${brokenEntries.length})</button>
+              <button type="button" class="ios-seg-btn ${filterMode === 'empty' ? 'active' : ''}" data-link-filter="empty">未设图标 (${emptyEntries.length})</button>
+            </div>
+          </div>
+
+          <div class="ih-linkage-grid">
+            ${
+              visibleEntries.length
+                ? visibleEntries
+                    .map((entry) => {
+                      const safeIcon = safeUrl(entry.icon, { allowRelative: true });
+                      const suggested = entry.broken || !entry.icon
+                        ? findBestIconMatch(icons, { name: entry.name, domain: entry.domain })
+                        : null;
+                      return `
+                        <div class="ih-link-svc-card ${entry.broken ? 'is-broken' : ''}">
+                          <div class="ih-link-svc-thumb">
+                            ${
+                              safeIcon && !entry.broken
+                                ? `<img src="${esc(safeIcon)}" alt="${esc(entry.name)}" data-ih-img="1" /><span class="ih-img-fallback" data-ih-fallback="1" hidden>${esc(formatMonogram(entry.name, entry.domain))}</span>`
+                                : entry.broken
+                                  ? `<span class="ih-img-fallback is-broken" title="失效图标：${esc(entry.icon)}">!</span>`
+                                  : `<span class="ih-img-fallback">${esc(formatMonogram(entry.name, entry.domain))}</span>`
+                            }
+                          </div>
+                          <div class="ih-link-svc-info">
+                            <div class="ih-link-svc-head">
+                              <span class="ih-link-svc-name" title="${esc(entry.name)}">${esc(entry.name)}</span>
+                              ${entry.portalService ? `<span class="ih-mini-tag tone-ref">Homepage</span>` : ''}
+                              ${entry.gatewayRoute ? `<span class="ih-mini-tag tone-custom">Web 代理</span>` : ''}
+                              ${entry.broken ? `<span class="ih-mini-tag tone-danger">失效</span>` : ''}
+                            </div>
+                            <div class="ih-link-svc-sub mono" title="${esc(entry.href)}">
+                              ${esc(entry.domain || entry.href || '—')} · ${esc(entry.icon || '未设图标')}
+                            </div>
+                          </div>
+                          <div class="ih-link-svc-actions">
+                            ${
+                              suggested && suggested.url
+                                ? `<button type="button" class="btn btn-tonal btn-sm" data-quick-fix-key="${esc(entry.key)}" data-quick-fix-url="${esc(suggested.url)}" data-quick-fix-name="${esc(suggested.name)}" title="一键替换为匹配图标「${esc(suggested.name)}」">推荐：${esc(suggested.name)}</button>`
+                                : ''
+                            }
+                            <button type="button" class="btn btn-primary btn-sm" data-open-bind-key="${esc(entry.key)}">选图绑定</button>
+                          </div>
+                        </div>
+                      `;
+                    })
+                    .join('')
+                : `<div class="muted" style="grid-column:1/-1;text-align:center;padding:18px;font-size:12.5px;">当前筛选下暂无服务条目</div>`
+            }
+          </div>
+        </div>
+      </section>
+    `;
+
+    attachImgFallbacks(slotEl);
+
+    const entryByKey = new Map(entries.map((e) => [e.key, e]));
+
+    slotEl.querySelector('#ihLinkToggleBtn')?.addEventListener('click', () => {
+      panelOpen = !panelOpen;
+      render();
+    });
+
+    slotEl.querySelector('#ihLinkRefreshBtn')?.addEventListener('click', () => refresh());
+
+    slotEl.querySelector('#ihBrokenFixBtn')?.addEventListener('click', () => {
+      panelOpen = true;
+      filterMode = 'broken';
+      render();
+      if (brokenEntries.length === 1) {
+        openPickerModalForEntry(brokenEntries[0]);
+      }
+    });
+
+    slotEl.querySelector('#ihLinkSearchInput')?.addEventListener('input', (e) => {
+      searchQ = e.target.value;
+      render();
+      const inp = slotEl?.querySelector('#ihLinkSearchInput');
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      }
+    });
+
+    slotEl.querySelectorAll('[data-link-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        filterMode = btn.getAttribute('data-link-filter') || 'all';
+        render();
+      });
+    });
+
+    slotEl.querySelectorAll('[data-open-bind-key]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const entry = entryByKey.get(btn.getAttribute('data-open-bind-key'));
+        if (entry) openPickerModalForEntry(entry);
+      });
+    });
+
+    slotEl.querySelectorAll('[data-quick-fix-key]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const entry = entryByKey.get(btn.getAttribute('data-quick-fix-key'));
+        const fixUrl = btn.getAttribute('data-quick-fix-url') || '';
+        const fixName = btn.getAttribute('data-quick-fix-name') || '';
+        if (!entry || !fixUrl) return;
+        btn.disabled = true;
+        try {
+          await applyIconToServiceEntry(entry, fixUrl, { ctx, portalData: null });
+          toast(`已将「${entry.name}」的图标修复为「${fixName}」`, 'ok');
+          await refresh();
+          if (typeof onAfterBind === 'function') await onAfterBind();
+        } catch (err) {
+          btn.disabled = false;
+          toast(err?.message || '修复失败', 'danger');
+        }
+      });
+    });
+  }
+
+  return {
+    mount(el) {
+      slotEl = el;
+      render();
+    },
+    refresh,
+    destroy() {
+      controllerDestroyed = true;
+      slotEl = null;
+    },
+  };
+}
+
+function renderOriginalEmbed(hostEl, ctx, initialRes) {
   let embedDestroyed = false;
   let refreshingSummary = false;
+  let latestIcons = Array.isArray(initialRes?.icons) ? initialRes.icons : [];
 
   hostEl.innerHTML = `
-    <div
-      class="ih-embed-shell"
-      style="position:relative;width:100%;height:calc(100vh - 106px);min-height:620px;border-radius:22px;overflow:hidden;border:1px solid var(--ios-divider, var(--border));background:var(--ios-surface, var(--bg-card));box-shadow:var(--shadow-card);"
-    >
-      <iframe
-        id="ihOriginalFrame"
-        class="ih-embed-frame"
-        src="/iconhub-embed/"
-        title="IconHub 图标工作台"
-        style="display:block;width:100%;height:100%;min-height:620px;border:0;border-radius:22px;overflow:hidden;background:transparent;"
-      ></iframe>
+    <div class="ih-embed-page">
+      <div id="ihEmbedLinkageSlot"></div>
+      <div
+        class="ih-embed-shell"
+        style="position:relative;width:100%;flex:1 1 auto;min-height:calc(100vh - 176px);border-radius:22px;overflow:hidden;border:1px solid var(--ios-divider, var(--border));background:var(--ios-surface, var(--bg-card));box-shadow:var(--shadow-card);"
+      >
+        <iframe
+          id="ihOriginalFrame"
+          class="ih-embed-frame"
+          src="/iconhub-embed/"
+          title="IconHub 图标工作台"
+          style="position:absolute;inset:0;display:block;width:100%;height:100%;border:0;border-radius:22px;overflow:hidden;background:transparent;"
+        ></iframe>
+      </div>
     </div>
   `;
+
+  const linkageCtrl = createServiceLinkageController({
+    ctx,
+    getIcons: () => latestIcons,
+  });
+  linkageCtrl.mount(hostEl.querySelector('#ihEmbedLinkageSlot'));
+  linkageCtrl.refresh({ prefetchedIcons: latestIcons });
 
   const frame = hostEl.querySelector('#ihOriginalFrame');
 
@@ -306,7 +764,9 @@ function renderOriginalEmbed(hostEl, ctx) {
     try {
       const latest = await apiGet('/api/iconhub/icons');
       if (!embedDestroyed && latest) {
+        latestIcons = Array.isArray(latest.icons) ? latest.icons : [];
         ctx.store.set({ iconhubSummary: { total: latest.total || 0 } });
+        linkageCtrl.refresh({ prefetchedIcons: latestIcons });
       }
     } catch {
       // ignore silent background refresh errors
@@ -319,6 +779,7 @@ function renderOriginalEmbed(hostEl, ctx) {
 
   return () => {
     embedDestroyed = true;
+    linkageCtrl.destroy();
     themeObserver.disconnect();
     window.removeEventListener('message', onFrameMessage);
     frame?.removeEventListener('load', syncThemeToFrame);
@@ -330,7 +791,7 @@ export async function renderView(hostEl, ctx) {
   ctx.store.set({ iconhubSummary: { total: initialRes?.total || 0 } });
 
   if (initialRes?.engine === 'iconhub-original') {
-    return renderOriginalEmbed(hostEl, ctx);
+    return renderOriginalEmbed(hostEl, ctx, initialRes);
   }
 
   let destroyed = false;
@@ -338,6 +799,14 @@ export async function renderView(hostEl, ctx) {
   let activeModalCleanup = null;
 
   let data = { icons: [], categories: [], total: 0, customCount: 0, builtinCount: 0 };
+
+  const linkageCtrl = createServiceLinkageController({
+    ctx,
+    getIcons: () => data.icons || [],
+    onAfterBind: async () => {
+      if (!destroyed) await loadIcons({ preserveSelection: true });
+    },
+  });
 
   // Workbench UI state
   let activeScope = 'all'; // 'all' | 'favorites' | 'recent' | 'cat:<category>'
@@ -755,18 +1224,31 @@ export async function renderView(hostEl, ctx) {
       bindEl.hidden = !bindPanelOpen;
       if (!bindPanelOpen) return;
 
-      bindEl.innerHTML = `<div class="muted" style="font-size:12px;text-align:center;padding:10px;">正在读取 Homepage 服务列表…</div>`;
+      bindEl.innerHTML = `<div class="muted" style="font-size:12px;text-align:center;padding:10px;">正在读取 Homepage 与 Web 代理服务列表…</div>`;
       try {
-        const portal = await apiGet('/api/portal');
+        const [portalRes, gwRes] = await Promise.allSettled([
+          apiGet('/api/portal'),
+          apiGet('/api/gateway/routes'),
+        ]);
         if (destroyed || selectedSlug !== icon.slug) return;
+        const portal = portalRes.status === 'fulfilled' ? portalRes.value : { revision: 0, groups: [], services: [] };
         const services = Array.isArray(portal?.services) ? portal.services : [];
-        if (!services.length) {
-          bindEl.innerHTML = `<div class="muted" style="font-size:12px;text-align:center;padding:10px;">Homepage 暂无服务，请先在「Homepage 管理」添加服务</div>`;
+        const gwRoutes = gwRes.status === 'fulfilled' && Array.isArray(gwRes.value?.routes) ? gwRes.value.routes : [];
+        const gwByHost = new Map(gwRoutes.map((r) => [normalizeDomainHost(r.domain), r]).filter(([h]) => Boolean(h)));
+
+        const seenHosts = new Set(services.map((s) => normalizeDomainHost(s.href)).filter(Boolean));
+        const standaloneGw = gwRoutes.filter((r) => {
+          const h = normalizeDomainHost(r.domain);
+          return h && !seenHosts.has(h);
+        });
+
+        if (!services.length && !standaloneGw.length) {
+          bindEl.innerHTML = `<div class="muted" style="font-size:12px;text-align:center;padding:10px;">Homepage 与 Web 代理暂无可绑定服务</div>`;
           return;
         }
         bindEl.innerHTML = `
           <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-            <span style="font-size:11.5px;font-weight:650;color:var(--text-secondary);">选择目标服务立即应用</span>
+            <span style="font-size:11.5px;font-weight:650;color:var(--text-secondary);">选择目标服务立即应用（同步反代图标）</span>
             <button type="button" class="btn btn-ghost btn-sm" id="ihBindCloseBtn" style="height:22px;padding:0 6px;font-size:11px;">收起</button>
           </div>
           <div class="ih-bind-list">
@@ -793,6 +1275,30 @@ export async function renderView(hostEl, ctx) {
                 `;
               })
               .join('')}
+            ${standaloneGw
+              .map((rt) => {
+                const h = normalizeDomainHost(rt.domain);
+                const isBound = rt.icon === icon.url || rt.icon === `/i/${icon.slug}` || (icon.legacyUrl && rt.icon === icon.legacyUrl);
+                return `
+                  <button type="button" class="ih-bind-item" data-bind-gw="${esc(h)}">
+                    <div class="ih-bind-item-main">
+                      <span class="ih-bind-thumb">
+                        ${
+                          rt.icon
+                            ? `<img src="${esc(rt.icon)}" alt="" data-ih-img="1" /><span class="ih-img-fallback" data-ih-fallback="1" hidden>${esc(formatMonogram(rt.serviceName || h, h))}</span>`
+                            : `<span class="ih-img-fallback">${esc(formatMonogram(rt.serviceName || h, h))}</span>`
+                        }
+                      </span>
+                      <div style="min-width:0;">
+                        <div class="ih-bind-name">${esc(rt.serviceName || h)} <span class="muted" style="font-size:10px;">(Web 代理)</span></div>
+                        <div class="ih-bind-href">${esc(h)}</div>
+                      </div>
+                    </div>
+                    <span class="badge ${isBound ? 'badge-ok' : 'badge-info'}">${isBound ? '已绑定' : '应用'}</span>
+                  </button>
+                `;
+              })
+              .join('')}
           </div>
         `;
         attachImgFallbacks(bindEl);
@@ -812,12 +1318,47 @@ export async function renderView(hostEl, ctx) {
                 groups: portal.groups,
                 services: nextServices,
               });
+              const targetHost = normalizeDomainHost(target?.href);
+              let syncedGw = false;
+              if (targetHost && gwByHost.has(targetHost)) {
+                try {
+                  await syncGatewayRouteFields(
+                    targetHost,
+                    { icon: icon.url, onlyIfExists: true },
+                    gwByHost.get(targetHost)
+                  );
+                  syncedGw = true;
+                } catch {
+                  // non-blocking
+                }
+              }
               recordRecent(icon.slug);
-              toast(`已将「${icon.name}」绑定到「${target?.name || sid}」`, 'ok');
+              toast(
+                `已将「${icon.name}」绑定到「${target?.name || sid}」${syncedGw ? '（已同步 Web 代理）' : ''}`,
+                'ok'
+              );
               bindPanelOpen = false;
               await loadIcons({ preserveSelection: true });
             } catch (err) {
               svcBtn.disabled = false;
+              toast(err?.message || '绑定失败', 'danger');
+            }
+          });
+        });
+        bindEl.querySelectorAll('[data-bind-gw]').forEach((gwBtn) => {
+          gwBtn.addEventListener('click', async () => {
+            const domain = gwBtn.getAttribute('data-bind-gw') || '';
+            const rt = gwByHost.get(domain);
+            if (!domain || !rt) return;
+            gwBtn.disabled = true;
+            try {
+              await syncGatewayRouteFields(domain, { icon: icon.url, onlyIfExists: true }, rt);
+              recordRecent(icon.slug);
+              toast(`已将「${icon.name}」绑定到 Web 代理站点「${rt.serviceName || domain}」`, 'ok');
+              bindPanelOpen = false;
+              await loadIcons({ preserveSelection: true });
+            } catch (err) {
+              gwBtn.disabled = false;
               toast(err?.message || '绑定失败', 'danger');
             }
           });
@@ -1840,6 +2381,8 @@ export async function renderView(hostEl, ctx) {
     if (!selectedIcon) selectedSlug = null;
 
     hostEl.innerHTML = `
+      <div class="ih-builtin-page">
+      <div id="ihBuiltinLinkageSlot"></div>
       <div class="ih-workbench ${selectedIcon ? 'has-inspector' : ''}">
         <!-- Left Sidebar -->
         <aside class="ih-sidebar" aria-label="图标工作区导航">
@@ -2065,7 +2608,10 @@ export async function renderView(hostEl, ctx) {
         <div class="ih-inspector-scrim" id="ihInspectorScrim"></div>
         <aside class="ih-inspector" id="ihInspector" aria-label="图标详情面板"></aside>
       </div>
+      </div>
     `;
+
+    linkageCtrl.mount(hostEl.querySelector('#ihBuiltinLinkageSlot'));
 
     // Bind sidebar scope buttons
     hostEl.querySelectorAll('.ih-nav-btn[data-scope]').forEach((btn) => {
@@ -2282,6 +2828,7 @@ export async function renderView(hostEl, ctx) {
       selectedSlug = null;
     }
     renderShell();
+    linkageCtrl.refresh({ prefetchedIcons: data.icons || [] });
   }
 
   /* ==========================================================================
@@ -2351,6 +2898,7 @@ export async function renderView(hostEl, ctx) {
 
   return () => {
     destroyed = true;
+    linkageCtrl.destroy();
     window.removeEventListener('keydown', onGlobalKeydown);
     if (typeof activeModalCleanup === 'function') {
       activeModalCleanup();

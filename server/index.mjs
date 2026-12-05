@@ -1,4 +1,5 @@
 import {handleNative,upgradeNative} from './native-proxy.mjs';
+import { handleServiceGateway, upgradeServiceGateway } from './service-gateway.mjs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,7 @@ import { HeadscaleDnsAdapter } from './adapters/headscale-dns.mjs';
 import { OpenLuckyAdapter } from './adapters/openlucky.mjs';
 import { WafAdapter } from './adapters/waf.mjs';
 import { PveAdapter } from './adapters/pve.mjs';
+import { DshAdapter } from './adapters/dsh.mjs';
 import { VncProxyManager } from './vnc-proxy.mjs';
 import { HubScheduler } from './scheduler.mjs';
 import {
@@ -29,6 +31,10 @@ import { handleLogsRoutes } from './routes/logs.mjs';
 import { handlePveRoutes } from './routes/pve.mjs';
 import { handlePortalRoutes } from './routes/portal.mjs';
 import { handleIconHubEmbed, handleIconHubPublic, handleIconHubRoutes } from './routes/iconhub.mjs';
+import { handleGatewayRoutes } from './routes/gateway.mjs';
+import { createPersonalLockManager, handlePersonalRoutes } from './routes/personal.mjs';
+import { cleanupAgentChatTimers, handleAgentChatRoutes } from './routes/agent-chat.mjs';
+import { handleMcpAdminRoutes, handleMcpProtocolRoutes } from './routes/mcp.mjs';
 
 const PUBLIC_API_PREFIXES = [
   '/healthz',
@@ -75,12 +81,19 @@ export function createApp(configOverrides = {}) {
   const openlucky = new OpenLuckyAdapter(config);
   const waf = new WafAdapter(config);
   const pve = new PveAdapter(config, db);
+  const dsh = new DshAdapter(config, db);
   const vncProxy = new VncProxyManager(config);
-  const scheduler = new HubScheduler(config, db, { openlucky, waf, pve });
+  const scheduler = new HubScheduler(config, db, { openlucky, waf, pve, dsh });
+  const personalLock = createPersonalLockManager(db);
   const startedAt = Date.now();
 
   const server = http.createServer(async (req, res) => {
     try {
+      // Host-based transparent auth gateway must run before Hub's own path/CSRF guards
+      if (await handleServiceGateway(req, res, { config, db, auth })) {
+        return;
+      }
+
       const rawUrl = String(req.url || '/');
       const qIdx = rawUrl.indexOf('?');
       const rawPathPart = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
@@ -109,8 +122,8 @@ export function createApp(configOverrides = {}) {
       const pathname = url.pathname.replace(/\/{2,}/g, '/');
       const lowerPath = pathname.toLowerCase();
 
-      // CSRF Origin/Referer protection for mutating browser requests (exempt machine webhook)
-      if (lowerPath !== '/api/webhook/usage') {
+      // CSRF Origin/Referer protection for mutating browser requests (exempt machine webhook & token-authed MCP)
+      if (lowerPath !== '/api/webhook/usage' && !(lowerPath === '/api/mcp' && !req.headers.cookie)) {
         const csrfCheck = verifyCsrfOrigin(req, config, db.getSettings());
         if (!csrfCheck.ok) {
           return sendError(res, 403, csrfCheck.reason || 'Cross-origin request forbidden');
@@ -133,8 +146,10 @@ export function createApp(configOverrides = {}) {
         openlucky,
         waf,
         pve,
+        dsh,
         vncProxy,
         scheduler,
+        personalLock,
         user,
         startedAt,
       };
@@ -168,6 +183,11 @@ export function createApp(configOverrides = {}) {
         pathname === '/api/webhook/usage' || pathname === '/api/webhook/usage-snapshot'
       ) {
         const handled = await handleVpsSubRoutes(ctx);
+        if (handled !== false) return;
+      }
+
+      if (pathname === '/api/mcp' || pathname === '/api/mcp/bridge.mjs') {
+        const handled = await handleMcpProtocolRoutes(ctx);
         if (handled !== false) return;
       }
 
@@ -214,13 +234,33 @@ export function createApp(configOverrides = {}) {
           if (handled !== false) return;
         }
 
-        if (pathname === '/api/portal') {
+        if (pathname === '/api/portal' || pathname.startsWith('/api/portal/')) {
           const handled = await handlePortalRoutes(ctx);
           if (handled !== false) return;
         }
 
         if (pathname.startsWith('/api/iconhub/')) {
           const handled = await handleIconHubRoutes(ctx);
+          if (handled !== false) return;
+        }
+
+        if (pathname === '/api/gateway/routes' || pathname.startsWith('/api/gateway/routes/')) {
+          const handled = await handleGatewayRoutes(ctx);
+          if (handled !== false) return;
+        }
+
+        if (pathname === '/api/personal' || pathname.startsWith('/api/personal/')) {
+          const handled = await handlePersonalRoutes(ctx);
+          if (handled !== false) return;
+        }
+
+        if (pathname === '/api/agent-chat' || pathname.startsWith('/api/agent-chat/')) {
+          const handled = await handleAgentChatRoutes(ctx);
+          if (handled !== false) return;
+        }
+
+        if (pathname === '/api/mcp-admin' || pathname.startsWith('/api/mcp-admin/')) {
+          const handled = await handleMcpAdminRoutes(ctx);
           if (handled !== false) return;
         }
 
@@ -289,6 +329,7 @@ export function createApp(configOverrides = {}) {
   });
 
   server.on('upgrade', (req, socket, head) => {
+    if (upgradeServiceGateway(req, socket, head, { config, auth, db })) return;
     if(upgradeNative(req,socket,head,{config,auth,db}))return;
     vncProxy.handleUpgrade(req, socket, head, { auth, pve, config, db });
   });
@@ -303,8 +344,10 @@ export function createApp(configOverrides = {}) {
     openlucky,
     waf,
     pve,
+    dsh,
     vncProxy,
     scheduler,
+    personalLock,
     start() {
       scheduler.start();
       return new Promise((resolve) => {
@@ -320,12 +363,14 @@ export function createApp(configOverrides = {}) {
     stop() {
       scheduler.stop();
       vncProxy.stop();
-      server.closeIdleConnections?.();
+      cleanupAgentChatTimers();
       return new Promise((resolve) => {
         server.close(() => {
           db.close();
           resolve();
         });
+        server.closeIdleConnections?.();
+        server.closeAllConnections?.();
       });
     },
   };

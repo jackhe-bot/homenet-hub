@@ -5,6 +5,7 @@
 
 import { apiPost } from '../api.js';
 import { esc, safeUrl, toast } from '../components.js';
+import { extractNextParam, parseNextTarget } from '../hub-linkage.js';
 
 const SUN_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
 const MOON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
@@ -33,7 +34,23 @@ export function renderAuthView(rootEl, { state, onAuthenticated, toggleTheme }) 
   const urlError = params.get('auth_error') || params.get('error') || '';
   const isDark = readCurrentTheme() === 'dark';
 
-  const oidcLoginHref = safeUrl(oidc.loginUrl || '/auth/oidc/login', { allowRelative: true }) || '/auth/oidc/login';
+  const nextRaw = !setupRequired ? extractNextParam() : '';
+  const nextInfo = nextRaw ? parseNextTarget(nextRaw, { baseUrl: state.app?.baseUrl || '' }) : null;
+  const nextDisplayHost = nextInfo?.host || '';
+
+  const baseOidcHref = safeUrl(oidc.loginUrl || '/auth/oidc/login', { allowRelative: true }) || '/auth/oidc/login';
+  const oidcLoginHref = nextRaw
+    ? `${baseOidcHref}${baseOidcHref.includes('?') ? '&' : '?'}next=${encodeURIComponent(nextRaw)}`
+    : baseOidcHref;
+
+  const nextHintHtml = nextDisplayHost
+    ? `
+      <div class="auth-next-banner" id="authNextBanner" role="status">
+        <span class="pulse-dot ok" aria-hidden="true"></span>
+        <span>登录后将自动返回 <strong class="mono">${esc(nextDisplayHost)}</strong></span>
+      </div>
+    `
+    : '';
   const ssoHtml = !setupRequired && oidc.enabled
     ? `
       <div class="auth-sso-wrap">
@@ -84,6 +101,8 @@ export function renderAuthView(rootEl, { state, onAuthenticated, toggleTheme }) 
             ? '检测到当前实例尚未初始化管理员凭证。创建后即可统一管理代理节点、私有组网与反代证书。'
             : '验证管理员身份，进入 HomeNet Hub 统一网络控制台。'}
         </p>
+
+        ${nextHintHtml}
 
         ${ssoHtml}
 
@@ -242,7 +261,16 @@ export function renderAuthView(rootEl, { state, onAuthenticated, toggleTheme }) 
 
     try {
       const endpoint = setupRequired ? '/api/auth/setup' : '/api/auth/login';
-      await apiPost(endpoint, { username, password });
+      const payload = setupRequired
+        ? { username, password }
+        : { username, password, ...(nextRaw ? { next: nextRaw } : {}) };
+      const res = await apiPost(endpoint, payload);
+      const returnedNext = typeof res?.next === 'string' ? res.next.trim() : '';
+      if (!setupRequired && returnedNext.startsWith('https://') && safeUrl(returnedNext)) {
+        toast('登录成功，正在返回原服务…', 'ok');
+        window.location.assign(returnedNext);
+        return;
+      }
       toast(setupRequired ? '管理员初始化完成，欢迎使用 HomeNet Hub' : '登录成功', 'ok');
       if (window.location.search.includes('error=') || window.location.search.includes('auth_error=')) {
         window.history.replaceState({}, '', window.location.pathname + window.location.hash);

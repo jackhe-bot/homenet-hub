@@ -1,32 +1,112 @@
 /**
- * HomeNet Hub — Lightweight Reactive Store
+ * HomeNet Hub — Lightweight Reactive Store (Chat | Work Dual-Mode + Channels Sync)
  */
 
-import { apiGet } from './api.js';
+import { apiGet } from './api.js?v=20261205v2';
+
+export const ASSISTANT_ROOM_ID = 'room-assistant-main';
+
+export const AI_SPACE_VIEWS = new Set([
+  'agent-chat',
+  'agent-schedules',
+  'agent-usage',
+  'agent-settings',
+]);
 
 const VIEW_ALIASES = {
   services: 'homepage',
   portal: 'home',
+  overview: 'home',
   icons: 'iconhub',
+  schedules: 'agent-schedules',
+  cron: 'agent-schedules',
+  usage: 'agent-usage',
+  quota: 'agent-usage',
+  models: 'agent-usage',
+  'model-gateway': 'agent-usage',
+  'ai-settings': 'agent-settings',
+  mcp: 'agent-settings',
+  dsh: 'agent-settings',
+  'agent-roles': 'agent-settings',
+  chatroom: 'agent-chat',
+  agents: 'agent-chat',
+  chat: 'agent-chat',
+  work: 'home',
 };
 
 const VALID_VIEWS = new Set([
+  // Work 业务控制平面
   'home',
   'homepage',
   'iconhub',
-  'overview',
+  'notes',
+  'ledger',
   'pve',
   'vps-sub',
   'mesh',
   'openlucky',
   'logs',
-  'settings',
+  // Chat 大模块 (AI 协同工作空间)
+  'agent-chat',
+  'agent-schedules',
+  'agent-usage',
+  'agent-settings',
 ]);
+
+export function isSettingsHash(raw) {
+  const key = String(raw || '').replace(/^#\/?/, '').split('?')[0].trim().toLowerCase();
+  return key === 'settings';
+}
 
 export function normalizeViewName(raw) {
   const key = String(raw || '').replace(/^#\/?/, '').split('?')[0].trim().toLowerCase();
   const mapped = VIEW_ALIASES[key] || key;
   return VALID_VIEWS.has(mapped) ? mapped : 'home';
+}
+
+export function isAssistantRoom(room) {
+  return Boolean(room && (room.id === ASSISTANT_ROOM_ID || room.kind === 'assistant'));
+}
+
+export function isSpawnedChannel(room) {
+  return Boolean(room && !isAssistantRoom(room) && room.origin === 'assistant_spawn');
+}
+
+export function buildSpaceStateForView(targetView, prevState = {}) {
+  const inAi = AI_SPACE_VIEWS.has(targetView);
+  if (inAi) {
+    return {
+      navSpace: 'ai',
+      appMode: 'chat',
+      lastAiView: targetView,
+      lastInfraView: prevState.lastInfraView || 'home',
+      lastBusinessView: prevState.lastInfraView || prevState.lastBusinessView || 'home',
+      copilotOpen: false,
+    };
+  }
+  return {
+    navSpace: 'infra',
+    appMode: 'work',
+    lastInfraView: targetView,
+    lastAiView: prevState.lastAiView || 'agent-chat',
+    lastBusinessView: targetView,
+  };
+}
+
+export function safeGetStorage(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+export function safeSetStorage(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // ignore storage restriction
+  }
 }
 
 function readInitialView() {
@@ -35,76 +115,129 @@ function readInitialView() {
   return normalizeViewName(hash);
 }
 
-let state = {
-  authLoaded: false,
-  authenticated: false,
-  setupRequired: false,
-  user: null,
-  oidc: { enabled: false, providerName: 'SSO', loginUrl: '/auth/oidc/login' },
-  app: {
-    name: 'HomeNet Hub',
-    version: '1.0.0',
-    baseUrl: '',
-    openluckyPublicUrl: '',
-    headplanePublicUrl: '',
-    pvePublicUrl: '',
-    demoMode: false,
-  },
-  currentView: readInitialView(),
-  routeParams: null,
-  overview: null,
-  overviewLoading: false,
-  pveSummary: null,
-  portalSummary: null,
-  iconhubSummary: null,
-  sidebarCollapsed: localStorage.getItem('homenet.sidebarCollapsed') === '1',
-};
-
-const listeners = new Set();
-
-function emit() {
-  for (const fn of listeners) {
-    try {
-      fn(state);
-    } catch (err) {
-      console.error('[store] listener error:', err);
-    }
+function createSingletonStoreCore() {
+  const existing = globalThis.__HOMENET_STORE_SINGLETON__;
+  if (existing && existing.store && existing.listeners) {
+    return existing;
   }
+
+  const initialView = readInitialView();
+  const initialInAi = AI_SPACE_VIEWS.has(initialView);
+  const savedChannelId = safeGetStorage('homenet.activeChannelId') || ASSISTANT_ROOM_ID;
+
+  const core = {
+    state: {
+      authLoaded: false,
+      authenticated: false,
+      setupRequired: false,
+      user: null,
+      oidc: { enabled: false, providerName: 'SSO', loginUrl: '/auth/oidc/login' },
+      app: {
+        name: 'HomeNet Hub',
+        version: '1.0.0',
+        baseUrl: '',
+        openluckyPublicUrl: '',
+        headplanePublicUrl: '',
+        pvePublicUrl: '',
+        demoMode: false,
+      },
+      currentView: initialView,
+      navSpace: initialInAi ? 'ai' : 'infra',
+      appMode: initialInAi ? 'chat' : 'work',
+      lastInfraView: initialInAi ? 'home' : initialView,
+      lastAiView: initialInAi ? initialView : 'agent-chat',
+      lastBusinessView: initialInAi ? 'home' : initialView,
+      routeParams: null,
+      overview: null,
+      overviewLoading: false,
+      pveSummary: null,
+      portalSummary: null,
+      iconhubSummary: null,
+      personalNotesSummary: null,
+      aiSummary: null,
+      agentChatSummary: null,
+      copilotSummary: null,
+      copilotOpen: false,
+      copilotContextAware: safeGetStorage('homenet.copilotCtx') !== '0',
+      sidebarCollapsed: safeGetStorage('homenet.sidebarCollapsed') === '1',
+      assistantRoomId: ASSISTANT_ROOM_ID,
+      activeChannelId: savedChannelId,
+      channelsList: [],
+      rolesList: [],
+    },
+    listeners: new Set(),
+    emit() {
+      for (const fn of core.listeners) {
+        try {
+          fn(core.state);
+        } catch (err) {
+          console.error('[store] listener error:', err);
+        }
+      }
+    },
+    store: null,
+  };
+
+  core.store = {
+    get() {
+      return core.state;
+    },
+
+    set(partial) {
+      if (partial && typeof partial.activeChannelId === 'string' && partial.activeChannelId) {
+        safeSetStorage('homenet.activeChannelId', partial.activeChannelId);
+      }
+      core.state = { ...core.state, ...partial };
+      core.emit();
+    },
+
+    subscribe(fn) {
+      core.listeners.add(fn);
+      return () => core.listeners.delete(fn);
+    },
+
+    consumeRouteParams() {
+      const p = core.state.routeParams;
+      if (p !== null) {
+        core.state = { ...core.state, routeParams: null };
+      }
+      return p;
+    },
+
+    navigate(view, params = null) {
+      if (isSettingsHash(view)) {
+        window.dispatchEvent(new CustomEvent('homenet:open-settings', { detail: params || {} }));
+        return;
+      }
+      const target = normalizeViewName(view);
+      const spacePatch = buildSpaceStateForView(target, core.state);
+      const nextChannelPatch = {};
+      if (params && typeof params.roomId === 'string' && params.roomId) {
+        nextChannelPatch.activeChannelId = params.roomId;
+        safeSetStorage('homenet.activeChannelId', params.roomId);
+      }
+      const nextHash = `#/${target}`;
+      if (window.location.hash !== nextHash) {
+        window.location.hash = nextHash;
+      }
+      core.state = {
+        ...core.state,
+        ...spacePatch,
+        ...nextChannelPatch,
+        currentView: target,
+        routeParams: params || null,
+      };
+      core.emit();
+    },
+  };
+
+  globalThis.__HOMENET_STORE_SINGLETON__ = core;
+  return core;
 }
 
-export const store = {
-  get() {
-    return state;
-  },
+const singletonCore = createSingletonStoreCore();
 
-  set(partial) {
-    state = { ...state, ...partial };
-    emit();
-  },
-
-  subscribe(fn) {
-    listeners.add(fn);
-    return () => listeners.delete(fn);
-  },
-
-  consumeRouteParams() {
-    const p = state.routeParams;
-    if (p !== null) {
-      state = { ...state, routeParams: null };
-    }
-    return p;
-  },
-
-  navigate(view, params = null) {
-    const target = normalizeViewName(view);
-    const nextHash = `#/${target}`;
-    if (window.location.hash !== nextHash) {
-      window.location.hash = nextHash;
-    }
-    state = { ...state, currentView: target, routeParams: params || null };
-    emit();
-  },
-};
+export const store = singletonCore.store;
 
 export async function refreshAuth() {
   const data = await apiGet('/api/auth/status');
@@ -135,7 +268,8 @@ export async function refreshOverview() {
   store.set({ overviewLoading: true });
   try {
     const overview = await apiGet('/api/overview');
-    const nextApp = { ...state.app };
+    const curApp = store.get().app || {};
+    const nextApp = { ...curApp };
     if (overview?.integrations?.openlucky?.publicUrl) {
       nextApp.openluckyPublicUrl = overview.integrations.openlucky.publicUrl;
     }

@@ -38,7 +38,12 @@ export async function apiRequest(method, path, body) {
     }
   } else {
     const text = await res.text().catch(() => '');
-    data = text ? { message: text } : null;
+    const isHtml = /^\s*<!doctype|^\s*<html/i.test(text);
+    if (isHtml) {
+      data = { message: res.status === 403 ? '请求被网关或 WAF 拦截 (403)' : `服务返回异常 (${res.status})` };
+    } else {
+      data = text ? { message: text } : null;
+    }
   }
 
   if (res.status === 401) {

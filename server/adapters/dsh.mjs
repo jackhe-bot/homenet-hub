@@ -1,0 +1,2620 @@
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import https from 'node:https';
+import { maskSecret } from '../db.mjs';
+import { isValidHttpUrl } from '../http-utils.mjs';
+
+const DEFAULT_DSH_URL = 'https://192.168.31.12:4414';
+const DEFAULT_MODEL_GATEWAY_URL = 'https://192.168.31.12:4400';
+export const DEFAULT_ACP_MODEL = 'antigravity/gemini-4-neon';
+const DEFAULT_DSH_TIMEOUT_MS = 15000;
+const DEFAULT_GATEWAY_PROBE_TIMEOUT_MS = 4000;
+const GATEWAY_MODELS_CACHE_TTL_MS = 15_000;
+const PROFILES_CACHE_TTL_MS = 30_000;
+const VALID_USAGE_DAYS = new Set([7, 30, 90]);
+export const GEMINI_QUOTA_COOLDOWN_MS = 30_000;
+export const GEMINI_QUOTA_CACHE_TTL_MS = 5 * 60_000;
+const GEMINI_QUOTA_UNAVAILABLE_TTL_MS = 60_000;
+const DEEPSEEK_BALANCE_CACHE_TTL_MS = 5 * 60_000;
+const DEFAULT_EXECUTION_MODE = 'dsh_acp';
+const VALID_EXECUTION_MODES = new Set(['dsh_acp', 'dsh_role', 'local_acp']);
+const IDEMPOTENCY_KEY_RE = /^[a-zA-Z0-9_.-]{1,100}$/;
+const SAFE_ROLE_ID_RE = /^[a-zA-Z0-9_-]{1,65}$/;
+const SAFE_TASK_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
+const ACP_MODEL_ID_RE = /^[a-zA-Z0-9._:@/+-]{1,128}$/;
+const SAFE_GATEWAY_MODEL_ID_RE = /^[a-zA-Z0-9._:@/+-]{1,128}$/;
+const ROLE_TONES = ['indigo', 'blue', 'teal', 'green', 'amber', 'rose'];
+
+export const DEMO_ACP_MODELS = Object.freeze([
+  Object.freeze({
+    id: 'antigravity/gemini-4-neon',
+    provider: 'antigravity',
+    executor: 'google',
+    available: true,
+    isAcp: true,
+    efforts: ['low', 'medium', 'high'],
+    reason: '',
+  }),
+  Object.freeze({
+    id: 'antigravity/gemini-4-carbon',
+    provider: 'antigravity',
+    executor: 'google',
+    available: true,
+    isAcp: true,
+    efforts: ['low', 'medium', 'high'],
+    reason: '',
+  }),
+  Object.freeze({
+    id: 'antigravity/gemini-4-hydrogen',
+    provider: 'antigravity',
+    executor: 'google',
+    available: true,
+    isAcp: true,
+    efforts: ['low', 'medium'],
+    reason: '',
+  }),
+  Object.freeze({
+    id: 'antigravity/gemini-2.5-pro',
+    provider: 'antigravity',
+    executor: 'google',
+    available: true,
+    isAcp: true,
+    efforts: [],
+    reason: '',
+  }),
+  Object.freeze({
+    id: 'antigravity/gemini-2.5-flash',
+    provider: 'antigravity',
+    executor: 'google',
+    available: true,
+    isAcp: true,
+    efforts: [],
+    reason: '',
+  }),
+  Object.freeze({
+    id: 'deepseek/deepseek-chat',
+    provider: 'deepseek',
+    executor: 'litellm',
+    available: true,
+    isAcp: false,
+    efforts: [],
+    reason: '',
+  }),
+  Object.freeze({
+    id: 'gpt-5-codex',
+    provider: 'openai',
+    executor: 'litellm',
+    available: false,
+    isAcp: false,
+    efforts: ['low', 'medium', 'high'],
+    reason: 'Codex 订阅已到期',
+  }),
+]);
+
+export function isAcpModelEntry(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  const id = String(entry.id || entry.model || '').toLowerCase();
+  const provider = String(entry.provider || '').toLowerCase();
+  return Boolean(
+    entry.isAcp === true ||
+      entry.transport === 'acp' ||
+      entry.executor === 'google' ||
+      entry.executor === 'opencode' ||
+      provider === 'antigravity' ||
+      provider === 'opencode' ||
+      id.startsWith('antigravity/')
+  );
+}
+
+export function isAcpModelId(modelId) {
+  const s = String(modelId || '').trim().toLowerCase();
+  if (!s) return false;
+  return s.startsWith('antigravity/') || s.includes('gemini');
+}
+
+export function classifyModelFamily(entryOrId) {
+  const id = String(
+    typeof entryOrId === 'string' ? entryOrId : entryOrId?.id || entryOrId?.model || ''
+  )
+    .trim()
+    .toLowerCase();
+  const provider = String(
+    typeof entryOrId === 'object' && entryOrId ? entryOrId.provider || entryOrId.executor || '' : ''
+  )
+    .trim()
+    .toLowerCase();
+
+  if (
+    provider === 'antigravity' ||
+    provider === 'google' ||
+    provider === 'gemini' ||
+    id.startsWith('antigravity/') ||
+    id.includes('gemini')
+  ) {
+    return 'gemini';
+  }
+  if (provider === 'deepseek' || id.includes('deepseek')) {
+    return 'deepseek';
+  }
+  if (
+    provider === 'gpt' ||
+    provider === 'openai' ||
+    provider === 'codex' ||
+    /(?:^|[/._-])(?:gpt|codex|o[134](?:[-.]|$))/.test(id)
+  ) {
+    return 'codex';
+  }
+  return 'other';
+}
+
+export function stripAnsiCodes(text) {
+  if (!text) return '';
+  return String(text)
+    .replace(/\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/g, '')
+    .replace(/(?:\x1B\[|\x9B)[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1B[@-Z\\-_]/g, '');
+}
+
+function normalizeAgyPlanTier(rawTier) {
+  if (!rawTier) return '';
+  let tier = stripAnsiCodes(String(rawTier)).trim();
+  tier = tier.replace(/^[\s:\-–—|]+/, '').replace(/[\s|]+$/, '');
+  if (/^(?:google\s+)?(?:ai\s+)?ultra\b/i.test(tier)) return 'AI Ultra';
+  if (/^(?:google\s+)?(?:ai\s+)?pro\b/i.test(tier)) return 'AI Pro';
+  if (/^(?:google\s+)?free\b/i.test(tier)) return 'Free';
+  const m = tier.match(/^google\s+(.+)$/i);
+  if (m) return m[1].trim();
+  return tier.slice(0, 40);
+}
+
+function durationTextToSeconds(text) {
+  if (!text) return null;
+  const trimmed = String(text).trim();
+  if (/<\s*1\s*(?:m|min|mins|minute|minutes|分钟|分)(?![a-z])/i.test(trimmed)) {
+    return 30;
+  }
+  const re = /(\d+(?:\.\d+)?)\s*(days?|d|天|hours?|hrs?|hr|h|小时|时|minutes?|mins?|min|m|分钟|分|seconds?|secs?|sec|s|秒)(?![a-z])/gi;
+  let match;
+  let total = 0;
+  let found = false;
+  while ((match = re.exec(trimmed)) !== null) {
+    found = true;
+    const val = Number.parseFloat(match[1]);
+    const unit = match[2].toLowerCase();
+    if (/^(?:days?|d|天)$/.test(unit)) total += val * 86400;
+    else if (/^(?:hours?|hrs?|hr|h|小时|时)$/.test(unit)) total += val * 3600;
+    else if (/^(?:minutes?|mins?|min|m|分钟|分)$/.test(unit)) total += val * 60;
+    else total += val;
+  }
+  return found ? Math.round(total) : null;
+}
+
+function formatResetCountdownLabel({ resetAtUtc = '', resetInSeconds = -1, nowMs = Date.now(), fallbackLabel = '' } = {}) {
+  let rem = null;
+  if (resetAtUtc) {
+    const ts = Date.parse(resetAtUtc);
+    if (Number.isFinite(ts)) {
+      rem = Math.floor((ts - nowMs) / 1000);
+    }
+  }
+  if (rem === null && Number.isFinite(resetInSeconds) && resetInSeconds >= 0) {
+    rem = Math.floor(resetInSeconds);
+  }
+  if (rem === null) return fallbackLabel ? String(fallbackLabel).trim().slice(0, 48) : '';
+  if (rem <= 0) return '即将重置';
+  if (rem < 60) return '<1m后重置';
+  if (rem < 3600) return `${Math.floor(rem / 60)}m后重置`;
+  if (rem < 86400) {
+    const h = Math.floor(rem / 3600);
+    const m = Math.floor((rem % 3600) / 60);
+    return `${h}h ${m}m后重置`;
+  }
+  const d = Math.floor(rem / 86400);
+  const h = Math.floor((rem % 86400) / 3600);
+  return `${d}天 ${h}h后重置`;
+}
+
+function makeQuotaBucket(remainingPct, { resetAtUtc = '', resetInSeconds = -1, nowMs = Date.now(), fallbackLabel = '' } = {}) {
+  const num = Number(remainingPct);
+  if (!Number.isFinite(num) || num < 0 || num > 100) return null;
+  let finalResetAtUtc = '';
+  let finalResetInSec = -1;
+  if (resetAtUtc) {
+    const ts = Date.parse(resetAtUtc);
+    if (Number.isFinite(ts)) {
+      finalResetAtUtc = new Date(ts).toISOString();
+      finalResetInSec = resetInSeconds >= 0 ? Math.round(resetInSeconds) : Math.max(0, Math.round((ts - nowMs) / 1000));
+    }
+  }
+  if (!finalResetAtUtc && Number.isFinite(resetInSeconds) && resetInSeconds >= 0) {
+    finalResetInSec = Math.round(resetInSeconds);
+    finalResetAtUtc = new Date(nowMs + finalResetInSec * 1000).toISOString();
+  }
+  const resetLabel = formatResetCountdownLabel({
+    resetAtUtc: finalResetAtUtc,
+    resetInSeconds: finalResetInSec,
+    nowMs,
+    fallbackLabel,
+  });
+  return {
+    remainingPct: Math.round(num * 100) / 100,
+    resetLabel,
+    resetAtUtc: finalResetAtUtc,
+    resetInSeconds: finalResetInSec,
+  };
+}
+
+function resolveResetText(resetText, nowMs = Date.now()) {
+  const clean = String(resetText || '').trim();
+  if (!clean) return { resetAtUtc: '', resetInSeconds: -1, fallbackLabel: '' };
+  const inMatch = clean.match(/resets?\s+in\s+([^)\]|;]+)/i);
+  if (inMatch) {
+    const secs = durationTextToSeconds(inMatch[1]);
+    if (secs !== null) return { resetAtUtc: '', resetInSeconds: secs, fallbackLabel: '' };
+  }
+  const isoMatch = clean.match(/(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)/);
+  if (isoMatch) {
+    const ts = Date.parse(isoMatch[1]);
+    if (Number.isFinite(ts)) return { resetAtUtc: new Date(ts).toISOString(), resetInSeconds: -1, fallbackLabel: '' };
+  }
+  const atMatch = clean.match(/resets?(?:\s+(?:at|on))?\s+([^)\]|;]+)/i);
+  if (atMatch) {
+    const tail = atMatch[1].trim();
+    const secs = durationTextToSeconds(tail);
+    if (secs !== null) return { resetAtUtc: '', resetInSeconds: secs, fallbackLabel: '' };
+    const ts = Date.parse(tail);
+    if (Number.isFinite(ts)) return { resetAtUtc: new Date(ts).toISOString(), resetInSeconds: -1, fallbackLabel: '' };
+    return { resetAtUtc: '', resetInSeconds: -1, fallbackLabel: tail.slice(0, 48) };
+  }
+  const bareSecs = durationTextToSeconds(clean);
+  if (bareSecs !== null) return { resetAtUtc: '', resetInSeconds: bareSecs, fallbackLabel: '' };
+  return { resetAtUtc: '', resetInSeconds: -1, fallbackLabel: '' };
+}
+
+function getPropCI(obj, names) {
+  if (!obj || typeof obj !== 'object') return undefined;
+  const keys = Object.keys(obj);
+  for (const name of names) {
+    const target = name.toLowerCase();
+    const hit = keys.find((k) => k.toLowerCase() === target);
+    if (hit !== undefined && obj[hit] !== undefined && obj[hit] !== null) {
+      return obj[hit];
+    }
+  }
+  return undefined;
+}
+
+function convertJsonQuotaBucket(node, nowMs = Date.now()) {
+  if (node === null || node === undefined) return null;
+  if (typeof node === 'number') {
+    const pct = node >= 0 && node <= 1 ? node * 100 : node;
+    return makeQuotaBucket(pct, { nowMs });
+  }
+  if (typeof node !== 'object') return null;
+
+  let remainingPct = null;
+  const remPct = getPropCI(node, ['remaining_percent', 'remainingPercent', 'remaining_pct', 'remainingPct']);
+  if (remPct !== undefined) {
+    remainingPct = Number(remPct);
+  } else {
+    const remFrac = getPropCI(node, ['remaining_fraction', 'remainingFraction', 'remaining_ratio', 'remainingRatio']);
+    if (remFrac !== undefined) {
+      const v = Number(remFrac);
+      remainingPct = v <= 1 ? v * 100 : v;
+    } else {
+      const usedPct = getPropCI(node, ['used_percent', 'usedPercent', 'used_pct', 'usedPct']);
+      if (usedPct !== undefined) {
+        remainingPct = 100 - Number(usedPct);
+      } else {
+        const usedFrac = getPropCI(node, ['used_fraction', 'usedFraction', 'used_ratio', 'usedRatio']);
+        if (usedFrac !== undefined) {
+          const v = Number(usedFrac);
+          remainingPct = v <= 1 ? (1 - v) * 100 : 100 - v;
+        }
+      }
+    }
+  }
+  if (remainingPct === null || !Number.isFinite(remainingPct)) return null;
+
+  const resetAtUtc = String(
+    getPropCI(node, ['reset_time', 'resetTime', 'reset_at', 'resetAt', 'reset_at_utc', 'resetAtUtc', 'resets_at', 'resetsAt']) || ''
+  ).trim();
+  const rawSec = getPropCI(node, ['reset_in_seconds', 'resetInSeconds', 'resets_in_seconds', 'resetsInSeconds', 'reset_seconds', 'resetSeconds']);
+  let resetInSeconds = rawSec !== undefined && rawSec !== '' ? Math.round(Number(rawSec)) : -1;
+  if (resetInSeconds < 0 && !resetAtUtc) {
+    const resetInText = getPropCI(node, ['reset_in', 'resetIn', 'resets_in', 'resetsIn', 'reset_label', 'resetLabel']);
+    if (resetInText) {
+      const secs = durationTextToSeconds(String(resetInText));
+      if (secs !== null) resetInSeconds = secs;
+    }
+  }
+  const fallbackLabel = String(getPropCI(node, ['reset_label', 'resetLabel']) || '').trim();
+  return makeQuotaBucket(remainingPct, { resetAtUtc, resetInSeconds, nowMs, fallbackLabel });
+}
+
+function parseAgyUsagePlainText(text, nowMs = Date.now()) {
+  const result = { planTier: '', fiveHour: null, weekly: null };
+  if (!text) return result;
+  const clean = stripAnsiCodes(text);
+  const lines = clean.split(/\r?\n/);
+  let currentSection = 'primary';
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+
+    if (!result.planTier) {
+      const tierMatch = line.match(/(?:current\s+plan|plan\s+tier|subscription|plan|tier)\s*[:：]\s*(.+)$/i);
+      if (tierMatch) {
+        result.planTier = normalizeAgyPlanTier(tierMatch[1]);
+        continue;
+      }
+    }
+
+    const hasPercent = /\d+(?:\.\d+)?\s*%/.test(line);
+    const is5h = /(?:\b5[\s-]*hours?\b|\b5h\b|\bfive[\s-]*hours?\b|5小时)/i.test(line);
+    const isWeekly = /(?:\bweekly\b|\b7[\s-]*days?\b|\b7d\b|每周|周额度|7天)/i.test(line);
+
+    if (!hasPercent) {
+      if (/\b(?:claude|gpt|openai|anthropic|3p|third[\s-]*party|partner)\b/i.test(line)) {
+        currentSection = 'thirdParty';
+      } else if (/\b(?:gemini|first[\s-]*party|1p|google\s+models?)\b/i.test(line)) {
+        currentSection = 'primary';
+      }
+      continue;
+    }
+    if (!is5h && !isWeekly) continue;
+
+    let lineSection = currentSection;
+    if (/\b(?:claude|gpt|openai|anthropic|3p|third[\s-]*party)\b/i.test(line)) {
+      lineSection = 'thirdParty';
+    } else if (/\b(?:gemini|1p|first[\s-]*party)\b/i.test(line)) {
+      lineSection = 'primary';
+    }
+    if (lineSection === 'thirdParty') continue;
+
+    let remainingPct = null;
+    let pctEndIdx = -1;
+    let m;
+    if ((m = line.match(/(\d+(?:\.\d+)?)\s*%\s*(?:used|consumed|spent|已用)/i))) {
+      remainingPct = 100 - Number.parseFloat(m[1]);
+      pctEndIdx = m.index + m[0].length;
+    } else if ((m = line.match(/(?:used|consumed|spent|已用)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*%/i))) {
+      remainingPct = 100 - Number.parseFloat(m[1]);
+      pctEndIdx = m.index + m[0].length;
+    } else if ((m = line.match(/(\d+(?:\.\d+)?)\s*%\s*(?:remaining|left|available|剩余)/i))) {
+      remainingPct = Number.parseFloat(m[1]);
+      pctEndIdx = m.index + m[0].length;
+    } else if ((m = line.match(/(?:remaining|left|available|剩余)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*%/i))) {
+      remainingPct = Number.parseFloat(m[1]);
+      pctEndIdx = m.index + m[0].length;
+    } else if ((m = line.match(/(\d+(?:\.\d+)?)\s*%/))) {
+      const val = Number.parseFloat(m[1]);
+      remainingPct = /\b(?:used|consumed|spent)\b|已用/i.test(line) ? 100 - val : val;
+      pctEndIdx = m.index + m[0].length;
+    }
+
+    if (remainingPct === null || !Number.isFinite(remainingPct) || remainingPct < 0 || remainingPct > 100) {
+      continue;
+    }
+
+    const afterPct = pctEndIdx >= 0 && pctEndIdx < line.length ? line.slice(pctEndIdx) : '';
+    let resetInfo = resolveResetText(afterPct, nowMs);
+    if (!resetInfo.resetAtUtc && resetInfo.resetInSeconds < 0 && i + 1 < lines.length) {
+      const nextLine = lines[i + 1].trim();
+      if (/^\(?resets?\b/i.test(nextLine)) {
+        resetInfo = resolveResetText(nextLine, nowMs);
+      }
+    }
+
+    const bucket = makeQuotaBucket(remainingPct, { ...resetInfo, nowMs });
+    if (!bucket) continue;
+    if (is5h && !result.fiveHour) result.fiveHour = bucket;
+    else if (isWeekly && !result.weekly) result.weekly = bucket;
+  }
+
+  return result;
+}
+
+export function parseAgyUsageOutput(rawOutput, nowMs = Date.now()) {
+  const clean = stripAnsiCodes(String(rawOutput || '')).trim();
+  const fetchedAt = new Date(nowMs).toISOString();
+  if (!clean) {
+    return { ok: false, planTier: '', fiveHour: null, weekly: null, fetchedAt };
+  }
+
+  let jsonObj = parseJsonSafe(clean, null);
+  if (!jsonObj || typeof jsonObj !== 'object') {
+    const start = clean.indexOf('{');
+    const end = clean.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      jsonObj = parseJsonSafe(clean.slice(start, end + 1), null);
+    }
+  }
+
+  let planTier = '';
+  let fiveHour = null;
+  let weekly = null;
+
+  if (jsonObj && typeof jsonObj === 'object') {
+    let quotaObj = getPropCI(jsonObj, ['quota']);
+    let container = jsonObj;
+    if (!quotaObj) {
+      const resNode = getPropCI(jsonObj, ['result', 'data']);
+      if (resNode && typeof resNode === 'object') {
+        const inner = getPropCI(resNode, ['quota']);
+        if (inner) {
+          quotaObj = inner;
+          container = resNode;
+        }
+      }
+    }
+    const rawTier =
+      getPropCI(jsonObj, ['plan_tier', 'planTier', 'plan', 'tier']) ||
+      (container !== jsonObj ? getPropCI(container, ['plan_tier', 'planTier', 'plan', 'tier']) : '') ||
+      (quotaObj ? getPropCI(quotaObj, ['plan_tier', 'planTier', 'plan', 'tier']) : '');
+    if (rawTier) planTier = normalizeAgyPlanTier(String(rawTier));
+
+    if (quotaObj && typeof quotaObj === 'object') {
+      let n5 = getPropCI(quotaObj, ['gemini-5h', 'gemini_5h', 'five_hour', 'fiveHour', 'five-hour', '5h', 'primary_5h', 'primary-5h']);
+      let nw = getPropCI(quotaObj, ['gemini-weekly', 'gemini_weekly', 'weekly', 'seven_day', 'sevenDay', '7d', 'primary_weekly', 'primary-weekly']);
+      if (!n5 || !nw) {
+        const gemGroup = getPropCI(quotaObj, ['gemini', 'primary', '1p']);
+        if (gemGroup && typeof gemGroup === 'object') {
+          if (!n5) n5 = getPropCI(gemGroup, ['5h', 'five_hour', 'fiveHour', 'five-hour']);
+          if (!nw) nw = getPropCI(gemGroup, ['weekly', '7d', 'seven_day', 'sevenDay']);
+        }
+      }
+      if (n5 !== undefined) fiveHour = convertJsonQuotaBucket(n5, nowMs);
+      if (nw !== undefined) weekly = convertJsonQuotaBucket(nw, nowMs);
+    }
+
+    // If agy --output-format json wraps plain text inside response/result/output/text/message
+    if (!fiveHour && !weekly) {
+      const textCandidate = getPropCI(jsonObj, ['response', 'output', 'text', 'message', 'content', 'result']);
+      if (typeof textCandidate === 'string' && textCandidate.trim()) {
+        const parsedText = parseAgyUsagePlainText(textCandidate, nowMs);
+        if (!planTier && parsedText.planTier) planTier = parsedText.planTier;
+        fiveHour = parsedText.fiveHour;
+        weekly = parsedText.weekly;
+      }
+    }
+  }
+
+  if (!fiveHour && !weekly) {
+    const parsedText = parseAgyUsagePlainText(clean, nowMs);
+    if (!planTier && parsedText.planTier) planTier = parsedText.planTier;
+    fiveHour = parsedText.fiveHour;
+    weekly = parsedText.weekly;
+  }
+
+  return {
+    ok: Boolean(fiveHour || weekly),
+    planTier,
+    fiveHour,
+    weekly,
+    fetchedAt,
+  };
+}
+
+function defaultExecAgyUsage() {
+  return new Promise((resolve, reject) => {
+    const cmd = process.platform === 'win32' ? 'agy.exe' : 'agy';
+    const args = ['-p', '/usage', '--output-format', 'json', '--print-timeout', '20s'];
+    execFile(
+      cmd,
+      args,
+      { timeout: 22_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true },
+      (err, stdout, stderr) => {
+        if (err && err.code === 'ENOENT' && cmd === 'agy.exe') {
+          execFile(
+            'agy',
+            args,
+            { timeout: 22_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true },
+            (err2, stdout2, stderr2) => {
+              if (err2 && !String(stdout2 || '').trim()) {
+                return reject(err2);
+              }
+              resolve({ stdout: String(stdout2 || ''), stderr: String(stderr2 || '') });
+            }
+          );
+          return;
+        }
+        if (err && !String(stdout || '').trim()) {
+          return reject(err);
+        }
+        resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
+      }
+    );
+  });
+}
+
+const defaultGeminiQuotaState = {
+  cache: null,
+  cachedAt: 0,
+  lastManualAt: 0,
+};
+
+export async function fetchGeminiOfficialQuota({
+  force = false,
+  execFn = null,
+  nowMs = Date.now(),
+  state = defaultGeminiQuotaState,
+} = {}) {
+  const cooldownElapsed = state.lastManualAt > 0 ? nowMs - state.lastManualAt : GEMINI_QUOTA_COOLDOWN_MS;
+  const cooldownRemainingSec =
+    state.lastManualAt > 0 && cooldownElapsed < GEMINI_QUOTA_COOLDOWN_MS
+      ? Math.max(1, Math.ceil((GEMINI_QUOTA_COOLDOWN_MS - cooldownElapsed) / 1000))
+      : 0;
+
+  if (force && cooldownRemainingSec > 0) {
+    const base = state.cache || {
+      status: 'unavailable',
+      source: 'agy-cli',
+      planTier: '',
+      fiveHour: null,
+      weekly: null,
+      fetchedAt: '',
+      reason: '暂无已缓存的官方额度数据',
+    };
+    return {
+      ...base,
+      cached: true,
+      cooldownBlocked: true,
+      cooldownRemainingSec,
+      reason: `防风控冷却中，请 ${cooldownRemainingSec} 秒后再试`,
+    };
+  }
+
+  if (!force && state.cache) {
+    const ttl = state.cache.status === 'ready' ? GEMINI_QUOTA_CACHE_TTL_MS : GEMINI_QUOTA_UNAVAILABLE_TTL_MS;
+    if (nowMs - state.cachedAt < ttl) {
+      return {
+        ...state.cache,
+        cached: true,
+        cooldownBlocked: false,
+        cooldownRemainingSec,
+      };
+    }
+  }
+
+  if (force) {
+    state.lastManualAt = nowMs;
+  }
+
+  try {
+    const runner = typeof execFn === 'function' ? execFn : defaultExecAgyUsage;
+    const execOut = await runner();
+    const rawStdout = typeof execOut === 'string' ? execOut : String(execOut?.stdout || '');
+    const rawStderr = typeof execOut === 'string' ? '' : String(execOut?.stderr || '');
+    const parsed = parseAgyUsageOutput(rawStdout || rawStderr, nowMs);
+
+    if (!parsed.ok) {
+      const unavailable = {
+        status: 'unavailable',
+        source: 'agy-cli',
+        planTier: parsed.planTier || '',
+        fiveHour: null,
+        weekly: null,
+        fetchedAt: parsed.fetchedAt,
+        reason: '未能从 agy /usage 输出中解析到额度信息（可能未登录或 CLI 版本输出格式变化）',
+        cached: false,
+        cooldownBlocked: false,
+        cooldownRemainingSec: force ? Math.ceil(GEMINI_QUOTA_COOLDOWN_MS / 1000) : 0,
+      };
+      state.cache = unavailable;
+      state.cachedAt = nowMs;
+      return unavailable;
+    }
+
+    const ready = {
+      status: 'ready',
+      source: 'agy-cli',
+      planTier: parsed.planTier || '',
+      fiveHour: parsed.fiveHour,
+      weekly: parsed.weekly,
+      fetchedAt: parsed.fetchedAt,
+      reason: '',
+      cached: false,
+      cooldownBlocked: false,
+      cooldownRemainingSec: force ? Math.ceil(GEMINI_QUOTA_COOLDOWN_MS / 1000) : 0,
+    };
+    state.cache = ready;
+    state.cachedAt = nowMs;
+    return ready;
+  } catch (err) {
+    const code = String(err?.code || '');
+    let reason = '官方只读命令 agy /usage 查询不可用';
+    if (code === 'ENOENT') {
+      reason = '当前主机未安装 agy CLI，仅展示网关与聊天室计量';
+    } else if (err?.killed || code === 'ETIMEDOUT') {
+      reason = '官方只读命令 agy /usage 查询超时（>20s）';
+    }
+    const unavailable = {
+      status: 'unavailable',
+      source: 'agy-cli',
+      planTier: '',
+      fiveHour: null,
+      weekly: null,
+      fetchedAt: new Date(nowMs).toISOString(),
+      reason,
+      cached: false,
+      cooldownBlocked: false,
+      cooldownRemainingSec: force ? Math.ceil(GEMINI_QUOTA_COOLDOWN_MS / 1000) : 0,
+    };
+    state.cache = unavailable;
+    state.cachedAt = nowMs;
+    return unavailable;
+  }
+}
+
+export function decoratePlanModels(rawPlanModels) {
+  const rawOptions = Array.isArray(rawPlanModels)
+    ? rawPlanModels
+    : Array.isArray(rawPlanModels?.options)
+      ? rawPlanModels.options
+      : [];
+  return rawOptions
+    .filter((opt) => opt && typeof opt === 'object' && (opt.id || opt.model))
+    .map((opt) => {
+      const id = String(opt.id || opt.model);
+      const provider = String(opt.provider || (id.startsWith('antigravity/') ? 'antigravity' : ''));
+      const isAcp = isAcpModelEntry({ ...opt, id, provider });
+      return {
+        ...opt,
+        id,
+        provider,
+        isAcp,
+        available: opt.available !== false,
+      };
+    });
+}
+
+export function pickPreferredAcpModel(models = []) {
+  const list = decoratePlanModels(models);
+  const preferred = list.find(
+    (m) =>
+      m.available &&
+      (m.provider === 'antigravity' ||
+        m.id.toLowerCase().includes('gemini') ||
+        m.id.toLowerCase().startsWith('antigravity/'))
+  );
+  if (preferred) return preferred.id;
+  const fallbackAcp = list.find((m) => m.available && m.isAcp);
+  return fallbackAcp ? fallbackAcp.id : '';
+}
+
+export function buildAcpTaskSpec({
+  role = null,
+  promptContext = '',
+  userContent = '',
+  acpModelId = '',
+  ttl = 900,
+  effort = null,
+} = {}) {
+  const model = String(acpModelId || '').trim();
+  if (!model || !ACP_MODEL_ID_RE.test(model)) {
+    throw createHttpError(400, '无效的 ACP 模型 ID');
+  }
+  const sections = [];
+  if (role && typeof role === 'object') {
+    const roleLines = [`[角色设定] 你当前扮演「${role.name || role.id}」${role.title ? `（${role.title}）` : ''}。`];
+    if (role.definition) roleLines.push(`职责定义：${role.definition}`);
+    else if (role.desc) roleLines.push(`职责描述：${role.desc}`);
+    sections.push(roleLines.join('\n'));
+  }
+  if (promptContext && String(promptContext).trim()) {
+    sections.push(String(promptContext).trim());
+  }
+  sections.push(`[用户指令]\n${String(userContent || '').trim()}`);
+  const finalPrompt = sections.join('\n\n').slice(0, 12000);
+  const safeTtl = parseIntClamped(ttl, 900, 1, 86400);
+
+  // Strict DSH schedule_model.validate_spec contract: ONLY { prompt, scheduled_model, ttl }
+  return {
+    prompt: finalPrompt,
+    scheduled_model: {
+      model,
+      effort: effort ? String(effort).slice(0, 32) : null,
+    },
+    ttl: safeTtl,
+  };
+}
+
+export const BUILTIN_DSH_ROLES = Object.freeze([
+  Object.freeze({
+    id: 'chief',
+    name: '群管家',
+    shortLabel: '管',
+    tone: 'indigo',
+    title: '总管 / 团队统筹',
+    desc: '负责群内静默分派、多角色团队编排与持久化对话协调',
+    definition: '统筹团队拆解目标、自动派单并组织 EGM 自动审核复核。',
+    avatar: 'chief',
+    color: '#6366f1',
+    builtin: true,
+    isSteward: true,
+    isReviewer: false,
+    keywords: ['总管', '统筹', '协调', '编排', '团队', '计划', '总结全局'],
+    defaultModel: 'antigravity/gemini-4-neon',
+    autoModel: true,
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'developer',
+    name: '开发员',
+    shortLabel: '发',
+    tone: 'blue',
+    title: '软件研发 / 调试',
+    desc: '负责前后端代码实现、缺陷修复、单元测试与架构重构',
+    definition: '专注于工程代码编写、接口联调、排错修复与自动化测试。',
+    avatar: 'developer',
+    color: '#0ea5e9',
+    builtin: true,
+    isSteward: false,
+    isReviewer: false,
+    keywords: ['代码', '开发', '编程', 'bug', '修复', '重构', '接口', 'api', 'sql', '前端', '后端', '测试', 'git', '脚本', '函数', 'node', 'python', 'c++', 'qt'],
+    defaultModel: 'antigravity/gemini-4-neon',
+    autoModel: true,
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'reviewer',
+    name: '自动审核员',
+    shortLabel: '审',
+    tone: 'teal',
+    title: 'EGM 双路复核',
+    desc: '负责 EGM 双路独立复核、代码/方案质量审查与风险把关',
+    definition: '在关键交付与团队协同任务中执行双路独立复核，核验逻辑与边界风险。',
+    avatar: 'reviewer',
+    color: '#8b5cf6',
+    builtin: true,
+    isSteward: false,
+    isReviewer: true,
+    keywords: ['审核', '复核', '评审', 'review', 'egm', '检查', '验收', '把关', '走查', '核对'],
+    defaultModel: 'antigravity/gemini-4-carbon',
+    autoModel: true,
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'operator',
+    name: '运维专员',
+    shortLabel: '维',
+    tone: 'green',
+    title: '系统运维 / 基础设施',
+    desc: '负责服务器巡检、PVE/Docker/网络排查、部署与故障恢复',
+    definition: '处理主机运维、容器编排、网络路由、DNS、TLS 证书与日志定位。',
+    avatar: 'operator',
+    color: '#10b981',
+    builtin: true,
+    isSteward: false,
+    isReviewer: false,
+    keywords: ['运维', '服务器', '主机', 'pve', 'docker', 'systemd', 'nginx', '网络', '路由', 'dns', '重启', '部署', '磁盘', '内存', 'cpu', '端口', '容器', '日志', 'headscale', 'vps'],
+    defaultModel: 'antigravity/gemini-4-neon',
+    autoModel: true,
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'researcher',
+    name: '调研员',
+    shortLabel: '研',
+    tone: 'amber',
+    title: '情报检索 / 对比调研',
+    desc: '负责技术调研、竞品对比、资料检索与证据汇总',
+    definition: '检索资料并输出结构化方案对比、来源引用与决策建议。',
+    avatar: 'researcher',
+    color: '#f59e0b',
+    builtin: true,
+    isSteward: false,
+    isReviewer: false,
+    keywords: ['调研', '研究', '对比', '分析', '检索', '搜索', '选型', '报告', '方案对比', '资料', '评测', '趋势'],
+    defaultModel: 'antigravity/gemini-4-carbon',
+    autoModel: true,
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'office',
+    name: '办公助理',
+    shortLabel: '办',
+    tone: 'teal',
+    title: '文档 / 日程 / 纪要',
+    desc: '负责会议纪要、周报总结、表格整理与日常事务跟进',
+    definition: '整理待办、提炼纪要、起草规范化工作汇报与日常文档。',
+    avatar: 'office',
+    color: '#14b8a6',
+    builtin: true,
+    isSteward: false,
+    isReviewer: false,
+    keywords: ['文档', '纪要', '周报', '日程', '邮件', '总结', '待办', '表格', '汇报', '会议', '整理', '随手记'],
+    defaultModel: 'antigravity/gemini-4-neon',
+    autoModel: true,
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'creator',
+    name: '创作者',
+    shortLabel: '创',
+    tone: 'rose',
+    title: '内容 / 文案 / 设计',
+    desc: '负责文案撰写、视觉创意、页面交互设计与多媒介内容创作',
+    definition: '创作高质量文案、宣传内容、故事脚本与视觉设计构思。',
+    avatar: 'creator',
+    color: '#ec4899',
+    builtin: true,
+    isSteward: false,
+    isReviewer: false,
+    keywords: ['文案', '创作', '设计', '海报', '润色', '排版', '文章', '标题', '宣传', '故事', '脚本', '创意', 'ui'],
+    defaultModel: 'antigravity/gemini-4-neon',
+    autoModel: true,
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'guardian',
+    name: '安全守卫',
+    shortLabel: '安',
+    tone: 'rose',
+    title: '安全审计 / 权限风控',
+    desc: '负责安全审计、WAF 规则、权限治理、漏洞排查与风险拦截',
+    definition: '守护系统边界安全、审查高危操作、分析攻击事件并提出加固建议。',
+    avatar: 'guardian',
+    color: '#ef4444',
+    builtin: true,
+    isSteward: false,
+    isReviewer: false,
+    keywords: ['安全', '审计', 'waf', '防火墙', '权限', '漏洞', '加密', '证书', '攻击', '风控', '拦截', '密钥', 'token', '鉴权'],
+    defaultModel: 'antigravity/gemini-4-neon',
+    autoModel: true,
+    enabled: true,
+  }),
+]);
+
+function deriveRoleTone(roleId = '', color = '') {
+  const c = String(color || '').toLowerCase();
+  if (c.includes('6366f1') || c.includes('8b5cf6') || c.includes('5856d6')) return 'indigo';
+  if (c.includes('0ea5e9') || c.includes('007aff') || c.includes('38bdf8')) return 'blue';
+  if (c.includes('14b8a6') || c.includes('2dd4bf')) return 'teal';
+  if (c.includes('10b981') || c.includes('22c55e')) return 'green';
+  if (c.includes('f59e0b') || c.includes('fb923c')) return 'amber';
+  if (c.includes('ec4899') || c.includes('ef4444') || c.includes('f43f5e')) return 'rose';
+  const str = String(roleId || 'role');
+  let hash = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    hash = (hash * 31 + str.charCodeAt(i)) >>> 0;
+  }
+  return ROLE_TONES[hash % ROLE_TONES.length];
+}
+
+function deriveRoleShortLabel(role = {}) {
+  if (role.shortLabel && String(role.shortLabel).trim()) {
+    return String(role.shortLabel).trim().slice(0, 2);
+  }
+  const name = String(role.name || role.id || 'A').trim();
+  return name.slice(0, 1) || 'A';
+}
+
+function stringifyErrorNode(node, depth = 0) {
+  if (node === null || node === undefined || depth > 6) return '';
+  if (typeof node === 'string') return node.trim();
+  if (typeof node === 'number' || typeof node === 'boolean') return String(node);
+  if (Array.isArray(node)) {
+    const parts = node
+      .map((item) => {
+        if (item && typeof item === 'object' && (item.msg !== undefined || item.message !== undefined)) {
+          const loc = Array.isArray(item.loc)
+            ? item.loc.filter((seg) => seg !== 'body').join('.')
+            : typeof item.loc === 'string'
+              ? item.loc.trim()
+              : '';
+          const msg = stringifyErrorNode(item.msg ?? item.message, depth + 1);
+          return loc && msg ? `${loc}: ${msg}` : msg || loc;
+        }
+        return stringifyErrorNode(item, depth + 1);
+      })
+      .filter(Boolean);
+    return parts.join('; ');
+  }
+  if (typeof node === 'object') {
+    for (const key of ['detail', 'error', 'message', 'msg', 'reason']) {
+      if (node[key] !== undefined && node[key] !== null) {
+        const extracted = stringifyErrorNode(node[key], depth + 1);
+        if (extracted) return extracted;
+      }
+    }
+    try {
+      const json = JSON.stringify(node);
+      return json && json !== '{}' ? json.slice(0, 220) : '';
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+function createHttpError(statusCode, message, extra = undefined) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  if (extra && typeof extra === 'object') {
+    err.extra = extra;
+  }
+  return err;
+}
+
+function parseBoolStrict(val, fallback) {
+  if (val === undefined || val === null || val === '') return fallback;
+  if (typeof val === 'boolean') return val;
+  const s = String(val).trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(s)) return true;
+  if (['0', 'false', 'no', 'off'].includes(s)) return false;
+  return fallback;
+}
+
+function parseIntClamped(val, fallback, min, max) {
+  const n = Number.parseInt(String(val ?? ''), 10);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function parseJsonSafe(raw, fallback) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  if (typeof raw !== 'string') return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+export function makeIdempotencyKey(prefix = 'hub') {
+  const safePrefix = String(prefix || 'hub')
+    .replace(/[^a-zA-Z0-9_.-]/g, '')
+    .slice(0, 24) || 'hub';
+  const rand = crypto.randomBytes(12).toString('hex');
+  return `${safePrefix}-${Date.now().toString(36)}-${rand}`.slice(0, 100);
+}
+
+function normalizeIdempotencyKey(key, fallbackPrefix = 'hub') {
+  const candidate = String(key || '').trim();
+  if (candidate && IDEMPOTENCY_KEY_RE.test(candidate)) {
+    return candidate;
+  }
+  return makeIdempotencyKey(fallbackPrefix);
+}
+
+function sanitizeRoleId(roleId) {
+  const id = String(roleId ?? '').trim();
+  if (!SAFE_ROLE_ID_RE.test(id)) {
+    throw createHttpError(400, '无效的角色 ID');
+  }
+  return id;
+}
+
+function sanitizeTaskId(tid) {
+  const id = String(tid ?? '').trim();
+  if (!SAFE_TASK_ID_RE.test(id)) {
+    throw createHttpError(400, '无效的 DSH 任务 ID');
+  }
+  return id;
+}
+
+export class DshAdapter {
+  constructor(config, db = null) {
+    this.config = config || {};
+    this.db = db;
+    // Dedicated HTTPS agents for DSH only — never mutate process.env.NODE_TLS_REJECT_UNAUTHORIZED
+    this._secureAgent = new https.Agent({ rejectUnauthorized: true, keepAlive: false });
+    this._insecureAgent = new https.Agent({ rejectUnauthorized: false, keepAlive: false });
+    this._planModelsCache = { at: 0, options: null };
+    this._profilesCache = { at: 0, url: '', data: null };
+    this._geminiQuotaState = { cache: null, cachedAt: 0, lastManualAt: 0 };
+    this._deepseekBalanceCache = { at: 0, data: null };
+    this._gatewayModelsCache = { at: 0, ids: null, url: '' };
+    this._gatewayModelsInfoCache = { at: 0, url: '', keyHash: '', data: null };
+  }
+
+  invalidateProfilesCache() {
+    this._profilesCache = { at: 0, url: '', data: null };
+  }
+
+  getCachedGatewayModels() {
+    return this._gatewayModelsCache;
+  }
+
+  invalidateGatewayModelsCache() {
+    this._gatewayModelsCache = { at: 0, ids: null, url: '' };
+    this._gatewayModelsInfoCache = { at: 0, url: '', keyHash: '', data: null };
+    this._planModelsCache = { at: 0, options: null };
+  }
+
+  _readDbConfigMap() {
+    const map = {};
+    if (!this.db?.db) return map;
+    try {
+      const rows = this.db.db.prepare('SELECT key, value FROM agent_chat_config').all();
+      for (const row of rows) {
+        if (row && typeof row.key === 'string') {
+          map[row.key] = String(row.value ?? '');
+        }
+      }
+    } catch {
+      // agent_chat_config table may not be initialized yet
+    }
+    return map;
+  }
+
+  _readDbRolePrefsMap() {
+    const map = new Map();
+    if (!this.db?.db) return map;
+    try {
+      const rows = this.db.db.prepare('SELECT * FROM agent_chat_role_prefs').all();
+      for (const row of rows) {
+        if (!row?.role_id) continue;
+        map.set(row.role_id, {
+          roleId: row.role_id,
+          name: row.name || '',
+          desc: row.desc || '',
+          definition: row.definition || '',
+          avatar: row.avatar || '',
+          color: row.color || '',
+          keywords: parseJsonSafe(row.keywords_json, []),
+          defaultModel: row.default_model || '',
+          enabled: row.enabled !== 0,
+          isCustom: Boolean(row.is_custom),
+          updatedAt: row.updated_at || '',
+        });
+      }
+    } catch {
+      // agent_chat_role_prefs table may not be initialized yet
+    }
+    return map;
+  }
+
+  getEffectiveConfig(override = null) {
+    const dbMap = this._readDbConfigMap();
+    const envDsh = this.config?.dsh || {};
+
+    const baseUrl = (
+      (dbMap.dsh_url && dbMap.dsh_url.trim()) ||
+      (envDsh.url && String(envDsh.url).trim()) ||
+      DEFAULT_DSH_URL
+    ).replace(/\/+$/, '');
+
+    const savedToken =
+      dbMap.dsh_api_token !== undefined && dbMap.dsh_api_token !== ''
+        ? dbMap.dsh_api_token.trim()
+        : String(envDsh.apiToken || '').trim();
+
+    const savedTlsInsecure =
+      dbMap.dsh_tls_insecure !== undefined && dbMap.dsh_tls_insecure !== ''
+        ? parseBoolStrict(dbMap.dsh_tls_insecure, true)
+        : parseBoolStrict(envDsh.tlsInsecure, true);
+
+    const savedTimeoutMs =
+      dbMap.dsh_timeout_ms !== undefined && dbMap.dsh_timeout_ms !== ''
+        ? parseIntClamped(dbMap.dsh_timeout_ms, DEFAULT_DSH_TIMEOUT_MS, 1000, 120000)
+        : parseIntClamped(envDsh.timeoutMs, DEFAULT_DSH_TIMEOUT_MS, 1000, 120000);
+
+    const idleSplitMinutes = parseIntClamped(dbMap.idle_split_minutes, 30, 1, 1440);
+    const continuousWindowSec = parseIntClamped(dbMap.continuous_window_sec, 180, 10, 3600);
+    const contextBudgetTokens = parseIntClamped(dbMap.context_budget_tokens, 12000, 1000, 128000);
+    const autoEgmReview = parseBoolStrict(dbMap.auto_egm_review, true);
+    const rawExecMode = String(dbMap.execution_mode || DEFAULT_EXECUTION_MODE).trim();
+    const executionMode = VALID_EXECUTION_MODES.has(rawExecMode) ? rawExecMode : DEFAULT_EXECUTION_MODE;
+    const defaultAcpModel = String(dbMap.default_acp_model || '').trim() || DEFAULT_ACP_MODEL;
+    const modelGatewayUrl = (
+      (dbMap.model_gateway_url && dbMap.model_gateway_url.trim()) ||
+      (envDsh.modelGatewayUrl && String(envDsh.modelGatewayUrl).trim()) ||
+      DEFAULT_MODEL_GATEWAY_URL
+    ).replace(/\/+$/, '');
+    const modelGatewayKey =
+      dbMap.model_gateway_key !== undefined
+        ? dbMap.model_gateway_key.trim()
+        : String(envDsh.modelGatewayKey || '').trim();
+    const deepseekApiKey = String(envDsh.deepseekApiKey || '').trim();
+
+    if (!override || typeof override !== 'object') {
+      return {
+        url: baseUrl,
+        apiToken: savedToken,
+        tlsInsecure: savedTlsInsecure,
+        timeoutMs: savedTimeoutMs,
+        idleSplitMinutes,
+        continuousWindowSec,
+        contextBudgetTokens,
+        autoEgmReview,
+        executionMode,
+        defaultAcpModel,
+        modelGatewayUrl,
+        modelGatewayKey,
+        deepseekApiKey,
+      };
+    }
+
+    const overrideUrl =
+      typeof override.url === 'string' && override.url.trim()
+        ? override.url.trim().replace(/\/+$/, '')
+        : baseUrl;
+    const overrideToken =
+      typeof override.apiToken === 'string' && override.apiToken.trim()
+        ? override.apiToken.trim()
+        : override.useSavedToken === false
+          ? ''
+          : savedToken;
+    const overrideTlsInsecure =
+      override.tlsInsecure !== undefined
+        ? parseBoolStrict(override.tlsInsecure, savedTlsInsecure)
+        : savedTlsInsecure;
+    const overrideTimeoutMs =
+      override.timeoutMs !== undefined
+        ? parseIntClamped(override.timeoutMs, savedTimeoutMs, 1000, 120000)
+        : savedTimeoutMs;
+    const overrideModelGatewayUrl =
+      typeof override.modelGatewayUrl === 'string' && override.modelGatewayUrl.trim()
+        ? override.modelGatewayUrl.trim().replace(/\/+$/, '')
+        : modelGatewayUrl;
+    const overrideModelGatewayKey =
+      typeof override.modelGatewayKey === 'string' && override.modelGatewayKey.trim()
+        ? override.modelGatewayKey.trim()
+        : modelGatewayKey;
+
+    return {
+      url: overrideUrl,
+      apiToken: overrideToken,
+      tlsInsecure: overrideTlsInsecure,
+      timeoutMs: overrideTimeoutMs,
+      idleSplitMinutes,
+      continuousWindowSec,
+      contextBudgetTokens,
+      autoEgmReview,
+      executionMode,
+      defaultAcpModel,
+      modelGatewayUrl: overrideModelGatewayUrl,
+      modelGatewayKey: overrideModelGatewayKey,
+      deepseekApiKey,
+    };
+  }
+
+  isLiveReady(override = null) {
+    const cfg = this.getEffectiveConfig(override);
+    if (override && (override.url || override.apiToken)) {
+      return Boolean(cfg.url && cfg.apiToken);
+    }
+    if (this.config?.demoMode) return false;
+    return Boolean(cfg.url && cfg.apiToken);
+  }
+
+  getPublicConfig() {
+    const cfg = this.getEffectiveConfig();
+    return {
+      url: cfg.url,
+      dshUrl: cfg.url,
+      modelGatewayUrl: cfg.modelGatewayUrl,
+      hasModelGatewayKey: Boolean(cfg.modelGatewayKey),
+      modelGatewayKeyMask: maskSecret(cfg.modelGatewayKey),
+      tlsInsecure: cfg.tlsInsecure,
+      timeoutMs: cfg.timeoutMs,
+      hasToken: Boolean(cfg.apiToken),
+      hasDeepseekKey: Boolean(cfg.deepseekApiKey),
+      tokenMask: maskSecret(cfg.apiToken),
+      mode: this.isLiveReady() ? 'live' : 'demo',
+      demoMode: Boolean(this.config?.demoMode),
+      idleSplitMinutes: cfg.idleSplitMinutes,
+      continuousWindowSec: cfg.continuousWindowSec,
+      contextBudgetTokens: cfg.contextBudgetTokens,
+      autoEgmReview: cfg.autoEgmReview,
+      executionMode: cfg.executionMode,
+      defaultAcpModel: cfg.defaultAcpModel,
+    };
+  }
+
+  saveConfig(patch = {}) {
+    if (!this.db?.db || !patch || typeof patch !== 'object') {
+      return this.getPublicConfig();
+    }
+    const ts = new Date().toISOString();
+    const upsert = this.db.db.prepare(
+      'INSERT INTO agent_chat_config (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+    );
+    const rawUrl = patch.url !== undefined ? patch.url : patch.dshUrl;
+    if (rawUrl !== undefined) {
+      const cleanUrl = String(rawUrl ?? '').trim().replace(/\/+$/, '');
+      if (!isValidHttpUrl(cleanUrl, { allowEmpty: false })) {
+        throw createHttpError(400, 'DSH URL 格式无效，必须为合法的 http:// 或 https:// 地址');
+      }
+      upsert.run('dsh_url', cleanUrl, ts);
+      this.invalidateProfilesCache();
+    }
+    if (patch.modelGatewayUrl !== undefined) {
+      const cleanGwUrl = String(patch.modelGatewayUrl ?? '').trim().replace(/\/+$/, '');
+      if (cleanGwUrl && !isValidHttpUrl(cleanGwUrl, { allowEmpty: false })) {
+        throw createHttpError(400, '模型网关地址格式无效，必须为合法的 http:// 或 https:// 地址');
+      }
+      upsert.run('model_gateway_url', cleanGwUrl || DEFAULT_MODEL_GATEWAY_URL, ts);
+      this.invalidateGatewayModelsCache();
+    }
+    if (patch.clearModelGatewayKey === true) {
+      upsert.run('model_gateway_key', '', ts);
+      this.invalidateGatewayModelsCache();
+    } else if (typeof patch.modelGatewayKey === 'string' && patch.modelGatewayKey.trim()) {
+      const cleanKey = patch.modelGatewayKey.trim();
+      if (cleanKey.length > 512 || /[\x00-\x1f\x7f\s]/.test(cleanKey)) {
+        throw createHttpError(400, '模型网关管理密钥格式无效');
+      }
+      upsert.run('model_gateway_key', cleanKey, ts);
+      this.invalidateGatewayModelsCache();
+    }
+    if (patch.clearToken === true) {
+      upsert.run('dsh_api_token', '', ts);
+      this.invalidateProfilesCache();
+    } else if (typeof patch.apiToken === 'string' && patch.apiToken.trim()) {
+      const cleanTok = patch.apiToken.trim();
+      if (cleanTok.length > 512 || /[\x00-\x1f\x7f\s]/.test(cleanTok)) {
+        throw createHttpError(400, 'DSH API Token 格式无效');
+      }
+      upsert.run('dsh_api_token', cleanTok, ts);
+      this.invalidateProfilesCache();
+    }
+    if (patch.tlsInsecure !== undefined) {
+      upsert.run('dsh_tls_insecure', parseBoolStrict(patch.tlsInsecure, true) ? 'true' : 'false', ts);
+    }
+    if (patch.timeoutMs !== undefined) {
+      upsert.run('dsh_timeout_ms', String(parseIntClamped(patch.timeoutMs, DEFAULT_DSH_TIMEOUT_MS, 1000, 120000)), ts);
+    }
+    if (patch.idleSplitMinutes !== undefined) {
+      upsert.run('idle_split_minutes', String(parseIntClamped(patch.idleSplitMinutes, 30, 1, 1440)), ts);
+    }
+    if (patch.continuousWindowSec !== undefined) {
+      upsert.run('continuous_window_sec', String(parseIntClamped(patch.continuousWindowSec, 180, 10, 3600)), ts);
+    }
+    if (patch.contextBudgetTokens !== undefined) {
+      upsert.run('context_budget_tokens', String(parseIntClamped(patch.contextBudgetTokens, 12000, 1000, 128000)), ts);
+    }
+    if (patch.autoEgmReview !== undefined) {
+      upsert.run('auto_egm_review', parseBoolStrict(patch.autoEgmReview, true) ? 'true' : 'false', ts);
+    }
+    if (patch.executionMode !== undefined) {
+      const execMode = String(patch.executionMode || '').trim();
+      if (!VALID_EXECUTION_MODES.has(execMode)) {
+        throw createHttpError(400, 'executionMode 必须为 dsh_acp 或 dsh_role');
+      }
+      upsert.run('execution_mode', execMode, ts);
+    }
+    if (patch.defaultAcpModel !== undefined) {
+      const modelId = String(patch.defaultAcpModel ?? '').trim();
+      if (modelId && (modelId.length > 150 || !ACP_MODEL_ID_RE.test(modelId))) {
+        throw createHttpError(400, 'defaultAcpModel 格式无效');
+      }
+      upsert.run('default_acp_model', modelId, ts);
+    }
+    return this.getPublicConfig();
+  }
+
+  async _request(method, apiPath, { body = undefined, idempotencyKey = undefined, override = null, timeoutMs = undefined } = {}) {
+    const cfg = this.getEffectiveConfig(override);
+    if (!cfg.url || !isValidHttpUrl(cfg.url, { allowEmpty: false })) {
+      throw createHttpError(400, 'DSH 服务地址无效');
+    }
+    if (!cfg.apiToken) {
+      throw createHttpError(401, '未配置 DSH API Token');
+    }
+
+    const upperMethod = String(method || 'GET').toUpperCase();
+    const targetUrl = new URL(apiPath.startsWith('/') ? apiPath : `/${apiPath}`, `${cfg.url}/`);
+    const isHttps = targetUrl.protocol === 'https:';
+    const transport = isHttps ? https : http;
+
+    const headers = {
+      Accept: 'application/json',
+      Authorization: `Bearer ${cfg.apiToken}`,
+      Connection: 'close',
+    };
+
+    let payload = null;
+    if (upperMethod !== 'GET' && upperMethod !== 'HEAD') {
+      headers['Idempotency-Key'] = normalizeIdempotencyKey(idempotencyKey, 'hub');
+      if (body !== undefined) {
+        payload = JSON.stringify(body);
+        headers['Content-Type'] = 'application/json; charset=utf-8';
+        headers['Content-Length'] = Buffer.byteLength(payload);
+      }
+    }
+
+    const reqTimeout = parseIntClamped(timeoutMs, cfg.timeoutMs, 1000, 120000);
+
+    return new Promise((resolve, reject) => {
+      const req = transport.request(
+        {
+          protocol: targetUrl.protocol,
+          hostname: targetUrl.hostname,
+          port: targetUrl.port || (isHttps ? 443 : 80),
+          path: `${targetUrl.pathname}${targetUrl.search}`,
+          method: upperMethod,
+          headers,
+          agent: isHttps ? (cfg.tlsInsecure ? this._insecureAgent : this._secureAgent) : undefined,
+        },
+        (res) => {
+          const chunks = [];
+          let totalBytes = 0;
+          const maxBytes = 8 * 1024 * 1024;
+          res.on('data', (chunk) => {
+            totalBytes += chunk.length;
+            if (totalBytes <= maxBytes) {
+              chunks.push(chunk);
+            }
+          });
+          res.on('end', () => {
+            const rawText = Buffer.concat(chunks).toString('utf8');
+            const parsed = parseJsonSafe(rawText, null);
+            const statusCode = Number(res.statusCode || 500);
+            if (statusCode >= 200 && statusCode < 300) {
+              resolve(parsed !== null ? parsed : rawText);
+              return;
+            }
+            const upstreamMsg =
+              stringifyErrorNode(parsed) ||
+              rawText.slice(0, 240) ||
+              `DSH API error (${statusCode})`;
+            reject(
+              createHttpError(statusCode >= 400 && statusCode < 600 ? statusCode : 502, `DSH: ${upstreamMsg}`, {
+                upstreamStatus: statusCode,
+                upstreamBody: parsed,
+              })
+            );
+          });
+        }
+      );
+
+      req.setTimeout(reqTimeout, () => {
+        req.destroy(createHttpError(504, `DSH 请求超时（>${reqTimeout}ms）`));
+      });
+
+      req.on('error', (err) => {
+        if (err?.statusCode) {
+          reject(err);
+          return;
+        }
+        reject(createHttpError(502, `无法连接 DSH 服务：${err?.message || 'network error'}`));
+      });
+
+      if (payload !== null) {
+        req.write(payload);
+      }
+      req.end();
+    });
+  }
+
+  // --- DSH Desk RPC endpoints: POST /v1/tasks/desk ---
+
+  async desk(op, args = {}, opts = {}) {
+    const cleanOp = String(op || '').trim();
+    if (!cleanOp) {
+      throw createHttpError(400, 'DSH desk op 不能为空');
+    }
+    return this._request('POST', '/v1/tasks/desk', {
+      body: { op: cleanOp, args: args && typeof args === 'object' ? args : {} },
+      idempotencyKey: opts.idempotencyKey || makeIdempotencyKey(`desk-${cleanOp}`),
+      override: opts.override || null,
+      timeoutMs: opts.timeoutMs,
+    });
+  }
+
+  async bootstrap(override = null) {
+    return this.desk('bootstrap', {}, { override });
+  }
+
+  async listProfiles(args = {}, opts = {}) {
+    const isDefaultQuery = !args || Object.keys(args).length === 0;
+    const now = Date.now();
+    const currentUrl = this.getEffectiveConfig(opts.override || null).url;
+    if (
+      isDefaultQuery &&
+      !opts.forceRefresh &&
+      !opts.override &&
+      this._profilesCache.data &&
+      this._profilesCache.url === currentUrl &&
+      now - this._profilesCache.at < PROFILES_CACHE_TTL_MS
+    ) {
+      return this._profilesCache.data;
+    }
+    const data = await this.desk('profiles', args, opts);
+    if (isDefaultQuery && !opts.override) {
+      this._profilesCache = { at: Date.now(), url: currentUrl, data };
+    }
+    return data;
+  }
+
+  async saveProfile({ id, name, definition, desc, avatar }, opts = {}) {
+    const cleanId = sanitizeRoleId(id);
+    const res = await this.desk(
+      'profile',
+      {
+        id: cleanId,
+        name: String(name || '').trim().slice(0, 32),
+        definition: String(definition || '').trim().slice(0, 500),
+        desc: String(desc || '').trim().slice(0, 500),
+        avatar: String(avatar || cleanId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 65) || 'default',
+      },
+      opts
+    );
+    this.invalidateProfilesCache();
+    return res;
+  }
+
+  async listPlanModels(opts = {}) {
+    return this.desk('plan-models', {}, opts);
+  }
+
+  async getRoleRules(roleId, opts = {}) {
+    return this.desk('rules', { id: sanitizeRoleId(roleId) }, opts);
+  }
+
+  async getTaskDetail(tid, opts = {}) {
+    return this.desk('task-detail', { id: sanitizeTaskId(tid) }, opts);
+  }
+
+  async guideTask(tid, text, opts = {}) {
+    const cleanText = String(text || '').trim();
+    if (!cleanText) {
+      throw createHttpError(400, '指导内容不能为空');
+    }
+    return this.desk('task-guide', { id: sanitizeTaskId(tid), text: cleanText.slice(0, 4000) }, opts);
+  }
+
+  async getTaskArtifacts(tid, opts = {}) {
+    return this.desk('task-artifacts', { id: sanitizeTaskId(tid) }, opts);
+  }
+
+  async getTaskUsage(tid, opts = {}) {
+    return this.desk('task-usage', { id: sanitizeTaskId(tid) }, opts);
+  }
+
+  async fetchGatewayUsage(days = 7, opts = {}) {
+    const numDays = Number(days);
+    if (!Number.isInteger(numDays) || !VALID_USAGE_DAYS.has(numDays)) {
+      throw createHttpError(400, 'days 参数仅支持 7、30 或 90');
+    }
+    return this.desk('gateway-usage', { days: numDays }, opts);
+  }
+
+  async resumeQuotaTask(tid, opts = {}) {
+    return this.desk('task-resume-quota', { id: sanitizeTaskId(tid) }, opts);
+  }
+
+  async switchTaskMemberModel(tid, { role = '', model = '', effort = null } = {}, opts = {}) {
+    const cleanModel = String(model || '').trim();
+    if (cleanModel && !ACP_MODEL_ID_RE.test(cleanModel)) {
+      throw createHttpError(400, '无效的模型 ID');
+    }
+    const args = {
+      id: sanitizeTaskId(tid),
+      ...(role ? { role: sanitizeRoleId(role) } : {}),
+      ...(cleanModel ? { model: cleanModel } : {}),
+      ...(effort ? { effort: String(effort).slice(0, 32) } : {}),
+    };
+    return this.desk('task-member-model', args, opts);
+  }
+
+  async _rawHttpRequest(
+    method,
+    targetUrlStr,
+    { tlsInsecure = true, apiKey = '', body = undefined, timeoutMs = DEFAULT_GATEWAY_PROBE_TIMEOUT_MS } = {}
+  ) {
+    const start = Date.now();
+    const upperMethod = String(method || 'GET').toUpperCase();
+    const targetUrl = new URL(targetUrlStr);
+    const isHttps = targetUrl.protocol === 'https:';
+    const transport = isHttps ? https : http;
+    const headers = {
+      Accept: 'application/json',
+      Connection: 'close',
+    };
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+      headers['x-litellm-api-key'] = apiKey;
+    }
+
+    let payload = null;
+    if (body !== undefined && upperMethod !== 'GET' && upperMethod !== 'HEAD') {
+      payload = JSON.stringify(body);
+      headers['Content-Type'] = 'application/json; charset=utf-8';
+      headers['Content-Length'] = Buffer.byteLength(payload);
+    }
+
+    return new Promise((resolve, reject) => {
+      const req = transport.request(
+        {
+          protocol: targetUrl.protocol,
+          hostname: targetUrl.hostname,
+          port: targetUrl.port || (isHttps ? 443 : 80),
+          path: `${targetUrl.pathname}${targetUrl.search}`,
+          method: upperMethod,
+          headers,
+          agent: isHttps ? (tlsInsecure ? this._insecureAgent : this._secureAgent) : undefined,
+        },
+        (res) => {
+          const chunks = [];
+          let totalBytes = 0;
+          const maxBytes = 4 * 1024 * 1024;
+          res.on('data', (chunk) => {
+            totalBytes += chunk.length;
+            if (totalBytes <= maxBytes) chunks.push(chunk);
+          });
+          res.on('end', () => {
+            const text = Buffer.concat(chunks).toString('utf8');
+            resolve({
+              statusCode: Number(res.statusCode || 0),
+              json: parseJsonSafe(text, null),
+              text,
+              latencyMs: Date.now() - start,
+            });
+          });
+        }
+      );
+
+      req.setTimeout(timeoutMs, () => {
+        const timeoutErr = createHttpError(504, `模型网关请求超时（>${timeoutMs}ms）`);
+        timeoutErr.code = 'ETIMEDOUT';
+        req.destroy(timeoutErr);
+      });
+      req.on('error', (err) => {
+        if (err?.statusCode === 504 || err?.code === 'ETIMEDOUT') {
+          reject(err.statusCode ? err : createHttpError(504, `模型网关请求超时（>${timeoutMs}ms）`));
+          return;
+        }
+        if (err?.statusCode) {
+          reject(err);
+          return;
+        }
+        const netErr = createHttpError(502, `无法连接模型网关：${err?.message || 'network error'}`);
+        netErr.code = err?.code || 'ECONNREFUSED';
+        reject(netErr);
+      });
+      if (payload !== null) req.write(payload);
+      req.end();
+    });
+  }
+
+  async _rawHttpGet(targetUrlStr, opts = {}) {
+    return this._rawHttpRequest('GET', targetUrlStr, opts);
+  }
+
+  _requireGatewayWriteConfig(override = null) {
+    const cfg = this.getEffectiveConfig(override);
+    const gwUrl = String(cfg.modelGatewayUrl || '').trim().replace(/\/+$/, '');
+    if (!gwUrl || !isValidHttpUrl(gwUrl, { allowEmpty: false })) {
+      throw createHttpError(400, '模型网关地址无效，需要以 http:// 或 https:// 开头');
+    }
+    if (!cfg.modelGatewayKey) {
+      throw createHttpError(400, '请先配置模型网关管理密钥（LiteLLM Master Key）以启用双向同步');
+    }
+    return { ...cfg, modelGatewayUrl: gwUrl };
+  }
+
+  _sanitizeGatewayModelId(modelId) {
+    const id = String(modelId ?? '').trim();
+    if (!id || id.includes('..') || /[\x00-\x1f\x7f\s]/.test(id) || !SAFE_GATEWAY_MODEL_ID_RE.test(id)) {
+      throw createHttpError(400, '无效的网关模型 ID');
+    }
+    return id;
+  }
+
+  _extractGatewayError(res, fallback) {
+    const extracted =
+      stringifyErrorNode(res?.json) ||
+      String(res?.text || '').trim().slice(0, 240);
+    if (!extracted || extracted === '[object Object]') {
+      return fallback;
+    }
+    return extracted.startsWith('模型网关:') ? extracted : `模型网关: ${extracted}`;
+  }
+
+  _normalizeGatewayModelEntry(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const params = raw.litellm_params && typeof raw.litellm_params === 'object' ? raw.litellm_params : {};
+    const info = raw.model_info && typeof raw.model_info === 'object' ? raw.model_info : {};
+    const modelName = String(raw.model_name || raw.modelName || '').trim();
+    const id = String(info.id || raw.id || '').trim();
+    if (!modelName && !id) return null;
+
+    const providerModel = String(params.model || '').trim();
+    const apiBase = String(params.api_base || '').trim();
+    const customLlmProvider = String(params.custom_llm_provider || '').trim();
+    const toOptNum = (v) => {
+      if (v === undefined || v === null || v === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    };
+    const providerHint =
+      customLlmProvider ||
+      (providerModel.includes('/') ? providerModel.split('/')[0] : '');
+
+    return {
+      id: id || modelName,
+      modelName: modelName || id,
+      providerModel,
+      apiBase,
+      customLlmProvider,
+      rpm: toOptNum(params.rpm),
+      tpm: toOptNum(params.tpm),
+      timeout: toOptNum(params.timeout),
+      dbModel: Boolean(info.db_model),
+      blocked: Boolean(info.blocked),
+      baseModel: String(info.base_model || '').trim(),
+      createdAt: String(info.created_at || '').trim(),
+      updatedAt: String(info.updated_at || '').trim(),
+      family: classifyModelFamily({ id: modelName || providerModel, provider: providerHint }),
+    };
+  }
+
+  _parseGatewayModelPayload(payload = {}, { isUpdate = false } = {}) {
+    if (!payload || typeof payload !== 'object') {
+      throw createHttpError(400, '请求体不能为空');
+    }
+    const rawModelName = payload.modelName !== undefined ? payload.modelName : payload.model_name;
+    const rawProviderModel =
+      payload.providerModel !== undefined
+        ? payload.providerModel
+        : payload.litellmModel !== undefined
+          ? payload.litellmModel
+          : payload.litellm_params?.model;
+    const rawApiBase =
+      payload.apiBase !== undefined ? payload.apiBase : payload.litellm_params?.api_base;
+    const rawApiKey =
+      payload.apiKey !== undefined ? payload.apiKey : payload.litellm_params?.api_key;
+    const rawCustomProvider =
+      payload.customLlmProvider !== undefined
+        ? payload.customLlmProvider
+        : payload.litellm_params?.custom_llm_provider;
+    const rawRpm = payload.rpm !== undefined ? payload.rpm : payload.litellm_params?.rpm;
+    const rawTpm = payload.tpm !== undefined ? payload.tpm : payload.litellm_params?.tpm;
+    const rawTimeout = payload.timeout !== undefined ? payload.timeout : payload.litellm_params?.timeout;
+    const rawBaseModel = payload.baseModel !== undefined ? payload.baseModel : payload.model_info?.base_model;
+
+    let modelName;
+    if (rawModelName !== undefined || !isUpdate) {
+      modelName = String(rawModelName ?? '').trim();
+      if (!modelName || modelName.length > 128 || /[\x00-\x1f\x7f\s]/.test(modelName) || !ACP_MODEL_ID_RE.test(modelName)) {
+        throw createHttpError(400, '模型别名 (model_name) 必填，长度 1~128 且不能包含空格或控制字符');
+      }
+    }
+
+    let providerModel;
+    if (rawProviderModel !== undefined || !isUpdate) {
+      providerModel = String(rawProviderModel ?? '').trim();
+      if (!providerModel || providerModel.length > 200 || /[\x00-\x1f\x7f]/.test(providerModel)) {
+        throw createHttpError(400, '上游模型标识 (litellm_params.model) 必填，长度 1~200 且不能包含控制字符');
+      }
+    }
+
+    const litellmParams = {};
+    if (providerModel !== undefined) litellmParams.model = providerModel;
+
+    if (rawApiBase !== undefined) {
+      const apiBase = String(rawApiBase ?? '').trim();
+      if (apiBase) {
+        if (!isValidHttpUrl(apiBase, { allowEmpty: false })) {
+          throw createHttpError(400, '上游 API Base 必须为合法的 http:// 或 https:// 地址');
+        }
+        litellmParams.api_base = apiBase;
+      } else if (isUpdate) {
+        litellmParams.api_base = null;
+      }
+    }
+
+    if (rawApiKey !== undefined) {
+      const apiKey = String(rawApiKey ?? '').trim();
+      if (apiKey) {
+        if (apiKey.length > 512 || /[\x00-\x1f\x7f]/.test(apiKey)) {
+          throw createHttpError(400, '上游 API Key 格式无效');
+        }
+        litellmParams.api_key = apiKey;
+      }
+      // On edit, empty apiKey is intentionally omitted so gateway retains existing key
+    }
+
+    if (rawCustomProvider !== undefined) {
+      const cp = String(rawCustomProvider ?? '').trim();
+      if (cp) {
+        if (cp.length > 64 || /[\x00-\x1f\x7f\s]/.test(cp)) {
+          throw createHttpError(400, 'custom_llm_provider 格式无效');
+        }
+        litellmParams.custom_llm_provider = cp;
+      } else if (isUpdate) {
+        litellmParams.custom_llm_provider = null;
+      }
+    }
+
+    const parseOptPositiveInt = (rawVal, fieldName, maxVal) => {
+      if (rawVal === undefined) return undefined;
+      if (rawVal === null || rawVal === '') return isUpdate ? null : undefined;
+      const n = Number(rawVal);
+      if (!Number.isFinite(n) || n <= 0 || n > maxVal) {
+        throw createHttpError(400, `${fieldName} 必须为正整数（1~${maxVal}）`);
+      }
+      return Math.round(n);
+    };
+
+    const rpm = parseOptPositiveInt(rawRpm, 'RPM', 1_000_000);
+    if (rpm !== undefined) litellmParams.rpm = rpm;
+    const tpm = parseOptPositiveInt(rawTpm, 'TPM', 1_000_000_000);
+    if (tpm !== undefined) litellmParams.tpm = tpm;
+    const timeout = parseOptPositiveInt(rawTimeout, 'timeout', 3600);
+    if (timeout !== undefined) litellmParams.timeout = timeout;
+
+    const modelInfo = {};
+    if (rawBaseModel !== undefined) {
+      const bm = String(rawBaseModel ?? '').trim();
+      if (bm.length > 128 || /[\x00-\x1f\x7f]/.test(bm)) {
+        throw createHttpError(400, 'base_model 格式无效');
+      }
+      if (bm) modelInfo.base_model = bm;
+      else if (isUpdate) modelInfo.base_model = null;
+    }
+
+    return { modelName, litellmParams, modelInfo };
+  }
+
+  async listGatewayModels({ forceRefresh = false, override = null } = {}) {
+    const cfg = this.getEffectiveConfig(override);
+    const gwUrl = String(cfg.modelGatewayUrl || '').trim().replace(/\/+$/, '');
+    const apiKey = String(cfg.modelGatewayKey || '').trim();
+
+    if (!apiKey) {
+      return {
+        ok: true,
+        synced: false,
+        configured: false,
+        url: gwUrl,
+        models: [],
+        error: '',
+        fetchedAt: '',
+      };
+    }
+
+    if (!gwUrl || !isValidHttpUrl(gwUrl, { allowEmpty: false })) {
+      return {
+        ok: false,
+        synced: false,
+        configured: true,
+        url: gwUrl,
+        models: [],
+        error: '模型网关 URL 格式无效，需要以 http:// 或 https:// 开头',
+        fetchedAt: new Date().toISOString(),
+      };
+    }
+
+    const now = Date.now();
+    const keyHash = crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 12);
+    if (
+      !forceRefresh &&
+      this._gatewayModelsInfoCache.data &&
+      this._gatewayModelsInfoCache.url === gwUrl &&
+      this._gatewayModelsInfoCache.keyHash === keyHash &&
+      now - this._gatewayModelsInfoCache.at < GATEWAY_MODELS_CACHE_TTL_MS
+    ) {
+      return { ...this._gatewayModelsInfoCache.data, cached: true };
+    }
+
+    const reqOpts = {
+      tlsInsecure: cfg.tlsInsecure,
+      apiKey,
+      timeoutMs: parseIntClamped(override?.timeoutMs, 8000, 1000, 30000),
+    };
+
+    try {
+      let res = await this._rawHttpRequest('GET', `${gwUrl}/model/info`, reqOpts);
+      if (res.statusCode === 404) {
+        res = await this._rawHttpRequest('GET', `${gwUrl}/v1/model/info`, reqOpts);
+      }
+
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        const rawList = Array.isArray(res.json?.data)
+          ? res.json.data
+          : Array.isArray(res.json)
+            ? res.json
+            : [];
+        const models = rawList
+          .map((item) => this._normalizeGatewayModelEntry(item))
+          .filter(Boolean);
+        const activeIds = [];
+        for (const m of models) {
+          if (m.blocked) continue;
+          if (m.modelName) activeIds.push(m.modelName);
+          if (m.providerModel) activeIds.push(m.providerModel);
+        }
+        this._gatewayModelsCache = {
+          at: now,
+          ids: [...new Set(activeIds)],
+          url: gwUrl,
+        };
+        const result = {
+          ok: true,
+          synced: true,
+          configured: true,
+          url: gwUrl,
+          models,
+          error: '',
+          fetchedAt: new Date(now).toISOString(),
+        };
+        this._gatewayModelsInfoCache = { at: now, url: gwUrl, keyHash, data: result };
+        return result;
+      }
+
+      const errMsg =
+        res.statusCode === 401 || res.statusCode === 403
+          ? '模型网关鉴权失败，请检查 LiteLLM Master Key 是否正确'
+          : this._extractGatewayError(res, `模型网关返回 HTTP ${res.statusCode}`);
+      return {
+        ok: false,
+        synced: false,
+        configured: true,
+        url: gwUrl,
+        statusCode: res.statusCode,
+        models: [],
+        error: errMsg,
+        fetchedAt: new Date(now).toISOString(),
+      };
+    } catch (err) {
+      const statusCode = Number(err?.statusCode) === 504 ? 504 : 502;
+      const errMsg =
+        statusCode === 504
+          ? err.message
+          : String(err?.message || '').startsWith('无法连接模型网关')
+            ? err.message
+            : `无法连接模型网关：${err?.message || 'network error'}`;
+      return {
+        ok: false,
+        synced: false,
+        configured: true,
+        url: gwUrl,
+        statusCode,
+        models: [],
+        error: errMsg,
+        fetchedAt: new Date(now).toISOString(),
+      };
+    }
+  }
+
+  async addGatewayModel(payload = {}, opts = {}) {
+    const cfg = this._requireGatewayWriteConfig(opts.override);
+    const parsed = this._parseGatewayModelPayload(payload, { isUpdate: false });
+    const modelId = crypto.randomUUID();
+    const body = {
+      model_name: parsed.modelName,
+      litellm_params: parsed.litellmParams,
+      model_info: {
+        id: modelId,
+        ...parsed.modelInfo,
+      },
+    };
+
+    const res = await this._rawHttpRequest('POST', `${cfg.modelGatewayUrl}/model/new`, {
+      tlsInsecure: cfg.tlsInsecure,
+      apiKey: cfg.modelGatewayKey,
+      body,
+      timeoutMs: parseIntClamped(opts.timeoutMs, 10000, 1000, 30000),
+    });
+
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      const status = res.statusCode >= 400 && res.statusCode < 600 ? res.statusCode : 502;
+      throw createHttpError(status, this._extractGatewayError(res, `新增模型失败（HTTP ${res.statusCode}）`));
+    }
+
+    const createdId = String(res.json?.model_info?.id || res.json?.id || modelId);
+    this.invalidateGatewayModelsCache();
+    const synced = await this.listGatewayModels({ forceRefresh: true, override: opts.override });
+    return {
+      ok: true,
+      id: createdId,
+      modelName: parsed.modelName,
+      ...synced,
+    };
+  }
+
+  async updateGatewayModel(modelId, payload = {}, opts = {}) {
+    const cleanId = this._sanitizeGatewayModelId(modelId);
+    const cfg = this._requireGatewayWriteConfig(opts.override);
+    const parsed = this._parseGatewayModelPayload(payload, { isUpdate: true });
+
+    const body = {};
+    if (parsed.modelName !== undefined) body.model_name = parsed.modelName;
+    if (Object.keys(parsed.litellmParams).length > 0) body.litellm_params = parsed.litellmParams;
+    if (Object.keys(parsed.modelInfo).length > 0) body.model_info = parsed.modelInfo;
+    if (Object.keys(body).length === 0) {
+      throw createHttpError(400, '未提供任何需要更新的字段');
+    }
+
+    const reqTimeout = parseIntClamped(opts.timeoutMs, 10000, 1000, 30000);
+    let res;
+    if (cleanId.includes('/')) {
+      const postBody = {
+        ...body,
+        model_info: {
+          ...(body.model_info || {}),
+          id: cleanId,
+        },
+      };
+      res = await this._rawHttpRequest('POST', `${cfg.modelGatewayUrl}/model/update`, {
+        tlsInsecure: cfg.tlsInsecure,
+        apiKey: cfg.modelGatewayKey,
+        body: postBody,
+        timeoutMs: reqTimeout,
+      });
+    } else {
+      res = await this._rawHttpRequest(
+        'PATCH',
+        `${cfg.modelGatewayUrl}/model/${encodeURIComponent(cleanId)}/update`,
+        {
+          tlsInsecure: cfg.tlsInsecure,
+          apiKey: cfg.modelGatewayKey,
+          body,
+          timeoutMs: reqTimeout,
+        }
+      );
+    }
+
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      const status = res.statusCode >= 400 && res.statusCode < 600 ? res.statusCode : 502;
+      throw createHttpError(status, this._extractGatewayError(res, `更新模型失败（HTTP ${res.statusCode}）`));
+    }
+
+    this.invalidateGatewayModelsCache();
+    const synced = await this.listGatewayModels({ forceRefresh: true, override: opts.override });
+    return {
+      ok: true,
+      id: cleanId,
+      ...synced,
+    };
+  }
+
+  async deleteGatewayModel(modelId, opts = {}) {
+    const cleanId = this._sanitizeGatewayModelId(modelId);
+    const cfg = this._requireGatewayWriteConfig(opts.override);
+
+    const res = await this._rawHttpRequest('POST', `${cfg.modelGatewayUrl}/model/delete`, {
+      tlsInsecure: cfg.tlsInsecure,
+      apiKey: cfg.modelGatewayKey,
+      body: { id: cleanId },
+      timeoutMs: parseIntClamped(opts.timeoutMs, 10000, 1000, 30000),
+    });
+
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      const status = res.statusCode >= 400 && res.statusCode < 600 ? res.statusCode : 502;
+      throw createHttpError(status, this._extractGatewayError(res, `删除模型失败（HTTP ${res.statusCode}）`));
+    }
+
+    this.invalidateGatewayModelsCache();
+    const synced = await this.listGatewayModels({ forceRefresh: true, override: opts.override });
+    return {
+      ok: true,
+      deletedId: cleanId,
+      ...synced,
+    };
+  }
+
+  async setGatewayModelBlocked(modelId, blocked, opts = {}) {
+    const cleanId = this._sanitizeGatewayModelId(modelId);
+    const cfg = this._requireGatewayWriteConfig(opts.override);
+    const action = blocked ? 'block' : 'unblock';
+
+    const res = await this._rawHttpRequest('POST', `${cfg.modelGatewayUrl}/model/${action}`, {
+      tlsInsecure: cfg.tlsInsecure,
+      apiKey: cfg.modelGatewayKey,
+      body: { model_id: cleanId },
+      timeoutMs: parseIntClamped(opts.timeoutMs, 10000, 1000, 30000),
+    });
+
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      const status = res.statusCode >= 400 && res.statusCode < 600 ? res.statusCode : 502;
+      throw createHttpError(status, this._extractGatewayError(res, `${blocked ? '停用' : '启用'}模型失败（HTTP ${res.statusCode}）`));
+    }
+
+    this.invalidateGatewayModelsCache();
+    const synced = await this.listGatewayModels({ forceRefresh: true, override: opts.override });
+    return {
+      ok: true,
+      id: cleanId,
+      blocked: Boolean(blocked),
+      ...synced,
+    };
+  }
+
+  async probeModelGateway(override = {}) {
+    const cfg = this.getEffectiveConfig(override && typeof override === 'object' ? override : null);
+    const gwUrl = String(cfg.modelGatewayUrl || '').trim().replace(/\/+$/, '');
+    const start = Date.now();
+    if (!gwUrl || !isValidHttpUrl(gwUrl, { allowEmpty: false })) {
+      return {
+        ok: false,
+        reachable: false,
+        url: gwUrl,
+        latencyMs: 0,
+        statusCode: 0,
+        modelCount: 0,
+        error: '模型网关 URL 格式无效，需要以 http:// 或 https:// 开头',
+      };
+    }
+
+    const probeOpts = {
+      tlsInsecure: cfg.tlsInsecure,
+      apiKey: cfg.modelGatewayKey || '',
+      timeoutMs: parseIntClamped(override?.timeoutMs, DEFAULT_GATEWAY_PROBE_TIMEOUT_MS, 500, 15000),
+    };
+
+    let healthRes = null;
+    let lastErr = null;
+    try {
+      healthRes = await this._rawHttpGet(`${gwUrl}/health/liveliness`, probeOpts);
+    } catch (err) {
+      lastErr = err;
+    }
+
+    const extractModelIds = (json) => {
+      if (!json || typeof json !== 'object') return null;
+      const list = Array.isArray(json.data)
+        ? json.data
+        : Array.isArray(json.models)
+          ? json.models
+          : Array.isArray(json.options)
+            ? json.options
+            : null;
+      if (!list) return null;
+      return list
+        .map((item) => (typeof item === 'string' ? item : String(item?.id || item?.model || '')).trim())
+        .filter(Boolean);
+    };
+
+    if (healthRes && healthRes.statusCode >= 200 && healthRes.statusCode < 300) {
+      let modelIds = null;
+      try {
+        const modelsRes = await this._rawHttpGet(`${gwUrl}/v1/models`, {
+          ...probeOpts,
+          timeoutMs: Math.min(probeOpts.timeoutMs, 2500),
+        });
+        if (modelsRes.statusCode >= 200 && modelsRes.statusCode < 300) {
+          modelIds = extractModelIds(modelsRes.json);
+          if (modelIds) {
+            this._gatewayModelsCache = { at: Date.now(), ids: modelIds, url: gwUrl };
+          }
+        }
+      } catch {
+        // Optional model count enrichment
+      }
+      return {
+        ok: true,
+        reachable: true,
+        url: gwUrl,
+        latencyMs: healthRes.latencyMs,
+        statusCode: healthRes.statusCode,
+        modelCount: Array.isArray(modelIds) ? modelIds.length : 0,
+        models: Array.isArray(modelIds) ? modelIds : [],
+        error: '',
+      };
+    }
+
+    // Fallback to /v1/models
+    try {
+      const modelsRes = await this._rawHttpGet(`${gwUrl}/v1/models`, probeOpts);
+      if (modelsRes.statusCode >= 200 && modelsRes.statusCode < 300) {
+        const modelIds = extractModelIds(modelsRes.json) || [];
+        this._gatewayModelsCache = { at: Date.now(), ids: modelIds, url: gwUrl };
+        return {
+          ok: true,
+          reachable: true,
+          url: gwUrl,
+          latencyMs: modelsRes.latencyMs,
+          statusCode: modelsRes.statusCode,
+          modelCount: modelIds.length,
+          models: modelIds,
+          error: '',
+        };
+      }
+      const reachable = modelsRes.statusCode > 0;
+      const errMsg =
+        modelsRes.statusCode === 401 || modelsRes.statusCode === 403
+          ? '模型网关可达，但访问 /v1/models 需要配置 MODEL_GATEWAY_API_KEY'
+          : `模型网关响应异常（HTTP ${modelsRes.statusCode}）`;
+      return {
+        ok: false,
+        reachable,
+        url: gwUrl,
+        latencyMs: modelsRes.latencyMs,
+        statusCode: modelsRes.statusCode,
+        modelCount: 0,
+        models: [],
+        error: errMsg,
+      };
+    } catch (err) {
+      const finalErr = err || lastErr;
+      return {
+        ok: false,
+        reachable: false,
+        url: gwUrl,
+        latencyMs: Date.now() - start,
+        statusCode: healthRes?.statusCode || 0,
+        modelCount: 0,
+        models: [],
+        error: String(finalErr?.message || '').startsWith('无法连接模型网关')
+          ? finalErr.message
+          : `无法连接模型网关：${finalErr?.message || 'network error'}`,
+      };
+    }
+  }
+
+  async fetchGeminiOfficialQuota(opts = {}) {
+    return fetchGeminiOfficialQuota({
+      ...opts,
+      state: this._geminiQuotaState,
+    });
+  }
+
+  async fetchDeepSeekBalance({ force = false, nowMs = Date.now(), override = null } = {}) {
+    const cfg = this.getEffectiveConfig(override);
+    const apiKey = String(override?.deepseekApiKey ?? cfg.deepseekApiKey ?? '').trim();
+    if (!apiKey) {
+      return {
+        status: 'unconfigured',
+        isAvailable: false,
+        balanceInfos: [],
+        fetchedAt: '',
+        error: '',
+      };
+    }
+    if (!force && this._deepseekBalanceCache.data && nowMs - this._deepseekBalanceCache.at < DEEPSEEK_BALANCE_CACHE_TTL_MS) {
+      return { ...this._deepseekBalanceCache.data, cached: true };
+    }
+    const baseUrl = String(override?.deepseekBaseUrl || 'https://api.deepseek.com').replace(/\/+$/, '');
+    try {
+      const res = await this._rawHttpGet(`${baseUrl}/user/balance`, {
+        tlsInsecure: false,
+        apiKey,
+        timeoutMs: 5000,
+      });
+      if (res.statusCode >= 200 && res.statusCode < 300 && res.json && typeof res.json === 'object') {
+        const data = {
+          status: 'ready',
+          isAvailable: Boolean(res.json.is_available),
+          balanceInfos: Array.isArray(res.json.balance_infos)
+            ? res.json.balance_infos.map((b) => ({
+                currency: String(b.currency || 'CNY'),
+                totalBalance: String(b.total_balance ?? '0'),
+                grantedBalance: String(b.granted_balance ?? '0'),
+                toppedUpBalance: String(b.topped_up_balance ?? '0'),
+              }))
+            : [],
+          fetchedAt: new Date(nowMs).toISOString(),
+          error: '',
+          cached: false,
+        };
+        this._deepseekBalanceCache = { at: nowMs, data };
+        return data;
+      }
+      return {
+        status: 'unavailable',
+        isAvailable: false,
+        balanceInfos: [],
+        fetchedAt: new Date(nowMs).toISOString(),
+        error: `DeepSeek 余额接口返回 HTTP ${res.statusCode}`,
+        cached: false,
+      };
+    } catch (err) {
+      return {
+        status: 'unavailable',
+        isAvailable: false,
+        balanceInfos: [],
+        fetchedAt: new Date(nowMs).toISOString(),
+        error: `无法查询 DeepSeek 余额：${err?.message || 'network error'}`,
+        cached: false,
+      };
+    }
+  }
+
+  // --- DSH Task lifecycle endpoints: /v1/tasks ---
+
+  async createTask(spec = {}, opts = {}) {
+    if (!spec || typeof spec !== 'object') {
+      throw createHttpError(400, '无效的 DSH 任务规格');
+    }
+
+    const scheduledModel = spec.scheduled_model || spec.scheduledModel;
+    if (scheduledModel) {
+      // Strict DSH schedule_model.validate_spec contract: ONLY { prompt, scheduled_model, ttl }
+      const modelId =
+        typeof scheduledModel === 'string'
+          ? scheduledModel.trim()
+          : String(scheduledModel.model || '').trim();
+      const effort =
+        typeof scheduledModel === 'object' && scheduledModel.effort !== undefined
+          ? scheduledModel.effort
+          : null;
+      if (!modelId || !ACP_MODEL_ID_RE.test(modelId)) {
+        throw createHttpError(400, '无效的 scheduled_model 配置');
+      }
+      const payload = {
+        prompt: String(spec.prompt || ''),
+        scheduled_model: {
+          model: modelId,
+          effort: effort === null || effort === '' ? null : String(effort).slice(0, 32),
+        },
+        ttl: parseIntClamped(spec.ttl, 900, 1, 86400),
+      };
+      return this._request('POST', '/v1/tasks', {
+        body: payload,
+        idempotencyKey: opts.idempotencyKey || makeIdempotencyKey('task-acp'),
+        override: opts.override || null,
+        timeoutMs: opts.timeoutMs,
+      });
+    }
+
+    const payload = {};
+    if (spec.role) payload.role = sanitizeRoleId(spec.role);
+    if (spec.prompt !== undefined) payload.prompt = String(spec.prompt);
+    if (spec.ttl !== undefined) {
+      payload.ttl = parseIntClamped(spec.ttl, 900, 1, 86400);
+    }
+    if (spec.team === true) {
+      payload.role = 'chief';
+      payload.team = true;
+      if (spec.review_mode === 'egm' || spec.reviewMode === 'egm') {
+        payload.review_mode = 'egm';
+      }
+    }
+    if (spec.conversation) {
+      payload.role = payload.role || 'chief';
+      payload.conversation = String(spec.conversation).trim();
+    }
+    if (spec.read_grants && typeof spec.read_grants === 'object' && payload.team) {
+      payload.read_grants = spec.read_grants;
+    }
+
+    return this._request('POST', '/v1/tasks', {
+      body: payload,
+      idempotencyKey: opts.idempotencyKey || makeIdempotencyKey('task'),
+      override: opts.override || null,
+      timeoutMs: opts.timeoutMs,
+    });
+  }
+
+  _mergeGatewayModelsIntoCatalog(baseList, gwModels = []) {
+    const out = [];
+    const byId = new Map();
+    for (const item of baseList) {
+      const copy = { ...item };
+      byId.set(copy.id, copy);
+      out.push(copy);
+    }
+
+    for (const gm of gwModels) {
+      if (!gm || !gm.modelName) continue;
+      const isBlocked = Boolean(gm.blocked);
+      const existing = byId.get(gm.modelName);
+      if (existing) {
+        existing.gatewayManaged = true;
+        existing.gatewayModelId = gm.id;
+        existing.dbModel = gm.dbModel;
+        existing.blocked = isBlocked;
+        if (gm.providerModel) existing.providerModel = gm.providerModel;
+        if (gm.apiBase) existing.apiBase = gm.apiBase;
+        if (isBlocked) {
+          existing.available = false;
+          existing.reason = existing.reason || '已在模型网关停用';
+        }
+        continue;
+      }
+      const entry = {
+        id: gm.modelName,
+        provider: gm.customLlmProvider || gm.family || 'litellm',
+        executor: 'litellm',
+        available: !isBlocked,
+        isAcp: isAcpModelEntry({ id: gm.modelName, provider: gm.customLlmProvider }),
+        efforts: [],
+        reason: isBlocked ? '已在模型网关停用' : '',
+        gatewayManaged: true,
+        gatewayModelId: gm.id,
+        dbModel: gm.dbModel,
+        blocked: isBlocked,
+        providerModel: gm.providerModel,
+        apiBase: gm.apiBase,
+      };
+      byId.set(entry.id, entry);
+      out.push(entry);
+    }
+    return out;
+  }
+
+  async fetchModels({ forceRefresh = false } = {}) {
+    let baseList;
+    if (!this.isLiveReady()) {
+      baseList = DEMO_ACP_MODELS.map((m) => ({ ...m }));
+    } else {
+      const now = Date.now();
+      if (!forceRefresh && this._planModelsCache.options && now - this._planModelsCache.at < 30_000) {
+        baseList = this._planModelsCache.options;
+      } else {
+        try {
+          const raw = await this.listPlanModels();
+          const decorated = decoratePlanModels(raw);
+          this._planModelsCache = { at: now, options: decorated };
+          baseList = decorated;
+        } catch {
+          baseList = this._planModelsCache.options || [];
+        }
+      }
+    }
+
+    const cfg = this.getEffectiveConfig();
+    if (!cfg.modelGatewayKey) {
+      return baseList;
+    }
+    try {
+      const gw = await this.listGatewayModels({ forceRefresh });
+      if (gw.synced && Array.isArray(gw.models)) {
+        return this._mergeGatewayModelsIntoCatalog(baseList, gw.models);
+      }
+    } catch {
+      // Keep base catalog when gateway is temporarily unreachable
+    }
+    return baseList;
+  }
+
+  async resolveAcpModel({ roleDefaultModel = '', overrideModel = '', dynamicModel = '' } = {}) {
+    const models = await this.fetchModels();
+    const isUsableAcp = (candidate) =>
+      Boolean(
+        candidate &&
+          ACP_MODEL_ID_RE.test(candidate) &&
+          models.some((m) => m.id === candidate && m.available !== false && (m.isAcp || isAcpModelEntry(m)))
+      );
+
+    const cleanOverride = String(overrideModel || '').trim();
+    if (isUsableAcp(cleanOverride)) {
+      return cleanOverride;
+    }
+    const cleanDynamic = String(dynamicModel || '').trim();
+    if (isUsableAcp(cleanDynamic)) {
+      return cleanDynamic;
+    }
+    const cleanRoleModel = String(roleDefaultModel || '').trim();
+    if (isUsableAcp(cleanRoleModel)) {
+      return cleanRoleModel;
+    }
+    const cfg = this.getEffectiveConfig();
+    const cleanDefault = String(cfg.defaultAcpModel || '').trim();
+    if (isUsableAcp(cleanDefault)) {
+      return cleanDefault;
+    }
+    return pickPreferredAcpModel(models) || DEFAULT_ACP_MODEL;
+  }
+
+  async getTask(tid, opts = {}) {
+    return this._request('GET', `/v1/tasks/${encodeURIComponent(sanitizeTaskId(tid))}`, opts);
+  }
+
+  async getTaskDashboard(tid, opts = {}) {
+    return this._request('GET', `/v1/tasks/${encodeURIComponent(sanitizeTaskId(tid))}/dashboard`, opts);
+  }
+
+  async getTaskEvents(tid, after = 0, opts = {}) {
+    const cursor = Math.max(0, Number.parseInt(String(after ?? 0), 10) || 0);
+    return this._request(
+      'GET',
+      `/v1/tasks/${encodeURIComponent(sanitizeTaskId(tid))}/events?after=${cursor}`,
+      opts
+    );
+  }
+
+  async getTaskPlan(tid, opts = {}) {
+    return this._request('GET', `/v1/tasks/${encodeURIComponent(sanitizeTaskId(tid))}/plan`, opts);
+  }
+
+  async decideTask(tid, { decision, digest, scope = 'once' }, opts = {}) {
+    const cleanDecision = String(decision || '').trim().toLowerCase();
+    if (cleanDecision !== 'approve' && cleanDecision !== 'deny') {
+      throw createHttpError(400, 'decision 必须为 approve 或 deny');
+    }
+    const cleanScope = ['once', 'session', 'all'].includes(scope) ? scope : 'once';
+    return this._request('POST', `/v1/tasks/${encodeURIComponent(sanitizeTaskId(tid))}/decision`, {
+      body: {
+        decision: cleanDecision,
+        digest: String(digest || '').trim(),
+        scope: cleanScope,
+      },
+      idempotencyKey: opts.idempotencyKey || makeIdempotencyKey('decide'),
+      override: opts.override || null,
+      timeoutMs: opts.timeoutMs,
+    });
+  }
+
+  async sendFeedback(tid, note, opts = {}) {
+    const cleanNote = String(note || '').trim();
+    if (!cleanNote) {
+      throw createHttpError(400, '反馈内容不能为空');
+    }
+    return this._request('POST', `/v1/tasks/${encodeURIComponent(sanitizeTaskId(tid))}/feedback`, {
+      body: { note: cleanNote.slice(0, 4000) },
+      idempotencyKey: opts.idempotencyKey || makeIdempotencyKey('fb'),
+      override: opts.override || null,
+      timeoutMs: opts.timeoutMs,
+    });
+  }
+
+  async cancelTask(tid, opts = {}) {
+    return this._request('POST', `/v1/tasks/${encodeURIComponent(sanitizeTaskId(tid))}/cancel`, {
+      body: {},
+      idempotencyKey: opts.idempotencyKey || makeIdempotencyKey('cancel'),
+      override: opts.override || null,
+      timeoutMs: opts.timeoutMs,
+    });
+  }
+
+  // --- High-level Role Aggregation & Connectivity Probe ---
+
+  async fetchRoles({ includeRemote = true } = {}) {
+    const mergedMap = new Map();
+
+    // 1. Seed all builtin DSH roles
+    for (const role of BUILTIN_DSH_ROLES) {
+      mergedMap.set(role.id, {
+        ...role,
+        keywords: [...role.keywords],
+        source: 'builtin',
+      });
+    }
+
+    // 2. Overlay remote DSH profiles if live ready
+    if (includeRemote && this.isLiveReady()) {
+      try {
+        const remote = await this.listProfiles({});
+        const list = Array.isArray(remote) ? remote : Array.isArray(remote?.items) ? remote.items : [];
+        for (const item of list) {
+          if (!item || typeof item !== 'object' || !item.id || item.removed) continue;
+          const existing = mergedMap.get(item.id);
+          if (existing) {
+            mergedMap.set(item.id, {
+              ...existing,
+              name: item.name || existing.name,
+              desc: item.desc || existing.desc,
+              definition: item.definition || existing.definition,
+              avatar: item.avatar || existing.avatar,
+              source: 'builtin+dsh',
+            });
+          } else {
+            mergedMap.set(item.id, {
+              id: String(item.id),
+              name: String(item.name || item.id),
+              title: 'DSH 自定义角色',
+              desc: String(item.desc || ''),
+              definition: String(item.definition || ''),
+              avatar: String(item.avatar || 'custom'),
+              color: '#64748b',
+              builtin: false,
+              isSteward: false,
+              isReviewer: false,
+              keywords: [],
+              defaultModel: DEFAULT_ACP_MODEL,
+              autoModel: true,
+              enabled: true,
+              source: 'dsh',
+            });
+          }
+        }
+      } catch {
+        // Fallback smoothly to builtin + local prefs if remote DSH is temporarily unreachable
+      }
+    }
+
+    // 3. Overlay local SQLite agent_chat_role_prefs
+    const prefsMap = this._readDbRolePrefsMap();
+    for (const [roleId, pref] of prefsMap.entries()) {
+      const existing = mergedMap.get(roleId);
+      if (existing) {
+        mergedMap.set(roleId, {
+          ...existing,
+          name: pref.name || existing.name,
+          desc: pref.desc || existing.desc,
+          definition: pref.definition || existing.definition,
+          avatar: pref.avatar || existing.avatar,
+          color: pref.color || existing.color,
+          keywords:
+            Array.isArray(pref.keywords) && pref.keywords.length > 0
+              ? pref.keywords
+              : existing.keywords,
+          defaultModel: pref.defaultModel ? pref.defaultModel : existing.defaultModel,
+          autoModel: !pref.defaultModel || pref.defaultModel === existing.defaultModel,
+          enabled: pref.enabled,
+        });
+      } else {
+        mergedMap.set(roleId, {
+          id: roleId,
+          name: pref.name || roleId,
+          title: '自定义角色',
+          desc: pref.desc || '',
+          definition: pref.definition || '',
+          avatar: pref.avatar || 'custom',
+          color: pref.color || '#64748b',
+          builtin: false,
+          isSteward: false,
+          isReviewer: false,
+          keywords: Array.isArray(pref.keywords) ? pref.keywords : [],
+          defaultModel: pref.defaultModel || DEFAULT_ACP_MODEL,
+          autoModel: !pref.defaultModel,
+          enabled: pref.enabled,
+          source: 'local',
+        });
+      }
+    }
+
+    return Array.from(mergedMap.values()).map((r) => ({
+      ...r,
+      tone: r.tone && ROLE_TONES.includes(r.tone) ? r.tone : deriveRoleTone(r.id, r.color),
+      shortLabel: deriveRoleShortLabel(r),
+      roleDesc: r.desc || '',
+      defaultModel: r.defaultModel || DEFAULT_ACP_MODEL,
+      model: r.defaultModel || DEFAULT_ACP_MODEL,
+      autoModel: r.autoModel !== false,
+    }));
+  }
+
+  async testConnection(override = {}) {
+    const normalizedOverride =
+      override && typeof override === 'object'
+        ? { ...override, url: override.url || override.dshUrl }
+        : {};
+    const cfg = this.getEffectiveConfig(normalizedOverride);
+    const start = Date.now();
+    if (!cfg.url || !isValidHttpUrl(cfg.url, { allowEmpty: false })) {
+      return {
+        ok: false,
+        reachable: false,
+        connected: false,
+        latencyMs: 0,
+        url: cfg.url,
+        error: 'DSH URL 格式无效，需要以 http:// 或 https:// 开头',
+      };
+    }
+    if (!cfg.apiToken) {
+      return {
+        ok: false,
+        reachable: false,
+        connected: false,
+        latencyMs: 0,
+        url: cfg.url,
+        mode: 'demo',
+        error: '未配置 DSH API Token，当前将以 Demo 模式运行',
+      };
+    }
+
+    try {
+      const boot = await this.bootstrap(normalizedOverride);
+      let planModels = null;
+      try {
+        planModels = await this.listPlanModels({ override: normalizedOverride });
+      } catch {
+        // Optional probe
+      }
+      return {
+        ok: true,
+        reachable: true,
+        connected: true,
+        latencyMs: Date.now() - start,
+        url: cfg.url,
+        tlsInsecure: cfg.tlsInsecure,
+        pending: Number(boot?.pending || 0),
+        tasksCount: Array.isArray(boot?.tasks) ? boot.tasks.length : 0,
+        chatsCount: Array.isArray(boot?.chats) ? boot.chats.length : 0,
+        planModels,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        reachable: false,
+        connected: false,
+        latencyMs: Date.now() - start,
+        url: cfg.url,
+        tlsInsecure: cfg.tlsInsecure,
+        statusCode: Number(err?.statusCode || 502),
+        error: err?.message || '连接 DSH 失败',
+      };
+    }
+  }
+}

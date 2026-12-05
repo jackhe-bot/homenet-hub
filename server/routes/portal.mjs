@@ -1,6 +1,95 @@
 import { readJsonBody, sendJson, sendError } from '../http-utils.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
+
+const PORTAL_PROBE_TTL_MS = 30_000;
+const PORTAL_PROBE_TIMEOUT_MS = 2200;
+const PORTAL_PROBE_CONCURRENCY = 10;
+let portalProbeCache = { checkedAtMs: 0, payload: null };
+
+function probeTcpTarget(host, port, timeoutMs = PORTAL_PROBE_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    let done = false;
+    const finish = (online) => {
+      if (done) return;
+      done = true;
+      try {
+        sock.destroy();
+      } catch {
+        // ignore
+      }
+      resolve({ online, latencyMs: online ? Math.max(1, Date.now() - start) : null });
+    };
+    const sock = net.createConnection({ host, port });
+    sock.setTimeout(timeoutMs);
+    sock.once('connect', () => finish(true));
+    sock.once('timeout', () => finish(false));
+    sock.once('error', () => finish(false));
+  });
+}
+
+function parseProbeHostPort(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    if (!['http:', 'https:'].includes(u.protocol) || !u.hostname) return null;
+    const port = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    return { host: u.hostname.replace(/^\[|\]$/g, ''), port };
+  } catch {
+    return null;
+  }
+}
+
+async function probePortalServices(services, db, config) {
+  if (config?.demoMode) {
+    const statuses = {};
+    for (let i = 0; i < services.length; i++) {
+      const svc = services[i];
+      statuses[svc.id] = { online: true, latencyMs: 8 + (i % 7) * 5 };
+    }
+    return { checkedAt: new Date().toISOString(), statuses };
+  }
+
+  const gwRoutes = typeof db?.listGatewayRoutes === 'function' ? db.listGatewayRoutes() : [];
+  const gwByDomain = new Map();
+  for (const rt of gwRoutes) {
+    if (rt?.domain && rt?.upstreamUrl) {
+      gwByDomain.set(String(rt.domain).toLowerCase(), rt.upstreamUrl);
+    }
+  }
+
+  const statuses = {};
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < services.length) {
+      const idx = cursor++;
+      const svc = services[idx];
+      if (!svc?.id || !svc?.href) continue;
+      let target = null;
+      try {
+        const hostLower = new URL(svc.href).hostname.toLowerCase();
+        const gwUpstream = gwByDomain.get(hostLower);
+        if (gwUpstream) target = parseProbeHostPort(gwUpstream);
+      } catch {
+        // ignore
+      }
+      if (!target) target = parseProbeHostPort(svc.href);
+      if (!target) {
+        statuses[svc.id] = { online: false, latencyMs: null };
+        continue;
+      }
+      const res = await probeTcpTarget(target.host, target.port);
+      statuses[svc.id] = { online: res.online, latencyMs: res.latencyMs };
+    }
+  };
+  const workers = Array.from({ length: Math.min(PORTAL_PROBE_CONCURRENCY, Math.max(1, services.length)) }, () =>
+    worker()
+  );
+  await Promise.all(workers);
+  return { checkedAt: new Date().toISOString(), statuses };
+}
 
 const catalog = JSON.parse(
   fs.readFileSync(new URL('../../public/portal-icons/catalog.json', import.meta.url), 'utf8').replace(/^\uFEFF/, '')
@@ -152,6 +241,11 @@ export function validatePortal(input) {
       throw new Error('请选择内置或 IconHub 图标库中的图标');
     }
     const description = typeof s.description === 'string' ? s.description.trim().slice(0, 120) : '';
+    const useBackendProxy = s.useBackendProxy === true;
+    const proxyDomain =
+      typeof s.proxyDomain === 'string'
+        ? s.proxyDomain.trim().toLowerCase().slice(0, 253)
+        : '';
     serviceIds.add(s.id);
     return {
       id: s.id,
@@ -161,19 +255,34 @@ export function validatePortal(input) {
       icon,
       pinned: s.pinned === true,
       ...(description ? { description } : {}),
+      ...(useBackendProxy ? { useBackendProxy: true } : {}),
+      ...(proxyDomain ? { proxyDomain } : {}),
     };
   });
   return { revision: input.revision, groups, services };
 }
 
-export async function handlePortalRoutes({ req, res, pathname, db, user, openlucky }) {
-  if (pathname !== '/api/portal') return false;
+export async function handlePortalRoutes({ req, res, pathname, url, config, db, user, openlucky }) {
+  if (pathname !== '/api/portal' && pathname !== '/api/portal/status') return false;
   if (!user) return sendError(res, 401, 'Authentication required');
   db.db.exec('CREATE TABLE IF NOT EXISTS portal_config (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, body TEXT NOT NULL)');
   const read = () => {
     const row = db.db.prepare('SELECT revision, body FROM portal_config WHERE id=1').get();
     return row ? { ...JSON.parse(row.body), revision: row.revision } : structuredClone(EMPTY_PORTAL);
   };
+
+  if (pathname === '/api/portal/status') {
+    if (req.method !== 'GET') return sendError(res, 405, 'Method not allowed');
+    const forceRefresh = url?.searchParams?.get('refresh') === '1';
+    const now = Date.now();
+    if (!forceRefresh && portalProbeCache.payload && now - portalProbeCache.checkedAtMs < PORTAL_PROBE_TTL_MS) {
+      return sendJson(res, 200, portalProbeCache.payload);
+    }
+    const saved = read();
+    const payload = await probePortalServices(Array.isArray(saved.services) ? saved.services : [], db, config);
+    portalProbeCache = { checkedAtMs: Date.now(), payload };
+    return sendJson(res, 200, payload);
+  }
   if (req.method === 'GET') {
     const saved = read();
     if (saved.revision === 0 && openlucky) {

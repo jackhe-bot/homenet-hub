@@ -24,6 +24,17 @@ import {
   bindPopoverMenus,
 } from '../components.js';
 import { animateCountUps, staggerReveal } from '../effects.js';
+import {
+  OPENLUCKY_PREFILL_KEY,
+  HOMEPAGE_FOCUS_KEY,
+  normalizeDomainHost,
+  sanitizeGatewayUpstream,
+  findBestIconMatch,
+  syncGatewayRouteFields,
+  syncPortalIconForDomain,
+  upsertPortalCardForDomain,
+  removePortalCardsByDomain,
+} from '../hub-linkage.js';
 
 /* ============================================================================
  * Storage Keys & Constants
@@ -355,15 +366,27 @@ const SUBDOMAIN_ICON_ALIASES = {
 };
 
 const iconIndex = {
+  byGatewayHost: new Map(),
   byHost: new Map(),
   bySlug: new Map(),
   byName: new Map(),
 };
 
-function updateIconIndex(portalRes, iconhubRes) {
+function updateIconIndex(portalRes, iconhubRes, gatewayRes = null) {
+  iconIndex.byGatewayHost.clear();
   iconIndex.byHost.clear();
   iconIndex.bySlug.clear();
   iconIndex.byName.clear();
+
+  // Tier 0: Gateway routes /api/gateway/routes explicit icon
+  const gwRoutes = Array.isArray(gatewayRes?.routes) ? gatewayRes.routes : [];
+  for (const rt of gwRoutes) {
+    const host = normalizeDomainHost(rt?.domain);
+    const iconUrl = safeUrl(rt?.icon, { allowRelative: true });
+    if (host && iconUrl) {
+      iconIndex.byGatewayHost.set(host, iconUrl);
+    }
+  }
 
   // Tier 1: Homepage /api/portal (authoritative domain -> icon mapping; prefer root-path service when host repeats)
   const services = Array.isArray(portalRes?.services) ? portalRes.services : [];
@@ -407,6 +430,11 @@ function resolveServiceIconUrl(title, domain) {
     .replace(/^https?:\/\//, '')
     .split('/')[0]
     .split(':')[0];
+
+  // Tier 0: Explicit Gateway Route icon
+  if (host && iconIndex.byGatewayHost.has(host)) {
+    return iconIndex.byGatewayHost.get(host);
+  }
 
   // Tier 1: Exact Homepage host match
   if (host && iconIndex.byHost.has(host)) {
@@ -458,6 +486,9 @@ function renderServiceIdentityHtml({
   soloTagHtml = '',
   extTitle = '',
   showDomain = true,
+  portalSvc = null,
+  portalGroupName = '',
+  allowIconPick = true,
 }) {
   const av = getServiceAvatarSpec(title, domain);
   const iconUrl = resolveServiceIconUrl(title, domain);
@@ -466,21 +497,35 @@ function renderServiceIdentityHtml({
     : `<span class="ol-svc-mono">${esc(av.label)}</span>`;
   const href = safeHttpsDomainUrl(domain);
   const copyVal = href || `https://${domain}`;
+  const canPick = Boolean(allowIconPick && domain && !domain.includes('*'));
+  const avatarInner = `
+    ${
+      iconUrl
+        ? `<img class="ol-svc-img" src="${esc(iconUrl)}" alt="" loading="lazy" data-ol-avatar-img="1" /><span class="ol-svc-fallback" hidden>${fallbackMarkup}</span>`
+        : fallbackMarkup
+    }
+    <span class="pulse-dot ${esc(dotTone)}" ${dotAttr}></span>
+  `;
+  const homeIconSvg =
+    '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5.5 9.5V20a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9.5"/></svg>';
+  const isPinnedHome = portalSvc ? portalSvc.pinned !== false : false;
+  const portalBadgeHtml = portalSvc
+    ? `<button type="button" class="ol-portal-badge${isPinnedHome ? ' is-pinned' : ''}" data-jump-homepage-svc="${esc(portalSvc.id)}" data-jump-homepage-domain="${esc(domain)}" title="${isPinnedHome ? '已在首页展示' : '已收录至 Homepage（未置顶首页）'} · 分组「${esc(portalGroupName || '默认分组')}」，点击跳转定位" aria-label="${isPinnedHome ? '已在首页展示' : '已收录至 Homepage'}">${homeIconSvg}</button>`
+    : '';
+
   return `
     <div class="ol-cell-service">
-      <div class="ol-svc-avatar ${iconUrl ? 'ol-svc-avatar-has-img ' : ''}ol-svc-tone-${av.tone}" aria-hidden="true">
-        ${
-          iconUrl
-            ? `<img class="ol-svc-img" src="${esc(iconUrl)}" alt="" loading="lazy" data-ol-avatar-img="1" /><span class="ol-svc-fallback" hidden>${fallbackMarkup}</span>`
-            : fallbackMarkup
-        }
-        <span class="pulse-dot ${esc(dotTone)}" ${dotAttr}></span>
-      </div>
+      ${
+        canPick
+          ? `<button type="button" class="ol-svc-avatar ol-svc-avatar-btn ${iconUrl ? 'ol-svc-avatar-has-img ' : ''}ol-svc-tone-${av.tone}" data-pick-domain-icon="${esc(domain)}" title="点击更换 IconHub 图标" aria-label="更换 ${esc(title)} 图标">${avatarInner}</button>`
+          : `<div class="ol-svc-avatar ${iconUrl ? 'ol-svc-avatar-has-img ' : ''}ol-svc-tone-${av.tone}" aria-hidden="true">${avatarInner}</div>`
+      }
       <div class="ol-service-lines">
         <div class="ol-service-name-row">
           ${prefix ? `<span class="ol-prefix-tag">${esc(prefix)}</span>` : ''}
           <span class="ol-service-name truncate" title="${esc(rawName || title)}">${esc(title)}</span>
-
+          ${portalBadgeHtml}
+          ${soloTagHtml}
         </div>
         ${showDomain ? `        <div class="ol-domain-row">
           <button type="button" class="ol-domain-copy truncate" data-copy-url="${esc(copyVal)}"
@@ -820,6 +865,17 @@ export async function renderView(containerEl, ctx = {}) {
     error: null,
     shellMounted: false,
     didInitialAnimate: false,
+    gatewayByDomain: new Map(),
+    gatewayMeta: {
+      gatewayUpstreamUrl: '',
+      cookieDomain: '',
+      lanAutologinUrl: '',
+      lanAutologinConfigured: false,
+    },
+    portalData: { revision: 0, groups: [], services: [] },
+    portalByDomain: new Map(),
+    portalGroupNameById: new Map(),
+    iconhubIcons: [],
   };
 
   containerEl.innerHTML =
@@ -1131,9 +1187,11 @@ export async function renderView(containerEl, ctx = {}) {
         normalizeTargetCompare(getEffectiveUpstream(p.defaultRule)) !==
           normalizeTargetCompare(getEffectiveUpstream(p.homeRule));
 
+      const gw = state.gatewayByDomain.get(p.domain);
+      const isGwProtected = Boolean(gw && gw.authMode === 'gateway' && gw.enabled);
       if (state.scenarioFilter === 'enabled' && !anyEnabled) return false;
       if (state.scenarioFilter === 'disabled' && !anyDisabled) return false;
-      if (state.scenarioFilter === 'protected' && !isPairProtected(p)) return false;
+      if (state.scenarioFilter === 'protected' && !isPairProtected(p) && !isGwProtected) return false;
       if (state.scenarioFilter === 'single-side' && isDual) return false;
       if (state.scenarioFilter === 'split' && !isSplit) return false;
 
@@ -1151,8 +1209,11 @@ export async function renderView(containerEl, ctx = {}) {
         p.homeRule?.name,
         p.homeRule?.target,
         p.homeRule?.wafRealUpstream,
+        gw?.upstreamUrl,
+        isGwProtected ? '面板登录代理 gateway 登录代理' : '',
+        state.portalByDomain.has(p.domain) ? '已上首页 homepage' : '',
         defSec.waf || homeSec.waf ? 'waf 防护' : '',
-        defSec.sso ? 'sso' : '',
+        defSec.sso || gw?.authMode === 'oidc' ? 'sso oidc' : '',
         defSec.sanitize ? '防伪造鉴权 sanitize' : '',
         isSplit ? '分流 split' : '',
       ]
@@ -1368,18 +1429,69 @@ export async function renderView(containerEl, ctx = {}) {
       state.error = null;
     }
     try {
-      const [overviewResult, portalResult, iconhubResult] = await Promise.allSettled([
+      const [overviewResult, portalResult, iconhubResult, gatewayResult] = await Promise.allSettled([
         apiGet('/api/openlucky/overview'),
         apiGet('/api/portal'),
         apiGet('/api/iconhub/icons'),
+        apiGet('/api/gateway/routes'),
       ]);
       if (destroyed) return;
       if (overviewResult.status !== 'fulfilled') throw overviewResult.reason;
       const res = overviewResult.value;
-      updateIconIndex(
-        portalResult.status === 'fulfilled' ? portalResult.value : null,
-        iconhubResult.status === 'fulfilled' ? iconhubResult.value : null
-      );
+      const portalVal = portalResult.status === 'fulfilled' ? portalResult.value : null;
+      const iconhubVal = iconhubResult.status === 'fulfilled' ? iconhubResult.value : null;
+      const gatewayVal = gatewayResult.status === 'fulfilled' ? gatewayResult.value : null;
+
+      state.gatewayByDomain = new Map();
+      if (gatewayVal && typeof gatewayVal === 'object') {
+        state.gatewayMeta = {
+          gatewayUpstreamUrl: String(gatewayVal.gatewayUpstreamUrl || '').trim(),
+          cookieDomain: String(gatewayVal.cookieDomain || '').trim(),
+          lanAutologinUrl: String(gatewayVal.lanAutologinUrl || '').trim(),
+          lanAutologinConfigured: Boolean(gatewayVal.lanAutologinConfigured),
+        };
+        for (const rt of Array.isArray(gatewayVal.routes) ? gatewayVal.routes : []) {
+          const dom = normalizeDomainHost(rt?.domain);
+          if (dom) state.gatewayByDomain.set(dom, rt);
+        }
+      }
+
+      state.portalByDomain = new Map();
+      state.portalGroupNameById = new Map();
+      if (portalVal && typeof portalVal === 'object') {
+        const pGroups = Array.isArray(portalVal.groups) ? portalVal.groups : [];
+        const pServices = Array.isArray(portalVal.services) ? portalVal.services : [];
+        state.portalData = {
+          revision: Number.isInteger(portalVal.revision) ? portalVal.revision : 0,
+          groups: pGroups,
+          services: pServices,
+        };
+        for (const g of pGroups) {
+          state.portalGroupNameById.set(g.id, g.name);
+        }
+        const hostPriority = new Map();
+        for (const svc of pServices) {
+          let host = '';
+          let pathLen = 999;
+          try {
+            const u = new URL(svc.href);
+            host = u.hostname.toLowerCase();
+            pathLen = (u.pathname === '/' || !u.pathname) && !u.search && !u.hash ? 0 : u.pathname.length + 1;
+          } catch {
+            continue;
+          }
+          if (!host) continue;
+          const prev = hostPriority.has(host) ? hostPriority.get(host) : Infinity;
+          if (pathLen < prev) {
+            hostPriority.set(host, pathLen);
+            state.portalByDomain.set(host, svc);
+          }
+        }
+      }
+
+      state.iconhubIcons = Array.isArray(iconhubVal?.icons) ? iconhubVal.icons : [];
+
+      updateIconIndex(portalVal, iconhubVal, gatewayVal);
       state.data = res || {
         mode: 'demo',
         status: 'demo',
@@ -2121,7 +2233,34 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   function renderRuleTargetHtml(rule, extraCls = '') {
-    return renderCompactTargetBtn(rule ? getEffectiveUpstream(rule) : '',extraCls);
+    if (!rule) return renderCompactTargetBtn('', extraCls);
+    const domain = normalizeDomainHost(rule.domain || rule.host || '');
+    const gw = domain ? state.gatewayByDomain.get(domain) : null;
+    if (gw && gw.authMode === 'gateway' && gw.enabled && gw.upstreamUrl) {
+      const parsed = parseTargetUrl(gw.upstreamUrl);
+      if (parsed) {
+        return `
+          <button type="button" class="ol-target-line ${extraCls}" data-copy-target="${esc(parsed.raw)}"
+            title="经面板登录代理转发至真实内网：${esc(parsed.raw)}（OpenLucky 上游：${esc(rule.target || '—')}）">
+            ${parsed.isHttps ? `<span class="ol-https-lock" title="HTTPS 服务">${ICONS.lock}</span>` : ''}
+            <span class="truncate">${esc(parsed.compact)}</span>
+          </button>
+        `;
+      }
+    }
+    return renderCompactTargetBtn(getEffectiveUpstream(rule), extraCls);
+  }
+
+  function renderAuthProtectionBadgeHtml(rule, gwRoute) {
+    const sec = getRuleSecurity(rule);
+    if (gwRoute && gwRoute.authMode === 'gateway' && gwRoute.enabled) {
+      const tip = `经 HomeNet 面板登录代理保护 · 真实内网：${gwRoute.upstreamUrl || '—'}${gwRoute.useLanAutologin ? ' · 已串接自动填密' : ''}`;
+      return `<span class="ol-micro-badge ol-badge-gateway" title="${esc(tip)}">🛡️ 面板登录代理</span>`;
+    }
+    if ((gwRoute && gwRoute.authMode === 'oidc') || sec.sso) {
+      return `<span class="ol-micro-badge accent" title="应用原生 SSO / OIDC 身份认证">🔑 应用原生 SSO</span>`;
+    }
+    return `<span class="ol-micro-badge neutral" title="直通模式，不经过面板登录校验">🌐 直通</span>`;
   }
 
   function renderWafToggleBtnHtml(rule, { compact = false } = {}) {
@@ -2281,6 +2420,9 @@ export async function renderView(containerEl, ctx = {}) {
     const cid = String(rule.certificateId || rule.certificate_id || '');
     const cert = certMap.get(cid);
     const sec = getRuleSecurity(rule);
+    const gwRoute = state.gatewayByDomain.get(domain) || null;
+    const portalSvc = state.portalByDomain.get(domain) || null;
+    const portalGroupName = portalSvc ? state.portalGroupNameById.get(portalSvc.groupId) || '默认分组' : '';
     const selected = state.selectedRuleIds.has(String(rule.id));
 
     const hasSibling = isHome ? Boolean(pair?.defaultRule) : Boolean(pair?.homeRule);
@@ -2301,7 +2443,17 @@ export async function renderView(containerEl, ctx = {}) {
         </label>
 
         <!-- Service Name & Domain -->
-        ${renderServiceIdentityHtml({title,rawName:rule.name||title,prefix,domain,dotTone:siteEnabled?'ok':'muted',dotAttr:'data-row-dot',showDomain:false})}
+        ${renderServiceIdentityHtml({
+          title,
+          rawName: rule.name || title,
+          prefix,
+          domain,
+          dotTone: siteEnabled ? 'ok' : 'muted',
+          dotAttr: 'data-row-dot',
+          showDomain: false,
+          portalSvc,
+          portalGroupName,
+        })}
         <div class="ol-cell-domain ol-domain-row">
           <button type="button" class="ol-domain-copy truncate" data-copy-url="${esc(safeHttpsDomainUrl(domain)||domain)}" title="点击复制 ${esc(domain)}">${renderFormattedDomainHtml(domain)}</button>
           ${safeHttpsDomainUrl(domain)?`<a class="ol-domain-ext" href="${esc(safeHttpsDomainUrl(domain))}" target="_blank" rel="noopener noreferrer" title="打开 ${esc(domain)}">${ICONS.extLink}</a>`:''}
@@ -2322,11 +2474,12 @@ export async function renderView(containerEl, ctx = {}) {
           !isHome
             ? `<div class="ol-cell-sec">
                 ${renderWafToggleBtnHtml(rule)}
+                ${renderAuthProtectionBadgeHtml(rule, gwRoute)}
                 ${sec.sanitize ? '<span class="ol-micro-badge neutral" title="清除公网请求携带的内网免登录凭据，防止伪装成内网访问">🛡 防伪造鉴权</span>' : ''}
-                ${sec.sso ? '<span class="ol-micro-badge accent" title="已启用 SSO 身份认证">🔐 SSO</span>' : ''}
               </div>`
             : `<div class="ol-cell-sec">
                 ${renderWafToggleBtnHtml(rule)}
+                ${renderAuthProtectionBadgeHtml(rule, gwRoute)}
               </div>`
         }
 
@@ -2514,6 +2667,9 @@ export async function renderView(containerEl, ctx = {}) {
 
     const { prefix, title } = parseDisplayName(def?.name || home?.name || '', pair.domain);
     const defSec = getRuleSecurity(def);
+    const gwRoute = state.gatewayByDomain.get(pair.domain) || null;
+    const portalSvc = state.portalByDomain.get(pair.domain) || null;
+    const portalGroupName = portalSvc ? state.portalGroupNameById.get(portalSvc.groupId) || '默认分组' : '';
     const isSameTarget =
       Boolean(def && home) &&
       normalizeTargetCompare(getEffectiveUpstream(def)) === normalizeTargetCompare(getEffectiveUpstream(home));
@@ -2535,6 +2691,8 @@ export async function renderView(containerEl, ctx = {}) {
           domain: pair.domain,
           dotTone,
           dotAttr: 'data-card-dot',
+          portalSvc,
+          portalGroupName,
           soloTagHtml:
             def && !home
               ? '<span class="ol-solo-tag wan">仅公网</span>'
@@ -2557,8 +2715,8 @@ export async function renderView(containerEl, ctx = {}) {
                   ${renderRuleTargetHtml(def)}
                   <div class="ol-entry-meta-row">
                     ${renderWafToggleBtnHtml(def, { compact: true })}
+                    ${renderAuthProtectionBadgeHtml(def, gwRoute)}
                     ${defSec.sanitize ? '<span class="ol-micro-badge neutral" title="清除公网请求携带的内网免登录凭据，防止伪装成内网访问">防伪造鉴权</span>' : ''}
-                    ${defSec.sso ? '<span class="ol-micro-badge accent">SSO</span>' : ''}
                   </div>
                 </div>`
               : `<button type="button" class="ol-add-side-btn" data-quick-complete-domain="${esc(pair.domain)}" data-quick-complete-side="default">+ 补公网</button>`
@@ -2730,6 +2888,7 @@ export async function renderView(containerEl, ctx = {}) {
     }
 
     const sec = getRuleSecurity(rule);
+    const gwRoute = state.gatewayByDomain.get(pair.domain) || null;
     const isSameTarget =
       isHome &&
       !rule.viaWaf &&
@@ -2757,8 +2916,8 @@ export async function renderView(containerEl, ctx = {}) {
               ${isHome ? '内网 home' : '公网 default'}
             </span>
             ${renderWafToggleBtnHtml(rule, { compact: true })}
+            ${!isHome ? renderAuthProtectionBadgeHtml(rule, gwRoute) : ''}
             ${!isHome && sec.sanitize ? '<span class="ol-micro-badge neutral" title="清除公网请求携带的内网免登录凭据，防止伪装成内网访问">防伪造鉴权</span>' : ''}
-            ${!isHome && sec.sso ? '<span class="ol-micro-badge accent">SSO</span>' : ''}
             ${isSplit ? '<span class="ol-micro-badge warn">⇄ 异于公网</span>' : ''}
             ${isSameTarget ? `<span class="muted" style="font-size:11px;">${pair.defaultRule?.viaWaf ? '直连 · 同真实后端' : '同公网目标'}</span>` : ''}
           </div>
@@ -2783,29 +2942,39 @@ export async function renderView(containerEl, ctx = {}) {
     const { prefix, title } = parseDisplayName(pair.defaultRule?.name || pair.homeRule?.name || '', pair.domain);
     const gStyle = getGroupStyle(pair.ungrouped ? '' : pair.groupName, pair.domain || title);
     const cardIconUrl = resolveServiceIconUrl(title, pair.domain);
+    const portalSvc = state.portalByDomain.get(pair.domain) || null;
+    const portalGroupName = portalSvc ? state.portalGroupNameById.get(portalSvc.groupId) || '默认分组' : '';
+    const canPickIcon = Boolean(pair.domain && !pair.domain.includes('*'));
     const rulesPresent = [pair.defaultRule, pair.homeRule].filter(Boolean);
     const enabledCount = rulesPresent.filter((r) => r.enabled).length;
     const allOff = rulesPresent.length > 0 && enabledCount === 0;
     const partialOn = enabledCount > 0 && enabledCount < rulesPresent.length;
     const dotTone = allOff ? 'muted' : partialOn ? 'warn' : 'ok';
 
+    const avatarInner = cardIconUrl
+      ? `<img class="ol-svc-img" src="${esc(cardIconUrl)}" alt="" loading="lazy" data-ol-avatar-img="1" /><span class="ol-svc-fallback" hidden><span style="width:18px;height:18px;display:inline-flex;">${gStyle.icon}</span></span>`
+      : `<span style="width:18px;height:18px;display:inline-flex;">${gStyle.icon}</span>`;
+
     return `
       <article class="bento-card reveal-item ${allOff ? 'is-disabled' : ''}" data-service-domain="${esc(pair.domain)}"
         style="display:flex;flex-direction:column;gap:11px;padding:15px;${allOff ? 'opacity:0.74;' : ''}">
         <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
           <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
-            <div class="icon-tile ol-svc-avatar ${cardIconUrl ? 'ol-svc-avatar-has-img' : ''}" style="width:38px;height:38px;border-radius:11px;display:grid;place-items:center;flex-shrink:0;background:${gStyle.bg};color:${gStyle.color};border:1px solid ${gStyle.border};">
-              ${
-                cardIconUrl
-                  ? `<img class="ol-svc-img" src="${esc(cardIconUrl)}" alt="" loading="lazy" data-ol-avatar-img="1" /><span class="ol-svc-fallback" hidden><span style="width:18px;height:18px;display:inline-flex;">${gStyle.icon}</span></span>`
-                  : `<span style="width:18px;height:18px;display:inline-flex;">${gStyle.icon}</span>`
-              }
-            </div>
+            ${
+              canPickIcon
+                ? `<button type="button" class="icon-tile ol-svc-avatar ol-svc-avatar-btn ${cardIconUrl ? 'ol-svc-avatar-has-img' : ''}" data-pick-domain-icon="${esc(pair.domain)}" title="点击更换 IconHub 图标" style="width:38px;height:38px;border-radius:11px;display:grid;place-items:center;flex-shrink:0;background:${gStyle.bg};color:${gStyle.color};border:1px solid ${gStyle.border};">${avatarInner}</button>`
+                : `<div class="icon-tile ol-svc-avatar ${cardIconUrl ? 'ol-svc-avatar-has-img' : ''}" style="width:38px;height:38px;border-radius:11px;display:grid;place-items:center;flex-shrink:0;background:${gStyle.bg};color:${gStyle.color};border:1px solid ${gStyle.border};">${avatarInner}</div>`
+            }
             <div style="min-width:0;flex:1;">
-              <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;">
                 <span class="pulse-dot ${dotTone}" data-card-dot></span>
                 ${prefix ? `<span class="ol-prefix-tag">${esc(prefix)}</span>` : ''}
                 <span class="truncate" style="font-size:14px;font-weight:650;color:var(--text-primary);" title="${esc(title)}">${esc(title)}</span>
+                ${
+                  portalSvc
+                    ? `<button type="button" class="ol-portal-badge${portalSvc.pinned !== false ? ' is-pinned' : ''}" data-jump-homepage-svc="${esc(portalSvc.id)}" data-jump-homepage-domain="${esc(pair.domain)}" title="${portalSvc.pinned !== false ? '已在首页展示' : '已收录至 Homepage（未置顶首页）'} · 分组「${esc(portalGroupName)}」，点击跳转定位" aria-label="${portalSvc.pinned !== false ? '已在首页展示' : '已收录至 Homepage'}"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5.5 9.5V20a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9.5"/></svg></button>`
+                    : ''
+                }
               </div>
               <button type="button" class="mono truncate" data-copy-url="https://${esc(pair.domain)}"
                 title="点击复制 https://${esc(pair.domain)}"
@@ -3993,6 +4162,34 @@ export async function renderView(containerEl, ctx = {}) {
       });
     });
 
+    // Clickable service avatar -> IconHub quick picker drawer
+    stageEl.querySelectorAll('[data-pick-domain-icon]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const domain = btn.getAttribute('data-pick-domain-icon') || '';
+        if (domain) openDomainIconPickerDrawer(domain, pairByDomain.get(domain) || null);
+      });
+    });
+
+    // Clickable Homepage badge -> jump to #/homepage and highlight card
+    stageEl.querySelectorAll('[data-jump-homepage-svc]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const serviceId = btn.getAttribute('data-jump-homepage-svc') || '';
+        const domain = btn.getAttribute('data-jump-homepage-domain') || '';
+        try {
+          sessionStorage.setItem(HOMEPAGE_FOCUS_KEY, JSON.stringify({ serviceId, domain }));
+        } catch {}
+        if (typeof ctx?.navigate === 'function') {
+          ctx.navigate('homepage');
+        } else {
+          store.navigate('homepage');
+        }
+      });
+    });
+
     // Focused rule edit (from WAN/LAN tables) -> opens drawer highlighting this side & linkable to sibling
     stageEl.querySelectorAll('[data-edit-rule-domain]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -4389,19 +4586,280 @@ export async function renderView(containerEl, ctx = {}) {
     }
   }
 
+  /* --------------------------------------------------------------------------
+   * Quick IconHub Icon Picker Drawer (syncs Gateway Route + Homepage Card)
+   * -------------------------------------------------------------------------- */
+  function openDomainIconPickerDrawer(domain, pair = null) {
+    const cleanDomain = normalizeDomainHost(domain);
+    if (!cleanDomain) return;
+    const title = pair ? cleanServiceTitle(pair) : cleanDomain;
+    const existingGw = state.gatewayByDomain.get(cleanDomain) || null;
+    const existingPortal = state.portalByDomain.get(cleanDomain) || null;
+    const currentIcon = existingGw?.icon || existingPortal?.icon || resolveServiceIconUrl(title, cleanDomain) || '';
+    const realUpstream = sanitizeGatewayUpstream(
+      existingGw?.upstreamUrl ||
+        getEffectiveUpstream(pair?.defaultRule) ||
+        getEffectiveUpstream(pair?.homeRule) ||
+        ''
+    );
+    const defSec = getRuleSecurity(pair?.defaultRule);
+    const icons = state.iconhubIcons || [];
+    let q = '';
+    let sourceFilter = 'all';
+
+    openDrawer({
+      title: `为「${title}」更换图标`,
+      subtitle: `${cleanDomain} · 选图后自动同步至 Web 代理与 Homepage 卡片`,
+      width: 560,
+      contentHtml: `
+        <div class="hp-drawer-stack">
+          <div class="hp-drawer-row">
+            <input class="input" id="olIconPickSearch" type="text" placeholder="搜索 IconHub 图标名称、分组或标识…" style="flex:1;" />
+            <button type="button" class="btn btn-tonal btn-sm" id="olGoIconHubFromPicker">去 IconHub 上传 ↗</button>
+          </div>
+          <div class="hp-icon-picker-meta">
+            <div class="ios-segmented" role="tablist" aria-label="图标来源筛选">
+              <button type="button" class="ios-seg-btn active" data-ol-icon-src="all">全部 (${icons.length})</button>
+              <button type="button" class="ios-seg-btn" data-ol-icon-src="custom">自定义 (${icons.filter((i) => !i.builtin).length})</button>
+              <button type="button" class="ios-seg-btn" data-ol-icon-src="builtin">内置 (${icons.filter((i) => i.builtin).length})</button>
+            </div>
+            <span class="mono muted" id="olIconPickCount" style="font-size:11.5px;"></span>
+          </div>
+          <div class="icon-picker-grid" id="olIconPickGrid"></div>
+          <div class="hp-drawer-foot">
+            <button type="button" class="btn btn-ghost btn-sm" id="olClearIconBtn">清除自定义图标</button>
+            <button type="button" class="btn btn-tonal btn-sm" id="olCloseIconPickBtn">关闭</button>
+          </div>
+        </div>
+      `,
+      onMount(bodyEl) {
+        const gridEl = bodyEl.querySelector('#olIconPickGrid');
+        const searchEl = bodyEl.querySelector('#olIconPickSearch');
+        const countEl = bodyEl.querySelector('#olIconPickCount');
+
+        const applyPickedIcon = async (nextUrl) => {
+          try {
+            await syncGatewayRouteFields(
+              cleanDomain,
+              {
+                serviceName: existingGw?.serviceName || title,
+                upstreamUrl: realUpstream,
+                authMode: existingGw?.authMode || (defSec.sso ? 'oidc' : 'direct'),
+                icon: nextUrl,
+              },
+              existingGw
+            );
+            let portalCount = 0;
+            if (state.portalByDomain.has(cleanDomain)) {
+              const pRes = await syncPortalIconForDomain(cleanDomain, nextUrl);
+              portalCount = pRes.count || 0;
+              if (pRes.portal?.services) {
+                store.set({ portalSummary: { total: pRes.portal.services.length } });
+              }
+            }
+            toast(
+              nextUrl
+                ? portalCount > 0
+                  ? `已更新「${title}」图标，并同步 Homepage 卡片`
+                  : `已更新「${title}」图标`
+                : `已清除「${title}」自定义图标`,
+              'ok'
+            );
+            closeDrawer(false);
+            await fetchOverview(true);
+          } catch (err) {
+            toast(err?.message || '同步图标失败', 'danger');
+          }
+        };
+
+        const drawIcons = () => {
+          const kw = q.trim().toLowerCase();
+          const list = icons.filter((i) => {
+            if (sourceFilter === 'custom' && i.builtin) return false;
+            if (sourceFilter === 'builtin' && !i.builtin) return false;
+            if (!kw) return true;
+            return (
+              String(i.name || '').toLowerCase().includes(kw) ||
+              String(i.slug || '').toLowerCase().includes(kw) ||
+              String(i.category || '').toLowerCase().includes(kw)
+            );
+          });
+          if (countEl) countEl.textContent = `${list.length} 项`;
+          if (!list.length) {
+            gridEl.innerHTML = `<div class="muted" style="grid-column:1/-1;text-align:center;padding:24px;">未找到匹配的图标</div>`;
+            return;
+          }
+          gridEl.innerHTML = list
+            .map((ic) => {
+              const iconSrc = safeUrl(ic.url, { allowRelative: true });
+              if (!iconSrc) return '';
+              const selected = currentIcon === ic.url || (ic.legacyUrl && currentIcon === ic.legacyUrl);
+              return `
+                <button type="button" class="icon-picker-btn ${selected ? 'selected' : ''}" data-ol-pick-url="${esc(iconSrc)}" title="${esc(ic.name)} (${esc(ic.url)})">
+                  <img src="${esc(iconSrc)}" alt="${esc(ic.name)}" loading="lazy" />
+                  <span>${esc(ic.name)}</span>
+                </button>
+              `;
+            })
+            .join('');
+
+          gridEl.querySelectorAll('[data-ol-pick-url]').forEach((btn) => {
+            btn.addEventListener('click', () => applyPickedIcon(btn.getAttribute('data-ol-pick-url') || ''));
+          });
+        };
+
+        bodyEl.querySelectorAll('[data-ol-icon-src]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            sourceFilter = btn.getAttribute('data-ol-icon-src') || 'all';
+            bodyEl.querySelectorAll('[data-ol-icon-src]').forEach((b) =>
+              b.classList.toggle('active', b.getAttribute('data-ol-icon-src') === sourceFilter)
+            );
+            drawIcons();
+          });
+        });
+
+        searchEl?.addEventListener('input', () => {
+          q = searchEl.value;
+          drawIcons();
+        });
+        bodyEl.querySelector('#olClearIconBtn')?.addEventListener('click', () => applyPickedIcon(''));
+        bodyEl.querySelector('#olCloseIconPickBtn')?.addEventListener('click', () => closeDrawer(false));
+        bodyEl.querySelector('#olGoIconHubFromPicker')?.addEventListener('click', () => {
+          closeDrawer(false);
+          if (typeof ctx?.navigate === 'function') ctx.navigate('iconhub');
+          else store.navigate('iconhub');
+        });
+
+        drawIcons();
+        searchEl?.focus();
+      },
+    });
+  }
+
+  function confirmDeleteWithLinkage({ title, message, confirmLabel, domain, isFinalRule }) {
+    const cleanDomain = normalizeDomainHost(domain);
+    const portalSvc = isFinalRule && cleanDomain ? state.portalByDomain.get(cleanDomain) : null;
+    const gwRoute = isFinalRule && cleanDomain ? state.gatewayByDomain.get(cleanDomain) : null;
+
+    if (!portalSvc && !gwRoute) {
+      return confirmAction({ title, message, confirmLabel, danger: true }).then((ok) => ({
+        confirmed: ok,
+        removePortal: false,
+      }));
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (confirmed, removePortal = false) => {
+        if (settled) return;
+        settled = true;
+        closeModal(false);
+        resolve({ confirmed, removePortal });
+      };
+
+      openModal({
+        title,
+        width: 450,
+        contentHtml: `
+          <p style="font-size:13.5px;color:var(--text-secondary);line-height:1.65;margin:0;">${esc(message)}</p>
+          ${
+            portalSvc
+              ? `<label class="ol-delete-link-check" style="display:flex;align-items:flex-start;gap:9px;margin-top:14px;padding:10px 12px;border-radius:11px;border:1px solid var(--border);background:var(--bg-tonal);font-size:12.5px;cursor:pointer;">
+                  <input type="checkbox" id="olDelRemovePortalChk" checked style="margin-top:2px;" />
+                  <span>
+                    <strong style="color:var(--text-primary);display:block;">同时移除 Homepage 中关联的卡片</strong>
+                    <span class="muted" style="font-size:11.5px;">卡片「${esc(portalSvc.name)}」（${esc(portalSvc.href)}）</span>
+                  </span>
+                </label>`
+              : ''
+          }
+          ${
+            gwRoute
+              ? `<div class="muted" style="font-size:11.5px;margin-top:10px;">
+                  还将同步清理面板登录代理路由记录（<span class="mono">${esc(cleanDomain)}</span>）。
+                </div>`
+              : ''
+          }
+          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:20px;">
+            <button class="btn btn-tonal" type="button" id="olDelCancelBtn">取消</button>
+            <button class="btn btn-danger" type="button" id="olDelConfirmBtn">${esc(confirmLabel)}</button>
+          </div>
+        `,
+        onMount(bodyEl) {
+          bodyEl.querySelector('#olDelCancelBtn')?.addEventListener('click', () => finish(false, false));
+          bodyEl.querySelector('#olDelConfirmBtn')?.addEventListener('click', () => {
+            const removePortal = Boolean(bodyEl.querySelector('#olDelRemovePortalChk')?.checked);
+            finish(true, removePortal);
+          });
+          document.getElementById('activeModalClose')?.addEventListener('click', () => finish(false, false));
+          document.getElementById('activeModalBackdrop')?.addEventListener('click', (e) => {
+            if (e.target === e.currentTarget) finish(false, false);
+          });
+        },
+      });
+    });
+  }
+
+  async function cleanupLinkedResourcesAfterDelete(domain, removePortal) {
+    const cleanDomain = normalizeDomainHost(domain);
+    if (!cleanDomain) return { gwDeleted: false, portalRemoved: 0 };
+    let gwDeleted = false;
+    let portalRemoved = 0;
+
+    if (state.gatewayByDomain.has(cleanDomain)) {
+      try {
+        await apiDelete(`/api/gateway/routes/${encodeURIComponent(cleanDomain)}`);
+        gwDeleted = true;
+      } catch {
+        // ignore 404 or non-blocking cleanup errors
+      }
+    }
+
+    if (removePortal) {
+      try {
+        const res = await removePortalCardsByDomain(cleanDomain);
+        portalRemoved = res.removed || 0;
+        if (res.portal?.services) {
+          store.set({ portalSummary: { total: res.portal.services.length } });
+        }
+      } catch {
+        // non-blocking
+      }
+    }
+
+    return { gwDeleted, portalRemoved };
+  }
+
   async function deleteSingleRule(rule) {
     const lst = normalizeListener(rule);
-    const ok = await confirmAction({
+    const domain = normalizeDomainHost(rule.domain || rule.host || '');
+    const pair = computePairedDomains().find((p) => p.domain === domain);
+    const hasSibling = lst === 'home' ? Boolean(pair?.defaultRule) : Boolean(pair?.homeRule);
+    const isFinalRule = !hasSibling;
+
+    const { confirmed, removePortal } = await confirmDeleteWithLinkage({
       title: `删除${lst === 'home' ? '内网' : '公网'}规则？`,
       message: `域名：${rule.domain || rule.name}（${lst === 'home' ? '内网 home' : '公网 default'}）→ ${rule.target || '—'}。删除前系统将自动导出 OpenLucky 全量配置快照。`,
       confirmLabel: '确认删除',
-      danger: true,
+      domain,
+      isFinalRule,
     });
-    if (!ok) return false;
+    if (!confirmed) return false;
     try {
       const res = await apiDelete(`/api/openlucky/web/${encodeURIComponent(rule.id)}`);
       state.selectedRuleIds.delete(String(rule.id));
-      toast(formatBackupToast(`已删除 ${lst === 'home' ? '内网' : '公网'}规则「${rule.domain || rule.name}」`, res?.backupFile), 'ok');
+      let extraMsg = '';
+      if (isFinalRule) {
+        const linked = await cleanupLinkedResourcesAfterDelete(domain, removePortal);
+        if (linked.portalRemoved > 0) extraMsg = '，已移除关联 Homepage 卡片';
+      }
+      toast(
+        formatBackupToast(
+          `已删除 ${lst === 'home' ? '内网' : '公网'}规则「${rule.domain || rule.name}」${extraMsg}`,
+          res?.backupFile
+        ),
+        'ok'
+      );
       await fetchOverview(true);
       return true;
     } catch (err) {
@@ -4414,13 +4872,14 @@ export async function renderView(containerEl, ctx = {}) {
     const rulesToDel = [pair.defaultRule, pair.homeRule].filter(Boolean);
     if (!rulesToDel.length) return false;
     const title = cleanServiceTitle(pair);
-    const ok = await confirmAction({
+    const { confirmed, removePortal } = await confirmDeleteWithLinkage({
       title: `删除整个服务「${title}」？`,
       message: `将移除 ${pair.domain} 下的全部 ${rulesToDel.length} 条监听规则。每次删除前系统均会自动导出全量配置快照。`,
       confirmLabel: `删除全部 ${rulesToDel.length} 条规则`,
-      danger: true,
+      domain: pair.domain,
+      isFinalRule: true,
     });
-    if (!ok) return false;
+    if (!confirmed) return false;
     try {
       let lastBackup = '';
       for (const r of rulesToDel) {
@@ -4428,7 +4887,9 @@ export async function renderView(containerEl, ctx = {}) {
         state.selectedRuleIds.delete(String(r.id));
         if (res?.backupFile) lastBackup = res.backupFile;
       }
-      toast(formatBackupToast(`已删除服务「${title}」`, lastBackup), 'ok');
+      const linked = await cleanupLinkedResourcesAfterDelete(pair.domain, removePortal);
+      const extraMsg = linked.portalRemoved > 0 ? '，并同步移除 Homepage 卡片' : '';
+      toast(formatBackupToast(`已删除服务「${title}」${extraMsg}`, lastBackup), 'ok');
       await fetchOverview(true);
       return true;
     } catch (err) {
@@ -4462,13 +4923,25 @@ export async function renderView(containerEl, ctx = {}) {
     const initialDomain = isEdit ? pair.domain : prefill.domain || '';
     const initialTitle = isEdit
       ? stripListenerSuffix(focusedRule?.name || pair.defaultRule?.name || pair.homeRule?.name || '') || cleanServiceTitle(pair)
-      : prefill.name || '';
+      : prefill.serviceName || prefill.name || '';
     const initialGroupId = isEdit
       ? (focusedRule?.groupId ?? pair.groupId ?? '')
       : prefill.groupId ?? (groups[0]?.id || '');
     const initialCertId =
       (isEdit ? focusedRule?.certificateId || pair.certificateId : prefill.certificateId) ||
       findRecommendedCertId(initialDomain, certs);
+
+    const existingGw = initialDomain ? state.gatewayByDomain.get(normalizeDomainHost(initialDomain)) || null : null;
+    const gwUpstreamUrl = state.gatewayMeta.gatewayUpstreamUrl || '';
+    const gwCookieDomain = state.gatewayMeta.cookieDomain || '.jackhe.cn';
+    const lanAutologinConfigured = Boolean(state.gatewayMeta.lanAutologinConfigured);
+
+    const initAuthMode =
+      existingGw?.authMode === 'gateway' && existingGw?.enabled
+        ? 'gateway'
+        : existingGw?.authMode === 'oidc' || defSec.sso
+          ? 'oidc'
+          : 'direct';
 
     const initHasDefault = isEdit
       ? Boolean(existingDef) || completeSide === 'default'
@@ -4484,8 +4957,16 @@ export async function renderView(containerEl, ctx = {}) {
     const initDefEnabled = existingDef ? Boolean(existingDef.enabled) : true;
     const initHomeEnabled = existingHome ? Boolean(existingHome.enabled) : true;
 
-    const initDefTarget = existingDef?.target || existingHome?.target || prefill.defaultTarget || '';
-    const initHomeTarget = existingHome?.target || existingDef?.target || prefill.homeTarget || '';
+    const initDefTarget = existingDef?.target || existingHome?.target || prefill.defaultTarget || prefill.target || '';
+    const initHomeTarget = existingHome?.target || existingDef?.target || prefill.homeTarget || prefill.target || '';
+    const initGatewayRealUpstream =
+      existingGw?.upstreamUrl ||
+      (gwUpstreamUrl && normalizeTargetCompare(initDefTarget) === normalizeTargetCompare(gwUpstreamUrl)
+        ? (normalizeTargetCompare(initHomeTarget) !== normalizeTargetCompare(gwUpstreamUrl) ? initHomeTarget : '')
+        : initDefTarget || initHomeTarget) ||
+      prefill.target ||
+      '';
+
     const initSameTarget =
       !(
         initHasDefault &&
@@ -4496,6 +4977,58 @@ export async function renderView(containerEl, ctx = {}) {
       );
 
     const initPreset = initHasDefault && initHasHome ? 'both' : initHasHome ? 'home' : 'default';
+
+    // Linked Homepage card (matched by prefill.portalServiceId or domain)
+    const portalGroups = state.portalData?.groups?.length
+      ? state.portalData.groups
+      : [{ id: 'default', name: '常用服务' }];
+    const linkedPortalSvc =
+      (prefill.portalServiceId &&
+        (state.portalData?.services || []).find((s) => s.id === prefill.portalServiceId)) ||
+      (initialDomain ? state.portalByDomain.get(normalizeDomainHost(initialDomain)) : null) ||
+      null;
+    const initSyncPortal = !isEdit || Boolean(linkedPortalSvc) || Boolean(prefill.portalServiceId);
+    const initPortalGroupId =
+      linkedPortalSvc?.groupId ||
+      (prefill.portalGroupId && portalGroups.some((g) => g.id === prefill.portalGroupId)
+        ? prefill.portalGroupId
+        : null) ||
+      portalGroups.find((g) => g.name === (pair?.groupName || ''))?.id ||
+      portalGroups[0]?.id ||
+      'default';
+    const initPortalPinned =
+      linkedPortalSvc !== null
+        ? Boolean(linkedPortalSvc.pinned)
+        : prefill.pinned !== undefined
+          ? Boolean(prefill.pinned)
+          : true;
+    const initPortalDesc = linkedPortalSvc?.description || prefill.description || '';
+    const extractPathFromHref = (raw) => {
+      try {
+        const u = new URL(raw);
+        return u.pathname && u.pathname !== '/' ? `${u.pathname}${u.search || ''}` : '/';
+      } catch {
+        return '/';
+      }
+    };
+    const initPortalPath = linkedPortalSvc?.href
+      ? extractPathFromHref(linkedPortalSvc.href)
+      : prefill.target
+        ? extractPathFromHref(prefill.target)
+        : '/';
+
+    // Initial IconHub icon
+    const autoMatchedIcon = findBestIconMatch(state.iconhubIcons, {
+      name: initialTitle,
+      domain: initialDomain,
+    });
+    let selectedIconUrl =
+      safeUrl(prefill.icon || existingGw?.icon || linkedPortalSvc?.icon || '', { allowRelative: true }) ||
+      safeUrl(autoMatchedIcon?.url || '', { allowRelative: true }) ||
+      '';
+    let userTouchedIcon = Boolean(prefill.icon || existingGw?.icon || linkedPortalSvc?.icon);
+    let currentAuthMode = initAuthMode;
+    let inlineIconPickerOpen = false;
 
     const renderDrawerWafBarHtml = (rule, side) => {
       if (!rule?.id || side === 'home') return '';
@@ -4561,26 +5094,17 @@ export async function renderView(containerEl, ctx = {}) {
                 <span class="switch-thumb"></span>
               </span>
             </label>
-            <div style="display:grid;grid-template-columns:${existingDef ? '1fr' : '1fr 1fr'};gap:8px;">
-              ${
-                !existingDef
-                  ? `<label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:9px;border:1px solid var(--border);background:var(--bg-canvas);font-size:12px;cursor:pointer;">
-                      <span>🛡 WAF 标记</span>
-                      <span class="switch">
-                        <input type="checkbox" name="waf" ${defSec.waf ? 'checked' : ''} />
-                        <span class="switch-thumb"></span>
-                      </span>
-                    </label>`
-                  : ''
-              }
-              <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:9px;border:1px solid var(--border);background:var(--bg-canvas);font-size:12px;cursor:pointer;">
-                <span>🔐 SSO 认证</span>
-                <span class="switch">
-                  <input type="checkbox" name="sso" ${defSec.sso ? 'checked' : ''} />
-                  <span class="switch-thumb"></span>
-                </span>
-              </label>
-            </div>
+            ${
+              !existingDef
+                ? `<label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:9px;border:1px solid var(--border);background:var(--bg-canvas);font-size:12px;cursor:pointer;">
+                    <span>🛡 WAF 标记</span>
+                    <span class="switch">
+                      <input type="checkbox" name="waf" ${defSec.waf ? 'checked' : ''} />
+                      <span class="switch-thumb"></span>
+                    </span>
+                  </label>`
+                : ''
+            }
           </div>
         </div>
       </div>
@@ -4690,6 +5214,76 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
         </div>
 
+        <!-- 3.5 IconHub Icon Selector -->
+        <div class="ol-drawer-section-box" id="ol-drawer-icon-box">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+              <div class="ol-drawer-icon-preview" id="ol-drawer-icon-preview"></div>
+              <div style="min-width:0;">
+                <div style="font-size:12.5px;font-weight:650;color:var(--text-primary);">站点图标（IconHub）</div>
+                <div class="muted mono truncate" id="ol-drawer-icon-label" style="font-size:11px;margin-top:2px;">
+                  ${selectedIconUrl ? esc(selectedIconUrl) : '输入域名或名称自动模糊匹配'}
+                </div>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+              <button type="button" class="btn btn-tonal btn-sm" id="ol-toggle-icon-picker">更换图标</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="ol-drawer-goto-iconhub">去 IconHub 上传 ↗</button>
+            </div>
+          </div>
+          <div id="ol-drawer-icon-panel" hidden style="margin-top:10px;display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <input class="input" id="ol-drawer-icon-search" type="text" placeholder="搜索 IconHub 图标名称、标识或分类…" style="flex:1;height:32px;" />
+              <button type="button" class="btn btn-ghost btn-sm" id="ol-drawer-icon-clear">清除</button>
+            </div>
+            <div class="icon-picker-grid" id="ol-drawer-icon-grid" style="max-height:190px;"></div>
+          </div>
+        </div>
+
+        <!-- 3.6 Access & Login Protection (3-way Segmented Control) -->
+        <div class="ol-drawer-section-box" id="ol-auth-protect-box">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div style="font-size:12.5px;font-weight:650;color:var(--text-primary);">访问与登录保护</div>
+            <span class="muted" id="ol-auth-mode-caption" style="font-size:11px;"></span>
+          </div>
+          <div class="ios-segmented ol-auth-seg" id="ol-auth-mode-seg" role="tablist" aria-label="访问与登录保护模式">
+            <button type="button" class="ios-seg-btn ${initAuthMode === 'direct' ? 'active' : ''}" data-auth-mode="direct">🌐 直通</button>
+            <button type="button" class="ios-seg-btn ${initAuthMode === 'gateway' ? 'active' : ''}" data-auth-mode="gateway">🛡️ 面板后端登录代理</button>
+            <button type="button" class="ios-seg-btn ${initAuthMode === 'oidc' ? 'active' : ''}" data-auth-mode="oidc">🔑 应用原生 SSO</button>
+          </div>
+
+          <div id="ol-gateway-config-box" style="display:${initAuthMode === 'gateway' ? 'flex' : 'none'};flex-direction:column;gap:10px;margin-top:4px;">
+            <div class="ol-gw-hint-banner ${gwUpstreamUrl ? '' : 'is-warn'}">
+              ${
+                gwUpstreamUrl
+                  ? `<span>将自动把 OpenLucky 上游指向面板网关（<code class="mono">${esc(gwUpstreamUrl)}</code>），真实内网地址由面板保管并校验 <code class="mono">${esc(gwCookieDomain)}</code> 登录态。</span>`
+                  : `<span>⚠️ 后端尚未配置 <code class="mono">GATEWAY_UPSTREAM_URL</code>，保存时仅记录面板路由元数据，暂不会自动改写 OpenLucky 上游地址。</span>`
+              }
+            </div>
+            ${
+              existingDef?.viaWaf
+                ? `<div class="ol-gw-hint-banner is-warn">
+                    <span>提示：当前公网规则已接入 WAF，为保持 WAF 链路不中断，保存时将保留 WAF 入口地址；如需直切面板网关请先在上方关闭 WAF。</span>
+                  </div>`
+                : ''
+            }
+            <div class="field" style="margin:0;">
+              <label>真实内网目标 URL *</label>
+              <input name="gatewayRealUpstream" class="mono" value="${esc(initGatewayRealUpstream)}" placeholder="http://192.168.31.10:8080" />
+            </div>
+            <div style="display:flex;flex-direction:column;gap:7px;">
+              <label class="ol-gw-chk-row">
+                <input type="checkbox" name="gwTlsInsecure" ${existingGw?.tlsInsecure ? 'checked' : ''} />
+                <span>允许上游自签 HTTPS 证书（<span class="mono">tlsInsecure</span>）</span>
+              </label>
+              <label class="ol-gw-chk-row ${lanAutologinConfigured ? '' : 'is-disabled'}" title="${lanAutologinConfigured ? '转发前串接 lan-autologin 自动填密服务' : '后端尚未配置 LAN_AUTOLOGIN_URL'}">
+                <input type="checkbox" name="gwUseLanAutologin" ${existingGw?.useLanAutologin && lanAutologinConfigured ? 'checked' : ''} ${lanAutologinConfigured ? '' : 'disabled'} />
+                <span>串接 <span class="mono">lan-autologin</span> 自动填密${lanAutologinConfigured ? '' : '（后端未配置）'}</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
         <!-- 4. Dual-Listener Configuration + Shared Target Toggle -->
         <div style="display:flex;flex-direction:column;gap:10px;">
           <div id="ol-same-target-bar" class="field-inline" style="display:${initHasDefault && initHasHome ? 'flex' : 'none'};border-radius:12px;">
@@ -4770,6 +5364,57 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
         </details>
 
+        <!-- 5.5 Homepage Linkage Section -->
+        <div class="ol-drawer-section-box" id="ol-portal-sync-box">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;font-weight:650;color:var(--text-primary);cursor:pointer;">
+              <input type="checkbox" name="syncPortal" id="ol-sync-portal-chk" ${initSyncPortal ? 'checked' : ''} />
+              <span>${linkedPortalSvc ? '同步更新 Homepage 卡片' : '同步到 Homepage 常用服务'}</span>
+            </label>
+            ${
+              linkedPortalSvc
+                ? `<span class="badge badge-ok" style="font-size:10.5px;">已关联卡片</span>`
+                : `<span class="muted" style="font-size:11px;">保存后自动上首页</span>`
+            }
+          </div>
+          ${
+            prefill.portalServiceId && linkedPortalSvc
+              ? `<div class="muted" style="font-size:11.5px;margin-top:4px;">
+                  将把原内网卡片「<strong style="color:var(--text-primary);">${esc(linkedPortalSvc.name)}</strong>」（<span class="mono">${esc(linkedPortalSvc.href)}</span>）无缝升级为新反代域名。
+                </div>`
+              : ''
+          }
+          <div id="ol-portal-sync-fields" class="form-grid" style="margin-top:10px;display:${initSyncPortal ? 'grid' : 'none'};">
+            <div class="field">
+              <label>Homepage 目标分组</label>
+              <select name="portalGroupId">
+                ${portalGroups
+                  .map(
+                    (g) =>
+                      `<option value="${esc(g.id)}" ${g.id === initPortalGroupId ? 'selected' : ''}>${esc(g.name)}</option>`
+                  )
+                  .join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label>首页展示</label>
+              <label class="ios-switch" style="height:36px;">
+                <input type="checkbox" name="portalPinned" ${initPortalPinned ? 'checked' : ''} />
+                <span class="ios-switch-track"><span class="ios-switch-thumb"></span></span>
+                <span>置顶到首页</span>
+              </label>
+            </div>
+            <div class="field">
+              <label>一句话简介（可选）</label>
+              <input name="portalDesc" maxlength="120" value="${esc(initPortalDesc)}" placeholder="留空将默认显示域名" />
+            </div>
+            <div class="field">
+              <label>入口路径</label>
+              <input name="portalPath" class="mono" value="${esc(initPortalPath)}" placeholder="/" />
+            </div>
+          </div>
+        </div>
+
         <!-- 6. Pre-write Snapshot Protection Banner -->
         <div style="padding:10px 13px;border-radius:12px;background:linear-gradient(90deg,rgba(16,185,129,0.10),rgba(34,211,238,0.08));border:1px solid rgba(16,185,129,0.28);font-size:12px;color:var(--text-secondary);display:flex;align-items:center;gap:8px;">
           <span>🔒</span>
@@ -4839,7 +5484,158 @@ export async function renderView(containerEl, ctx = {}) {
         const homeTargetWrap = drawerEl.querySelector('#ol-home-target-wrap');
         const defTargetInput = form.querySelector('[name="defaultTarget"]');
         const homeTargetInput = form.querySelector('[name="homeTarget"]');
+        const serviceNameInput = form.querySelector('[name="serviceName"]');
+        const gwConfigBox = drawerEl.querySelector('#ol-gateway-config-box');
+        const gwRealUpstreamInput = form.querySelector('[name="gatewayRealUpstream"]');
+        const gwTlsInsecureChk = form.querySelector('[name="gwTlsInsecure"]');
+        const gwLanAutologinChk = form.querySelector('[name="gwUseLanAutologin"]');
+        const authCaptionEl = drawerEl.querySelector('#ol-auth-mode-caption');
+        const iconPreviewEl = drawerEl.querySelector('#ol-drawer-icon-preview');
+        const iconLabelEl = drawerEl.querySelector('#ol-drawer-icon-label');
+        const iconPanelEl = drawerEl.querySelector('#ol-drawer-icon-panel');
+        const iconSearchEl = drawerEl.querySelector('#ol-drawer-icon-search');
+        const iconGridEl = drawerEl.querySelector('#ol-drawer-icon-grid');
+        const syncPortalChk = drawerEl.querySelector('#ol-sync-portal-chk');
+        const portalSyncFields = drawerEl.querySelector('#ol-portal-sync-fields');
         let userTouchedCert = false;
+
+        const renderDrawerIconPreview = () => {
+          const safe = safeUrl(selectedIconUrl, { allowRelative: true });
+          if (iconPreviewEl) {
+            iconPreviewEl.innerHTML = safe
+              ? `<img src="${esc(safe)}" alt="" style="width:30px;height:30px;object-fit:contain;border-radius:7px;" />`
+              : `<span class="muted" style="font-size:11px;">自动</span>`;
+          }
+          if (iconLabelEl) {
+            iconLabelEl.textContent = safe || '输入域名或名称自动模糊匹配';
+          }
+        };
+
+        const drawDrawerIconGrid = () => {
+          if (!iconGridEl) return;
+          const kw = (iconSearchEl?.value || '').trim().toLowerCase();
+          const icons = state.iconhubIcons || [];
+          const list = kw
+            ? icons.filter(
+                (ic) =>
+                  String(ic.name || '').toLowerCase().includes(kw) ||
+                  String(ic.slug || '').toLowerCase().includes(kw) ||
+                  String(ic.category || '').toLowerCase().includes(kw)
+              )
+            : icons;
+          if (!list.length) {
+            iconGridEl.innerHTML = `<div class="muted" style="grid-column:1/-1;text-align:center;padding:16px;">未找到匹配图标</div>`;
+            return;
+          }
+          iconGridEl.innerHTML = list
+            .map((ic) => {
+              const src = safeUrl(ic.url, { allowRelative: true });
+              if (!src) return '';
+              const active = selectedIconUrl === src || (ic.legacyUrl && selectedIconUrl === ic.legacyUrl);
+              return `
+                <button type="button" class="icon-picker-btn ${active ? 'selected' : ''}" data-drawer-icon-url="${esc(src)}" title="${esc(ic.name)}">
+                  <img src="${esc(src)}" alt="${esc(ic.name)}" loading="lazy" />
+                  <span>${esc(ic.name)}</span>
+                </button>
+              `;
+            })
+            .join('');
+          iconGridEl.querySelectorAll('[data-drawer-icon-url]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              selectedIconUrl = btn.getAttribute('data-drawer-icon-url') || '';
+              userTouchedIcon = true;
+              renderDrawerIconPreview();
+              drawDrawerIconGrid();
+            });
+          });
+        };
+
+        const tryAutoMatchIcon = () => {
+          if (userTouchedIcon) return;
+          const match = findBestIconMatch(state.iconhubIcons, {
+            name: serviceNameInput?.value || '',
+            domain: domainInput?.value || '',
+          });
+          selectedIconUrl = safeUrl(match?.url || '', { allowRelative: true }) || '';
+          renderDrawerIconPreview();
+          if (inlineIconPickerOpen) drawDrawerIconGrid();
+        };
+
+        drawerEl.querySelector('#ol-toggle-icon-picker')?.addEventListener('click', () => {
+          inlineIconPickerOpen = !inlineIconPickerOpen;
+          if (iconPanelEl) iconPanelEl.hidden = !inlineIconPickerOpen;
+          if (inlineIconPickerOpen) {
+            drawDrawerIconGrid();
+            iconSearchEl?.focus();
+          }
+        });
+        iconSearchEl?.addEventListener('input', drawDrawerIconGrid);
+        drawerEl.querySelector('#ol-drawer-icon-clear')?.addEventListener('click', () => {
+          selectedIconUrl = '';
+          userTouchedIcon = true;
+          renderDrawerIconPreview();
+          if (inlineIconPickerOpen) drawDrawerIconGrid();
+        });
+        drawerEl.querySelector('#ol-drawer-goto-iconhub')?.addEventListener('click', () => {
+          closeDrawer(false);
+          if (typeof ctx?.navigate === 'function') ctx.navigate('iconhub');
+          else store.navigate('iconhub');
+        });
+        syncPortalChk?.addEventListener('change', () => {
+          if (portalSyncFields) portalSyncFields.style.display = syncPortalChk.checked ? 'grid' : 'none';
+        });
+
+        const updateAuthModeUI = (prevMode = currentAuthMode) => {
+          drawerEl.querySelectorAll('#ol-auth-mode-seg [data-auth-mode]').forEach((btn) => {
+            btn.classList.toggle('active', btn.getAttribute('data-auth-mode') === currentAuthMode);
+          });
+          if (gwConfigBox) {
+            gwConfigBox.style.display = currentAuthMode === 'gateway' ? 'flex' : 'none';
+          }
+          if (authCaptionEl) {
+            authCaptionEl.textContent =
+              currentAuthMode === 'gateway'
+                ? '经面板校验登录态后转发至真实内网'
+                : currentAuthMode === 'oidc'
+                  ? '直通转发并写入 options.sso = true'
+                  : 'OpenLucky 直接转发至目标地址';
+          }
+          if (currentAuthMode === 'gateway') {
+            if (gwRealUpstreamInput && !gwRealUpstreamInput.value.trim()) {
+              const cur =
+                (sameTargetChk?.checked ? sharedTargetInput?.value : defTargetInput?.value || homeTargetInput?.value) ||
+                '';
+              if (cur.trim() && (!gwUpstreamUrl || normalizeTargetCompare(cur) !== normalizeTargetCompare(gwUpstreamUrl))) {
+                gwRealUpstreamInput.value = cur.trim();
+              }
+            }
+          } else if (prevMode === 'gateway' && gwRealUpstreamInput?.value.trim() && gwUpstreamUrl) {
+            const realVal = gwRealUpstreamInput.value.trim();
+            if (sharedTargetInput && normalizeTargetCompare(sharedTargetInput.value) === normalizeTargetCompare(gwUpstreamUrl)) {
+              sharedTargetInput.value = realVal;
+            }
+            if (defTargetInput && normalizeTargetCompare(defTargetInput.value) === normalizeTargetCompare(gwUpstreamUrl)) {
+              defTargetInput.value = realVal;
+            }
+            if (homeTargetInput && normalizeTargetCompare(homeTargetInput.value) === normalizeTargetCompare(gwUpstreamUrl)) {
+              homeTargetInput.value = realVal;
+            }
+          }
+          syncVisibility();
+        };
+
+        drawerEl.querySelectorAll('#ol-auth-mode-seg [data-auth-mode]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const nextMode = btn.getAttribute('data-auth-mode') || 'direct';
+            if (nextMode === currentAuthMode) return;
+            const prev = currentAuthMode;
+            currentAuthMode = nextMode;
+            updateAuthModeUI(prev);
+          });
+        });
+
+        serviceNameInput?.addEventListener('input', tryAutoMatchIcon);
+        renderDrawerIconPreview();
 
         drawerEl.querySelector('#btn-cancel-route-drawer')?.addEventListener('click', closeDrawer);
         drawerEl.querySelector('#btn-drawer-delete-service')?.addEventListener('click', async () => {
@@ -4901,21 +5697,33 @@ export async function renderView(containerEl, ctx = {}) {
           const canShare = defActive && homeActive;
           const shared = canShare && Boolean(sameTargetChk.checked);
           const sharedVal = sharedTargetInput.value.trim();
-          const defTarget = shared ? sharedVal : defTargetInput.value.trim();
-          const homeTarget = shared ? sharedVal : homeTargetInput.value.trim();
-          return { defActive, homeActive, canShare, shared, defTarget, homeTarget };
+          const gwActive = currentAuthMode === 'gateway' && Boolean(gwUpstreamUrl);
+          const gwReal = gwRealUpstreamInput?.value.trim() || '';
+          const rawDefTarget = shared ? sharedVal : defTargetInput.value.trim();
+          const rawHomeTarget = shared ? sharedVal : homeTargetInput.value.trim();
+          const defTarget =
+            gwActive && !existingDef?.viaWaf
+              ? gwUpstreamUrl
+              : rawDefTarget || (currentAuthMode === 'gateway' ? gwReal : '');
+          const homeTarget =
+            gwActive && shared
+              ? gwUpstreamUrl
+              : rawHomeTarget || (currentAuthMode === 'gateway' ? gwReal : '');
+          return { defActive, homeActive, canShare, shared, defTarget, homeTarget, gwReal };
         }
 
         function syncVisibility() {
           const { defActive, homeActive, canShare, shared } = resolveTargets();
+          const gwOverridesShared = currentAuthMode === 'gateway' && Boolean(gwUpstreamUrl) && shared;
+          const gwOverridesDef = currentAuthMode === 'gateway' && Boolean(gwUpstreamUrl) && !existingDef?.viaWaf;
 
           if (sameTargetBar) sameTargetBar.style.display = canShare ? 'flex' : 'none';
-          if (sharedTargetWrap) sharedTargetWrap.style.display = shared ? '' : 'none';
+          if (sharedTargetWrap) sharedTargetWrap.style.display = shared && !gwOverridesShared ? '' : 'none';
 
           if (defFields) defFields.style.display = defActive ? 'flex' : 'none';
           if (homeFields) homeFields.style.display = homeActive ? 'flex' : 'none';
 
-          if (defTargetWrap) defTargetWrap.style.display = defActive && !shared ? '' : 'none';
+          if (defTargetWrap) defTargetWrap.style.display = defActive && !shared && !gwOverridesDef ? '' : 'none';
           if (homeTargetWrap) homeTargetWrap.style.display = homeActive && !shared ? '' : 'none';
 
           drawerEl.querySelectorAll('[data-preset]').forEach((btn) => {
@@ -4963,20 +5771,26 @@ export async function renderView(containerEl, ctx = {}) {
           const defBadges = [`🔒 ${certShort}`];
           if (form.querySelector('[name="sanitizeLanAuthHeader"]')?.checked) defBadges.push('🛡防伪造鉴权');
           if (existingDef?.viaWaf || form.querySelector('[name="waf"]')?.checked) defBadges.push('🛡WAF');
-          if (form.querySelector('[name="sso"]')?.checked) defBadges.push('🔐SSO');
+          if (currentAuthMode === 'gateway') defBadges.push('🛡️面板登录代理');
+          else if (currentAuthMode === 'oidc') defBadges.push('🔑原生SSO');
 
           const homeBadges = [`🔒 ${certShort}`];
           if (existingHome?.viaWaf) homeBadges.push('🛡WAF');
+          else if (currentAuthMode === 'gateway' && sameTargetChk?.checked) homeBadges.push('🛡️面板登录代理');
           else homeBadges.push('内网直连');
 
           const previewDefTarget =
-            existingDef?.viaWaf && existingDef.wafRealUpstream && normalizeTargetCompare(defTarget) === normalizeTargetCompare(existingDef.target)
-              ? existingDef.wafRealUpstream
-              : defTarget;
+            currentAuthMode === 'gateway' && gwRealUpstreamInput?.value.trim()
+              ? gwRealUpstreamInput.value.trim()
+              : existingDef?.viaWaf && existingDef.wafRealUpstream && normalizeTargetCompare(defTarget) === normalizeTargetCompare(existingDef.target)
+                ? existingDef.wafRealUpstream
+                : defTarget;
           const previewHomeTarget =
-            existingHome?.viaWaf && existingHome.wafRealUpstream && normalizeTargetCompare(homeTarget) === normalizeTargetCompare(existingHome.target)
-              ? existingHome.wafRealUpstream
-              : homeTarget;
+            currentAuthMode === 'gateway' && sameTargetChk?.checked && gwRealUpstreamInput?.value.trim()
+              ? gwRealUpstreamInput.value.trim()
+              : existingHome?.viaWaf && existingHome.wafRealUpstream && normalizeTargetCompare(homeTarget) === normalizeTargetCompare(existingHome.target)
+                ? existingHome.wafRealUpstream
+                : homeTarget;
 
           const renderLane = (icon, label, active, exists, midText, targetUrl) => `
             <div class="ol-flow-lane ${active ? '' : 'is-off'}">
@@ -5048,12 +5862,13 @@ export async function renderView(containerEl, ctx = {}) {
               certHint.className = 'hint';
             }
           }
+          tryAutoMatchIcon();
           updatePreview();
         });
 
         form.addEventListener('input', updatePreview);
         form.addEventListener('change', updatePreview);
-        syncVisibility();
+        updateAuthModeUI(currentAuthMode);
 
         form.addEventListener('submit', async (e) => {
           e.preventDefault();
@@ -5068,7 +5883,7 @@ export async function renderView(containerEl, ctx = {}) {
           const waf = existingDef
             ? Boolean(existingDef.options?.waf || existingDef.options?.waf_enabled)
             : Boolean(form.querySelector('[name="waf"]')?.checked);
-          const sso = Boolean(form.querySelector('[name="sso"]')?.checked);
+          const sso = currentAuthMode === 'gateway' || currentAuthMode === 'oidc';
           const sharedOpts = {
             http2: form.querySelector('[name="http2"]').checked,
             http3: form.querySelector('[name="http3"]').checked,
@@ -5077,7 +5892,8 @@ export async function renderView(containerEl, ctx = {}) {
             responseTimeoutSec: Number(form.querySelector('[name="responseTimeoutSec"]').value || 60),
           };
 
-          const { defActive, homeActive, defTarget, homeTarget } = resolveTargets();
+          const { defActive, homeActive, defTarget, homeTarget, gwReal } = resolveTargets();
+          const isWildcardDomain = domain.includes('*');
 
           if (!domain) {
             toast('请输入访问域名', 'warn');
@@ -5088,6 +5904,17 @@ export async function renderView(containerEl, ctx = {}) {
             toast('请至少开启公网或内网其中一个入口', 'warn');
             return;
           }
+          if (currentAuthMode === 'gateway') {
+            if (isWildcardDomain) {
+              toast('泛域名不支持面板后端登录代理，请使用具体子域名', 'warn');
+              return;
+            }
+            if (!sanitizeGatewayUpstream(gwReal)) {
+              toast('请填写合法的真实内网目标 URL（http:// 或 https://）', 'warn');
+              gwRealUpstreamInput?.focus();
+              return;
+            }
+          }
           if (defActive && !defTarget) {
             toast('请填写公网目标地址', 'warn');
             return;
@@ -5097,6 +5924,12 @@ export async function renderView(containerEl, ctx = {}) {
             return;
           }
 
+          const shouldSyncPortal = Boolean(syncPortalChk?.checked) && !isWildcardDomain;
+          const portalGroupId = form.querySelector('[name="portalGroupId"]')?.value || initPortalGroupId;
+          const portalPinned = Boolean(form.querySelector('[name="portalPinned"]')?.checked);
+          const portalDesc = form.querySelector('[name="portalDesc"]')?.value.trim() || '';
+          const portalPath = form.querySelector('[name="portalPath"]')?.value.trim() || '/';
+
           const saveBtn = drawerEl.querySelector('#btn-save-route');
           if (saveBtn) {
             saveBtn.disabled = true;
@@ -5105,7 +5938,25 @@ export async function renderView(containerEl, ctx = {}) {
 
           try {
             let lastBackup = '';
+            let gwSynced = false;
+            let portalSyncedMode = '';
 
+            // Step 1: When gateway mode is chosen, persist gateway_routes BEFORE OpenLucky rules
+            if (!isWildcardDomain && currentAuthMode === 'gateway') {
+              await apiPut(`/api/gateway/routes/${encodeURIComponent(domain)}`, {
+                serviceName,
+                upstreamUrl: sanitizeGatewayUpstream(gwReal),
+                authMode: 'gateway',
+                tlsInsecure: Boolean(gwTlsInsecureChk?.checked),
+                useLanAutologin: lanAutologinConfigured ? Boolean(gwLanAutologinChk?.checked) : false,
+                icon: selectedIconUrl || '',
+                enabled: true,
+              });
+              gwSynced = true;
+            }
+
+            // Step 2: Save OpenLucky rules
+            let olOpsCount = 0;
             if (!isEdit) {
               const listener = defActive && homeActive ? 'both' : homeActive ? 'home' : 'default';
               const payload = {
@@ -5127,8 +5978,7 @@ export async function renderView(containerEl, ctx = {}) {
               };
               const res = await apiPost('/api/openlucky/web', payload);
               lastBackup = res?.backupFile || '';
-              const cnt = Array.isArray(res?.created) ? res.created.length : listener === 'both' ? 2 : 1;
-              toast(formatBackupToast(`已创建 ${cnt} 条路由「${serviceName}」`, lastBackup), 'ok');
+              olOpsCount = Array.isArray(res?.created) ? res.created.length : listener === 'both' ? 2 : 1;
             } else {
               const ops = [];
               const dualAfter = defActive && homeActive;
@@ -5213,17 +6063,65 @@ export async function renderView(containerEl, ctx = {}) {
                 );
               }
 
-              if (!ops.length) {
-                toast('未检测到配置变更', 'info');
-                closeDrawer();
-                return;
-              }
-
+              olOpsCount = ops.length;
               for (const fn of ops) {
                 const res = await fn();
                 if (res?.backupFile) lastBackup = res.backupFile;
               }
-              toast(formatBackupToast(`已同步 ${ops.length} 项路由变更「${serviceName}」`, lastBackup), 'ok');
+            }
+
+            // Step 3: For direct/oidc mode, persist gateway route metadata (authMode, icon, real upstream)
+            if (!isWildcardDomain && currentAuthMode !== 'gateway') {
+              const fallbackReal = sanitizeGatewayUpstream(
+                defTarget || homeTarget || existingGw?.upstreamUrl || ''
+              );
+              const needGwWrite =
+                Boolean(existingGw) ||
+                currentAuthMode === 'oidc' ||
+                Boolean(selectedIconUrl);
+              if (needGwWrite) {
+                await apiPut(`/api/gateway/routes/${encodeURIComponent(domain)}`, {
+                  serviceName,
+                  upstreamUrl: fallbackReal,
+                  authMode: currentAuthMode,
+                  tlsInsecure: Boolean(existingGw?.tlsInsecure),
+                  useLanAutologin: false,
+                  icon: selectedIconUrl || '',
+                  enabled: true,
+                });
+                gwSynced = true;
+              }
+            }
+
+            // Step 4: Sync to Homepage if checked
+            if (shouldSyncPortal) {
+              const pRes = await upsertPortalCardForDomain({
+                portalServiceId: prefill.portalServiceId || linkedPortalSvc?.id || '',
+                domain,
+                name: serviceName,
+                path: portalPath,
+                groupId: portalGroupId,
+                icon: selectedIconUrl,
+                pinned: portalPinned,
+                description: portalDesc,
+              });
+              portalSyncedMode = pRes.mode;
+              if (pRes.portal?.services) {
+                store.set({ portalSummary: { total: pRes.portal.services.length } });
+              }
+            }
+
+            if (isEdit && olOpsCount === 0 && !gwSynced && !portalSyncedMode) {
+              toast('未检测到配置变更', 'info');
+            } else {
+              const parts = [];
+              if (!isEdit) parts.push(`已创建 ${olOpsCount} 条路由「${serviceName}」`);
+              else if (olOpsCount > 0) parts.push(`已同步 ${olOpsCount} 项路由变更「${serviceName}」`);
+              else parts.push(`已更新「${serviceName}」联动配置`);
+              if (currentAuthMode === 'gateway' && gwSynced) parts.push('已启用面板登录代理');
+              if (portalSyncedMode === 'created') parts.push('已添加到 Homepage');
+              else if (portalSyncedMode === 'updated') parts.push('已同步更新 Homepage 卡片');
+              toast(formatBackupToast(parts.join('，'), lastBackup), 'ok');
             }
 
             closeDrawer();
@@ -5240,8 +6138,59 @@ export async function renderView(containerEl, ctx = {}) {
     });
   }
 
-  void openModal;
-  void closeModal;
+  function consumeExternalPrefill() {
+    let raw = null;
+    try {
+      raw = sessionStorage.getItem(OPENLUCKY_PREFILL_KEY);
+      if (raw) sessionStorage.removeItem(OPENLUCKY_PREFILL_KEY);
+    } catch {
+      raw = null;
+    }
+    if (!raw || destroyed) return;
+    let data = null;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!data || typeof data !== 'object') return;
+
+    if (data.editDomain) {
+      const targetDomain = normalizeDomainHost(data.editDomain);
+      const pair = computePairedDomains().find((p) => p.domain === targetDomain);
+      if (pair) {
+        openRouteDrawer({ mode: 'edit', pair });
+      } else {
+        openRouteDrawer({
+          mode: 'create',
+          prefill: {
+            domain: targetDomain,
+            serviceName: data.serviceName || '',
+            target: data.target || '',
+            icon: data.icon || '',
+            portalServiceId: data.portalServiceId || '',
+          },
+        });
+      }
+      return;
+    }
+
+    openRouteDrawer({
+      mode: 'create',
+      prefill: {
+        serviceName: data.serviceName || data.name || '',
+        domain: data.domain || '',
+        target: data.target || '',
+        defaultTarget: data.target || data.defaultTarget || '',
+        homeTarget: data.target || data.homeTarget || '',
+        icon: data.icon || '',
+        portalServiceId: data.portalServiceId || '',
+        portalGroupId: data.groupId || '',
+        description: data.description || '',
+        pinned: data.pinned,
+      },
+    });
+  }
 
   const onAvatarError = (ev) => {
     const img = ev.target;
@@ -5255,6 +6204,7 @@ export async function renderView(containerEl, ctx = {}) {
   containerEl.addEventListener('error', onAvatarError, true);
 
   await fetchOverview(false);
+  consumeExternalPrefill();
 
   return () => {
     destroyed = true;

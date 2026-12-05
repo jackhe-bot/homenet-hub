@@ -1997,3 +1997,209 @@
     justify-content: space-between;
   }
 }
+
+/* ============================================================================
+ * Service Reference & One-Click Binding Bar (Embed + Builtin Modes)
+ * ============================================================================ */
+.ih-embed-page {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  min-height: calc(100vh - 106px);
+}
+
+.ih-builtin-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.ih-linkage-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.ih-broken-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: var(--danger-dim);
+  border: 1px solid var(--danger-border);
+  color: var(--danger-text);
+  font-size: 12.5px;
+}
+
+.ih-broken-alert-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.ih-broken-alert-badge {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ih-broken-alert-text {
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.ih-linkage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: var(--ios-surface-glass, var(--bg-glass));
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--ios-divider, var(--border));
+  box-shadow: var(--shadow-xs);
+}
+
+.ih-linkage-bar-left,
+.ih-linkage-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.ih-linkage-title {
+  font-size: 13px;
+  font-weight: 680;
+  color: var(--text-primary);
+}
+
+.ih-linkage-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--ios-surface, var(--bg-card));
+  border: 1px solid var(--ios-divider, var(--border));
+  box-shadow: var(--shadow-card);
+}
+
+.ih-linkage-panel[hidden] {
+  display: none;
+}
+
+.ih-linkage-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ih-linkage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 9px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.ih-link-svc-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--ios-divider, var(--border));
+  background: var(--ios-surface-low, var(--bg-tonal));
+  min-width: 0;
+}
+
+.ih-link-svc-card.is-broken {
+  border-color: var(--danger-border);
+  background: color-mix(in srgb, var(--danger-dim) 55%, var(--ios-surface, transparent));
+}
+
+.ih-link-svc-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--ios-divider, var(--border));
+  background: var(--ios-surface, var(--bg-card));
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.ih-link-svc-thumb img {
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+}
+
+.ih-img-fallback.is-broken {
+  color: var(--danger-text);
+  font-weight: 800;
+}
+
+.ih-link-svc-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ih-link-svc-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.ih-link-svc-name {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 145px;
+}
+
+.ih-link-svc-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ih-link-svc-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.ih-mini-tag.tone-danger {
+  background: var(--danger-dim);
+  color: var(--danger-text);
+  border-color: var(--danger-border);
+}

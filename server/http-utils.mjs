@@ -87,6 +87,10 @@ export function parseCookies(cookieHeader) {
 export function serializeCookie(name, value, options = {}) {
   const parts = [`${name}=${encodeURIComponent(String(value ?? ''))}`];
   parts.push(`Path=${options.path || '/'}`);
+  const domain = typeof options.domain === 'string' ? options.domain.trim() : '';
+  if (domain && !/[\x00-\x1f\x7f;\s]/.test(domain)) {
+    parts.push(`Domain=${domain}`);
+  }
   if (options.maxAge !== undefined) {
     parts.push(`Max-Age=${Math.max(0, Math.floor(options.maxAge))}`);
   }
@@ -101,13 +105,15 @@ export function serializeCookie(name, value, options = {}) {
 }
 
 export function appendSetCookie(res, cookieStr) {
+  const items = Array.isArray(cookieStr) ? cookieStr.filter(Boolean) : [cookieStr].filter(Boolean);
+  if (items.length === 0) return;
   const prev = res.getHeader('Set-Cookie');
   if (!prev) {
-    res.setHeader('Set-Cookie', cookieStr);
+    res.setHeader('Set-Cookie', items.length === 1 ? items[0] : items);
   } else if (Array.isArray(prev)) {
-    res.setHeader('Set-Cookie', [...prev, cookieStr]);
+    res.setHeader('Set-Cookie', [...prev, ...items]);
   } else {
-    res.setHeader('Set-Cookie', [prev, cookieStr]);
+    res.setHeader('Set-Cookie', [prev, ...items]);
   }
 }
 

@@ -229,7 +229,9 @@ export function openDrawer({ title = '', subtitle = '', width = 540, contentHtml
   });
 
   drawerEscHandler = (e) => {
-    if (e.key === 'Escape') closeDrawer(false);
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (document.querySelector('#modalHost .modal-backdrop:not(.closing)')) return;
+    closeDrawer(false);
   };
   window.addEventListener('keydown', drawerEscHandler);
 

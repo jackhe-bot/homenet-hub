@@ -1369,12 +1369,15 @@ export async function handleIconHubRoutes({ req, res, pathname, db, config, user
     }
 
     let portalUpdated = 0;
+    let gatewayUpdated = 0;
     if (existingRow && nextSlug !== existingRow.slug && body.updatePortalRefs !== false) {
-      portalUpdated = rewritePortalIconRefs(
-        db,
-        [iconUrlForSlug(existingRow.slug), `/i/${existingRow.slug}`],
-        iconUrlForSlug(nextSlug)
-      );
+      const oldIconUrls = [iconUrlForSlug(existingRow.slug), `/i/${existingRow.slug}`];
+      const nextIconUrl = iconUrlForSlug(nextSlug);
+      portalUpdated = rewritePortalIconRefs(db, oldIconUrls, nextIconUrl);
+      gatewayUpdated =
+        typeof db.rewriteGatewayIconRefs === 'function'
+          ? db.rewriteGatewayIconRefs(oldIconUrls, nextIconUrl)
+          : 0;
     }
 
     db.addAudit?.({
@@ -1382,7 +1385,7 @@ export async function handleIconHubRoutes({ req, res, pathname, db, config, user
       module: 'iconhub',
       action: 'iconhub_update',
       target: nextSlug,
-      detail: `Updated icon ${name}${portalUpdated ? ` (synced ${portalUpdated} portal refs)` : ''}`,
+      detail: `Updated icon ${name}${portalUpdated ? ` (synced ${portalUpdated} portal refs)` : ''}${gatewayUpdated ? ` (synced ${gatewayUpdated} gateway refs)` : ''}`,
     });
 
     return sendJson(res, 200, {
@@ -1397,6 +1400,7 @@ export async function handleIconHubRoutes({ req, res, pathname, db, config, user
       overridden: Boolean(builtin),
       updatedAt: now,
       portalUpdated,
+      gatewayUpdated,
     });
   }
 
@@ -1419,12 +1423,14 @@ export async function handleIconHubRoutes({ req, res, pathname, db, config, user
     }
 
     let portalCleared = 0;
+    let gatewayCleared = 0;
     if (!builtin) {
-      portalCleared = rewritePortalIconRefs(
-        db,
-        [iconUrlForSlug(existingRow.slug), `/i/${existingRow.slug}`],
-        ''
-      );
+      const oldIconUrls = [iconUrlForSlug(existingRow.slug), `/i/${existingRow.slug}`];
+      portalCleared = rewritePortalIconRefs(db, oldIconUrls, '');
+      gatewayCleared =
+        typeof db.rewriteGatewayIconRefs === 'function'
+          ? db.rewriteGatewayIconRefs(oldIconUrls, '')
+          : 0;
     }
 
     db.addAudit?.({
@@ -1434,7 +1440,7 @@ export async function handleIconHubRoutes({ req, res, pathname, db, config, user
       target: existingRow.slug,
       detail: builtin
         ? `Reset builtin icon override ${existingRow.slug}`
-        : `Deleted custom icon ${existingRow.slug}${portalCleared ? ` (cleared ${portalCleared} portal refs)` : ''}`,
+        : `Deleted custom icon ${existingRow.slug}${portalCleared ? ` (cleared ${portalCleared} portal refs)` : ''}${gatewayCleared ? ` (cleared ${gatewayCleared} gateway refs)` : ''}`,
     });
 
     return sendJson(res, 200, {
@@ -1442,6 +1448,7 @@ export async function handleIconHubRoutes({ req, res, pathname, db, config, user
       resetToBuiltin: Boolean(builtin),
       slug: existingRow.slug,
       portalCleared,
+      gatewayCleared,
     });
   }
 

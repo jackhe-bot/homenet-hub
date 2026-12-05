@@ -1,9 +1,11 @@
 import { probeNodeTcp } from './adapters/vps-providers.mjs';
-import { isExpectedMissingFavicon } from './access-log-classification.mjs';
+import { isIgnorableAccessLogAnomaly } from './access-log-classification.mjs';
+import { ensureScheduleSchema, tickLocalSchedules } from './agent-schedules.mjs';
 
 const CERT_AUTO_RENEW_INTERVAL_MS = 6 * 3600 * 1000;
 const ANOMALY_INGEST_INTERVAL_MS = 5 * 60 * 1000;
 const ANOMALY_INGEST_THROTTLE_MS = 30 * 1000;
+const AGENT_SCHEDULE_TICK_INTERVAL_MS = 15 * 1000;
 
 export class HubScheduler {
   constructor(config, db, deps = {}) {
@@ -12,9 +14,15 @@ export class HubScheduler {
     this.openlucky = deps.openlucky || null;
     this.waf = deps.waf || null;
     this.pve = deps.pve || null;
+    this.dsh = deps.dsh || null;
+    this.dispatchRoomHook = typeof deps.dispatchRoomHook === 'function' ? deps.dispatchRoomHook : null;
     this._timers = [];
     this._lastIngestAt = 0;
     this._inflightIngest = null;
+  }
+
+  setDispatchRoomHook(fn) {
+    this.dispatchRoomHook = typeof fn === 'function' ? fn : null;
   }
 
   start() {
@@ -64,6 +72,27 @@ export class HubScheduler {
     }, ANOMALY_INGEST_INTERVAL_MS);
     ingestTimer.unref();
     this._timers.push(ingestTimer);
+
+    // 5. Every 15s: tick local Agent Chatroom / DSH schedules
+    try {
+      ensureScheduleSchema(this.db);
+    } catch {
+      // ignore startup schema check
+    }
+    const agentScheduleTimer = setInterval(() => {
+      this.runAgentSchedulesTick().catch(() => {});
+    }, AGENT_SCHEDULE_TICK_INTERVAL_MS);
+    agentScheduleTimer.unref();
+    this._timers.push(agentScheduleTimer);
+  }
+
+  async runAgentSchedulesTick(nowMs = Date.now()) {
+    return tickLocalSchedules({
+      db: this.db,
+      dsh: this.dsh,
+      dispatchRoomHook: this.dispatchRoomHook,
+      nowMs,
+    });
   }
 
   stop() {
@@ -128,7 +157,7 @@ export class HubScheduler {
             }
           }
 
-          if (isExpectedMissingFavicon({ ...item, viaWaf })) continue;
+          if (isIgnorableAccessLogAnomaly({ ...item, viaWaf })) continue;
 
           const isWafAttack = statusCode === 403 && viaWaf;
           const saved = this.db.recordSecurityEvent({
