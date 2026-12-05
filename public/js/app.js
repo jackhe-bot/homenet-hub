@@ -5,8 +5,8 @@
  * Theme Manager, Spotlight & View Lifecycle
  */
 
-import { installUnifiedSelects } from './unified-select.js?v=20261205v3';
-import { apiGet, apiPost } from './api.js?v=20261205v3';
+import { installUnifiedSelects } from './unified-select.js?v=20261205v6';
+import { apiDelete, apiGet, apiPost } from './api.js?v=20261205v6';
 import {
   store,
   ASSISTANT_ROOM_ID,
@@ -15,21 +15,23 @@ import {
   buildSpaceStateForView,
   isSettingsHash,
   isAssistantRoom,
+  isDmRoom,
   isSpawnedChannel,
   safeSetStorage,
   refreshAuth,
   refreshOverview,
-} from './state.js?v=20261205v3';
-import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v3';
+} from './state.js?v=20261205v6';
+import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v6';
 import {
   esc,
   toast,
+  openModal,
   closeDrawer,
   closeModal,
   hideRichTooltip,
   skeletonCardsHtml,
-} from './components.js?v=20261205v3';
-import { renderAuthView } from './views/auth.js?v=20261205v3';
+} from './components.js?v=20261205v6';
+import { renderAuthView } from './views/auth.js?v=20261205v6';
 import {
   renderRoleAvatar,
   bindAvatarImageFallback,
@@ -43,7 +45,8 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261205v3';
+} from './views/agent-chat.js?v=20261205v6';
+import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v6';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
 const GROUP_COLLAPSE_KEY = 'homenet.navGroupCollapsed';
@@ -74,7 +77,24 @@ export function toggleTheme() {
 const SUN_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
 const MOON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
 const CHEVRON_SVG = `<svg class="nav-group-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
-const SCHED_ICON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.6 1.6"/><path d="M9 2h6"/><path d="M19.5 6.5L21 5"/></svg>`;
+const SCHED_ICON_SVG = `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.6 1.6"/><path d="M9 2h6"/><path d="M19.5 6.5L21 5"/></svg>`;
+const MODE_CHAT_SVG = `<svg class="mode-btn-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M12 7.5v2M11 8.5h2M9 13h6"/></svg>`;
+const MODE_WORK_SVG = `<svg class="mode-btn-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/></svg>`;
+const FOOT_ARTIFACTS_SVG = `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>`;
+const FOOT_USAGE_SVG = `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>`;
+const FOOT_SETTINGS_SVG = `<svg class="ac-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>`;
+const PLUS_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>`;
+const PENCIL_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>`;
+const TRASH_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`;
+const PAPERCLIP_ICO_SVG = `<svg class="ac-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`;
+const USERS_ICO_SVG = `<svg class="ac-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`;
+const SEND_ICO_SVG = `<svg class="ac-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>`;
+const PIN_ICO_SVG = `<svg class="ac-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`;
+const MAP_PIN_ICO_SVG = `<svg class="ac-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>`;
+const FILE_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>`;
+const IMAGE_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>`;
+const ALERT_ICO_SVG = `<svg class="ac-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`;
+const SHIELD_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`;
 
 const HOME_NAV_ITEM = {
   id: 'home',
@@ -181,28 +201,35 @@ const AI_NAV_ITEMS = [
     groupTitle: '💬 Chat',
     tone: 'blue',
     label: '协同频道',
-    desc: '主助理小黑与 #频道 多角色协同工作空间',
+    desc: '主助理小黑与 #频道',
   },
   {
     id: 'agent-schedules',
     groupTitle: '💬 Chat',
     tone: 'teal',
     label: '定时任务',
-    desc: '12 机 DSH 原生计划同步与本地 5 段 Cron 自动入频道巡检',
+    desc: 'Cron 与 DSH 计划',
+  },
+  {
+    id: 'agent-artifacts',
+    groupTitle: '💬 Chat',
+    tone: 'indigo',
+    label: '产物管理',
+    desc: '统一产物库与外置存储',
   },
   {
     id: 'agent-usage',
     groupTitle: '💬 Chat',
     tone: 'purple',
     label: '模型与额度',
-    desc: 'Gemini/DeepSeek/Codex 活力大盘与 LiteLLM 网关模型双向增删同步',
+    desc: '模型网关与用量统计',
   },
   {
     id: 'agent-settings',
     groupTitle: '💬 Chat',
     tone: 'amber',
-    label: '角色池与 MCP',
-    desc: '集中管理 12 号机 DSH 连接、罗小黑角色池与全站 42 项 MCP 分级授权令牌',
+    label: '角色与技能',
+    desc: '角色池、Skill 中心、引擎与 MCP',
   },
 ];
 
@@ -226,21 +253,22 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 };
 
 const VIEW_LOADERS = {
-  home: () => import('./views/home.js?v=20261205v3'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261205v3'),
-  'agent-schedules': () => import('./views/agent-schedules.js?v=20261205v3'),
-  'agent-usage': () => import('./views/agent-usage.js?v=20261205v3'),
-  'agent-settings': () => import('./views/agent-settings.js?v=20261205v3'),
-  homepage: () => import('./views/homepage.js?v=20261205v3'),
-  iconhub: () => import('./views/iconhub.js?v=20261205v3'),
-  notes: () => import('./views/notes.js?v=20261205v3'),
-  ledger: () => import('./views/ledger.js?v=20261205v3'),
-  pve: () => import('./views/pve.js?v=20261205v3'),
-  'vps-sub': () => import('./views/vps-sub.js?v=20261205v3'),
-  mesh: () => import('./views/mesh.js?v=20261205v3'),
-  openlucky: () => import('./views/openlucky.js?v=20261205v3'),
-  logs: () => import('./views/logs.js?v=20261205v3'),
-  settings: () => import('./views/settings.js?v=20261205v3'),
+  home: () => import('./views/home.js?v=20261205v6'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261205v6'),
+  'agent-schedules': () => import('./views/agent-schedules.js?v=20261205v6'),
+  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261205v6'),
+  'agent-usage': () => import('./views/agent-usage.js?v=20261205v6'),
+  'agent-settings': () => import('./views/agent-settings.js?v=20261205v6'),
+  homepage: () => import('./views/homepage.js?v=20261205v6'),
+  iconhub: () => import('./views/iconhub.js?v=20261205v6'),
+  notes: () => import('./views/notes.js?v=20261205v6'),
+  ledger: () => import('./views/ledger.js?v=20261205v6'),
+  pve: () => import('./views/pve.js?v=20261205v6'),
+  'vps-sub': () => import('./views/vps-sub.js?v=20261205v6'),
+  mesh: () => import('./views/mesh.js?v=20261205v6'),
+  openlucky: () => import('./views/openlucky.js?v=20261205v6'),
+  logs: () => import('./views/logs.js?v=20261205v6'),
+  settings: () => import('./views/settings.js?v=20261205v6'),
 };
 
 function readCollapsedGroups() {
@@ -296,6 +324,8 @@ let adMessages = [];
 let adOpenTraceIds = new Set();
 let adEditingSpawnCardKey = '';
 let adEditingSpawnDraft = '';
+let adPendingAttachments = [];
+let adUploading = false;
 const adAppliedMutationKeys = new Set();
 
 export async function refreshCurrentView() {
@@ -423,10 +453,10 @@ function renderSidebarChannelRowHtml(room, state, spawned = false) {
       >
         <span class="ch-prefix-box">
           ${spawned ? '<span class="ch-spawn-mark">✦</span>' : ''}
-          <span class="ch-hash">#</span>
+          <span class="ch-hash-pill">#</span>
         </span>
         <span class="ch-name" data-sidebar-ch-dbl="${esc(room.id)}" data-cur-name="${esc(room.name || '')}">${esc(room.name || '未命名频道')}</span>
-        ${room.pinned ? '<span class="ch-pin-mark" title="已置顶">📌</span>' : ''}
+        ${room.pinned ? `<span class="ch-pin-mark" title="已置顶">${PIN_ICO_SVG}</span>` : ''}
         ${
           runningCount > 0
             ? `<span class="ch-live-pill" title="${runningCount} 个角色运行中"><span class="space-pulse-dot"></span><span>${runningCount}</span></span>`
@@ -442,7 +472,73 @@ function renderSidebarChannelRowHtml(room, state, spawned = false) {
         data-cur-name="${esc(room.name || '')}"
         title="重命名 #${esc(room.name || '')}"
         aria-label="重命名频道"
-      >✎</button>
+      >${PENCIL_ICO_SVG}</button>
+      <button
+        type="button"
+        class="sidebar-channel-rename-btn sidebar-channel-disband-btn"
+        data-chat-disband-room="${esc(room.id)}"
+        data-room-name="${esc(room.name || '未命名频道')}"
+        title="解散频道 #${esc(room.name || '')}"
+        aria-label="解散频道"
+      >${TRASH_ICO_SVG}</button>
+    </div>
+  `;
+}
+
+function resolveDmRoleForRoom(room, state = store.get()) {
+  const roles = Array.isArray(state?.rolesList) && state.rolesList.length ? state.rolesList : adRoles;
+  const targetRoleId =
+    room?.dmRoleId ||
+    room?.targetRoleId ||
+    room?.defaultRoleId ||
+    (Array.isArray(room?.members) && room.members.length === 1 ? room.members[0] : '') ||
+    (String(room?.id || '').startsWith('room-dm-') ? String(room.id).slice('room-dm-'.length) : '');
+  const found = roles.find((r) => r.id === targetRoleId);
+  if (found) return found;
+  return {
+    id: targetRoleId || 'chief',
+    name: String(room?.name || targetRoleId || '角色').replace(/^💬\s*/, '').replace(/\s*·\s*私聊$/, ''),
+    avatar: targetRoleId || 'custom',
+  };
+}
+
+function renderSidebarDmRowHtml(room, state) {
+  const isChatView = state.currentView === 'agent-chat';
+  const isActive = isChatView && state.activeChannelId === room.id;
+  const runningCount = Number(room.runningCount || 0);
+  const pendingCount = Number(room.pendingApprovalCount || 0);
+  const dmRole = resolveDmRoleForRoom(room, state);
+  const dispName = dmRole?.name || room.name || '私聊角色';
+
+  return `
+    <div
+      class="sidebar-channel-row sidebar-dm-row ${isActive ? 'active' : ''}"
+      data-channel-row="${esc(room.id)}"
+    >
+      <button
+        type="button"
+        class="sidebar-channel-main"
+        data-select-sidebar-channel="${esc(room.id)}"
+        title="${esc(`与 ${dispName} 1v1 私聊`)}"
+      >
+        <span class="sidebar-dm-av">${renderRoleAvatar(dmRole, 'xs')}</span>
+        <span class="ch-name">${esc(dispName)}</span>
+        ${
+          runningCount > 0
+            ? `<span class="ch-live-pill" title="运行中"><span class="space-pulse-dot"></span></span>`
+            : pendingCount > 0
+              ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
+              : ''
+        }
+      </button>
+      <button
+        type="button"
+        class="sidebar-channel-rename-btn sidebar-dm-close-btn"
+        data-sidebar-close-dm="${esc(room.id)}"
+        data-dm-name="${esc(dispName)}"
+        title="关闭与 ${esc(dispName)} 的私聊"
+        aria-label="关闭私聊"
+      >✕</button>
     </div>
   `;
 }
@@ -462,25 +558,33 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
 
   const matchesQuery = (r) => {
     if (!q) return true;
+    const dmRole = isDmRoom(r) ? resolveDmRoleForRoom(r, state) : null;
     return (
       String(r.name || '').toLowerCase().includes(q) ||
-      String(r.topic || r.description || '').toLowerCase().includes(q)
+      String(r.topic || r.description || '').toLowerCase().includes(q) ||
+      String(dmRole?.name || '').toLowerCase().includes(q) ||
+      String(dmRole?.id || '').toLowerCase().includes(q)
     );
   };
 
+  const activeDms = sortChannels(
+    nonAssistant.filter((r) => !r.archived && isDmRoom(r) && matchesQuery(r))
+  );
   const activeRegular = sortChannels(
-    nonAssistant.filter((r) => !r.archived && !isSpawnedChannel(r) && matchesQuery(r))
+    nonAssistant.filter((r) => !r.archived && !isDmRoom(r) && !isSpawnedChannel(r) && matchesQuery(r))
   );
   const activeSpawned = sortChannels(
-    nonAssistant.filter((r) => !r.archived && isSpawnedChannel(r) && matchesQuery(r))
+    nonAssistant.filter((r) => !r.archived && !isDmRoom(r) && isSpawnedChannel(r) && matchesQuery(r))
   );
-  const archivedList = sortChannels(nonAssistant.filter((r) => Boolean(r.archived) && matchesQuery(r)));
+  const archivedList = sortChannels(
+    nonAssistant.filter((r) => Boolean(r.archived) && !isDmRoom(r) && matchesQuery(r))
+  );
 
   const showFilter = nonAssistant.length > 3 || Boolean(sidebarChannelQuery);
 
   let groupsHtml = '';
-  if (!activeRegular.length && !activeSpawned.length && !archivedList.length) {
-    groupsHtml = `<div class="sidebar-channels-empty">${q ? '无匹配频道' : '暂无 #频道，点击右上 + 新建'}</div>`;
+  if (!activeDms.length && !activeRegular.length && !activeSpawned.length && !archivedList.length) {
+    groupsHtml = `<div class="sidebar-channels-empty">${q ? '无匹配会话' : '暂无 #频道，点击右上 + 新建'}</div>`;
   } else {
     if (activeRegular.length) {
       groupsHtml += `
@@ -495,6 +599,14 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
         <div class="sidebar-ch-group">
           <div class="sidebar-ch-subhead is-spawn">✦ 助理派生</div>
           ${activeSpawned.map((r) => renderSidebarChannelRowHtml(r, state, true)).join('')}
+        </div>
+      `;
+    }
+    if (activeDms.length) {
+      groupsHtml += `
+        <div class="sidebar-ch-group">
+          <div class="sidebar-ch-subhead is-dm">私聊 · DIRECT</div>
+          ${activeDms.map((r) => renderSidebarDmRowHtml(r, state)).join('')}
         </div>
       `;
     }
@@ -590,9 +702,65 @@ async function commitSidebarOrDrawerRename(roomId, rawNextName) {
   }
 }
 
+function openDisbandChannelConfirmModal(roomId, roomName) {
+  if (!roomId || roomId === ASSISTANT_ROOM_ID) return;
+  openModal({
+    title: `解散频道 #${roomName}`,
+    width: 440,
+    contentHtml: `
+      <div class="ac-disband-confirm">
+        <p class="ac-disband-warn">解散后仅删除本频道聊天记录；已生成的产物与上传文件仍完整保存在磁盘/外置存储和「产物管理」库中，绝不被删除。</p>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+          <button type="button" class="ac-btn subtle sm" id="btnCancelDisbandRoom">取消</button>
+          <button type="button" class="ac-btn danger sm" id="btnConfirmDisbandRoom">确认解散</button>
+        </div>
+      </div>
+    `,
+    onMount(modalEl) {
+      modalEl.querySelector('#btnCancelDisbandRoom')?.addEventListener('click', () => closeModal());
+      const confirmBtn = modalEl.querySelector('#btnConfirmDisbandRoom');
+      confirmBtn?.addEventListener('click', async () => {
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = '解散中…';
+        try {
+          await apiDelete(`/api/agent-chat/rooms/${encodeURIComponent(roomId)}`);
+          const curState = store.get();
+          const nextRooms = getEffectiveChannelsList(curState).filter((r) => r.id !== roomId);
+          const needSwitch = curState.activeChannelId === roomId;
+          const fallbackId = nextRooms.find((r) => isAssistantRoom(r))?.id || ASSISTANT_ROOM_ID;
+          store.set({
+            channelsList: nextRooms,
+            ...(needSwitch ? { activeChannelId: fallbackId } : {}),
+          });
+          window.dispatchEvent(
+            new CustomEvent('homenet:channels-sync', {
+              detail: { rooms: nextRooms, deletedRoomId: roomId, source: 'shell' },
+            })
+          );
+          if (needSwitch && curState.currentView === 'agent-chat') {
+            window.dispatchEvent(
+              new CustomEvent('homenet:select-channel', {
+                detail: { roomId: fallbackId, focusComposer: false },
+              })
+            );
+          }
+          refreshSidebarChannelsDom();
+          closeModal();
+          toast(`已解散频道 #${roomName}（历史产物已保留）`, 'info');
+        } catch (err) {
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = '确认解散';
+          toast(err?.message || '解散频道失败', 'danger');
+        }
+      });
+    },
+  });
+}
+
 function handleSelectChannelFromShell(roomId, { focusComposer = false, jumpMsgId = '' } = {}) {
   if (!roomId) return;
   const cur = store.get();
+  closeSettings(true);
   hideNavFloatTip();
   hideRichTooltip();
   document.getElementById('appShell')?.classList.remove('mobile-nav-open');
@@ -645,6 +813,50 @@ function bindSidebarChannelsEvents(host) {
     refreshSidebarChannelsDom({ focusRenameInput: true });
   };
 
+  host.querySelectorAll('[data-sidebar-close-dm]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const dmRoomId = btn.getAttribute('data-sidebar-close-dm') || '';
+      const dmName = btn.getAttribute('data-dm-name') || '私聊';
+      if (!dmRoomId) return;
+      try {
+        try {
+          await apiDelete(`/api/agent-chat/rooms/${encodeURIComponent(dmRoomId)}`);
+        } catch (delErr) {
+          if (delErr?.status === 404 || delErr?.status === 405) {
+            await patchChannelRoom(dmRoomId, { archived: true });
+          } else {
+            throw delErr;
+          }
+        }
+        const curState = store.get();
+        const nextRooms = getEffectiveChannelsList(curState).filter((r) => r.id !== dmRoomId);
+        const needSwitch = curState.activeChannelId === dmRoomId;
+        const fallbackId = nextRooms.find((r) => isAssistantRoom(r))?.id || ASSISTANT_ROOM_ID;
+        store.set({
+          channelsList: nextRooms,
+          ...(needSwitch ? { activeChannelId: fallbackId } : {}),
+        });
+        window.dispatchEvent(
+          new CustomEvent('homenet:channels-sync', {
+            detail: { rooms: nextRooms, source: 'shell' },
+          })
+        );
+        if (needSwitch && curState.currentView === 'agent-chat') {
+          window.dispatchEvent(
+            new CustomEvent('homenet:select-channel', {
+              detail: { roomId: fallbackId, focusComposer: false },
+            })
+          );
+        }
+        refreshSidebarChannelsDom();
+        toast(`已关闭与 ${dmName} 的私聊`, 'info');
+      } catch (err) {
+        toast(err?.message || '关闭私聊失败', 'danger');
+      }
+    });
+  });
+
   host.querySelectorAll('[data-sidebar-rename-btn]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -652,6 +864,16 @@ function bindSidebarChannelsEvents(host) {
         btn.getAttribute('data-sidebar-rename-btn') || '',
         btn.getAttribute('data-cur-name') || ''
       );
+    });
+  });
+
+  host.querySelectorAll('[data-chat-disband-room]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const roomId = btn.getAttribute('data-chat-disband-room') || '';
+      const roomName = btn.getAttribute('data-room-name') || '未命名频道';
+      if (!roomId || roomId === ASSISTANT_ROOM_ID) return;
+      openDisbandChannelConfirmModal(roomId, roomName);
     });
   });
 
@@ -937,7 +1159,139 @@ function renderAssistantChipsHtml(state) {
         `<button type="button" class="qa-chip" data-ad-chip="${esc(label)}">${esc(label)}</button>`
     )
     .join('');
-  return `${regularHtml}<button type="button" class="qa-chip is-spawn-chip" data-ad-multi-chip="1" title="自动新建独立 #频道 并唤醒多角色后台联合巡检">🤝 多角色联合巡检</button>`;
+  return `${regularHtml}<button type="button" class="qa-chip is-spawn-chip" data-ad-multi-chip="1" title="自动新建独立频道并唤醒多角色后台联合巡检">${USERS_ICO_SVG}<span>多角色联合巡检</span></button>`;
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result || '');
+      const commaIdx = res.indexOf(',');
+      resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : res);
+    };
+    reader.onerror = () => reject(new Error('读取文件失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function renderDrawerAttachBar() {
+  const bar = document.getElementById('adAttachBar');
+  if (!bar) return;
+  if (!adPendingAttachments.length && !adUploading) {
+    bar.innerHTML = '';
+    bar.classList.remove('has-items');
+    return;
+  }
+  bar.classList.add('has-items');
+  const chipsHtml = adPendingAttachments
+    .map((att) => {
+      const isImg = att.category === 'image' || String(att.mimeType || '').startsWith('image/');
+      const cleanName = String(att.filename || att.title || att.label || (isImg ? '图片' : '文件')).replace(/^(?:🖼️|📄|📎)\s*/, '');
+      return `
+        <span class="ad-attach-chip ${isImg ? 'is-image' : 'is-file'}" data-ad-att-id="${esc(att.id)}">
+          ${isImg && att.previewUrl ? `<img class="ad-attach-thumb" src="${esc(att.previewUrl)}" alt="" />` : isImg ? IMAGE_ICO_SVG : FILE_ICO_SVG}
+          <span class="ad-attach-name">${esc(cleanName)}</span>
+          <button type="button" class="ad-attach-x" data-ad-remove-att="${esc(att.id)}" aria-label="移除附件">✕</button>
+        </span>
+      `;
+    })
+    .join('');
+  bar.innerHTML = `${chipsHtml}${adUploading ? `<span class="ad-attach-chip is-uploading">上传中…</span>` : ''}`;
+  bar.querySelectorAll('[data-ad-remove-att]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-ad-remove-att') || '';
+      adPendingAttachments = adPendingAttachments.filter((a) => a.id !== id);
+      renderDrawerAttachBar();
+    });
+  });
+}
+
+async function uploadDrawerFiles(fileList) {
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (!files.length) return;
+  adUploading = true;
+  renderDrawerAttachBar();
+  let okCount = 0;
+  try {
+    for (const file of files) {
+      try {
+        const dataBase64 = await readFileAsBase64(file);
+        const res = await apiPost('/api/agent-chat/artifacts/upload', {
+          filename: file.name || `clipboard-${Date.now()}.png`,
+          mimeType: file.type || 'application/octet-stream',
+          dataBase64,
+          roomId: ASSISTANT_ROOM_ID,
+        });
+        const art = res?.artifact;
+        if (art && art.id) {
+          adPendingAttachments = [
+            ...adPendingAttachments,
+            {
+              id: art.id,
+              label: art.label || art.title || art.filename || file.name,
+              filename: art.filename || file.name,
+              category: art.category || (String(file.type || '').startsWith('image/') ? 'image' : 'file'),
+              mimeType: art.mimeType || file.type || '',
+              sizeBytes: art.sizeBytes || file.size || 0,
+              previewUrl: art.previewUrl || `/api/agent-chat/artifacts/${encodeURIComponent(art.id)}/content`,
+            },
+          ];
+          okCount += 1;
+        }
+      } catch (err) {
+        toast(err?.message || `上传 ${file.name || '文件'} 失败`, 'danger');
+      }
+    }
+    if (okCount > 0) {
+      toast(`已附加 ${okCount} 个文件`, 'ok');
+    }
+  } finally {
+    adUploading = false;
+    renderDrawerAttachBar();
+  }
+}
+
+function renderDrawerMsgAttachmentsHtml(meta) {
+  const list = [
+    ...(Array.isArray(meta?.attachments) ? meta.attachments : []),
+    ...(Array.isArray(meta?.artifacts) ? meta.artifacts : []),
+  ];
+  const seen = new Set();
+  const items = [];
+  for (const it of list) {
+    const id = it?.id || it?.artifactId;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    items.push(it);
+  }
+  if (!items.length) return '';
+  return `
+    <div class="ad-msg-attachments">
+      ${items
+        .map((att) => {
+          const id = att.id || att.artifactId;
+          const isImg = att.category === 'image' || String(att.mimeType || '').startsWith('image/');
+          const url = att.previewUrl || `/api/agent-chat/artifacts/${encodeURIComponent(id)}/content`;
+          const name = String(att.title || att.filename || att.label || '附件').replace(/^(?:🖼️|📄|📎)\s*/, '');
+          if (isImg) {
+            return `
+              <a class="ad-msg-img-card" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="${esc(name)}">
+                <img src="${esc(url)}" alt="${esc(name)}" loading="lazy" />
+                <span>${esc(name)}</span>
+              </a>
+            `;
+          }
+          return `
+            <a class="ad-msg-file-pill" href="${esc(`${url}?download=1`)}" target="_blank" rel="noopener noreferrer" title="${esc(name)}">
+              ${FILE_ICO_SVG}
+              <span>${esc(name)}</span>
+            </a>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
 }
 
 function renderAssistantMessageHtml(m, rMap) {
@@ -952,10 +1306,11 @@ function renderAssistantMessageHtml(m, rMap) {
   const isUser = m.senderType === 'user';
   if (isUser) {
     const pageCtxLabel = m.pageContext?.enabled && m.pageContext?.label ? m.pageContext.label : '';
+    const attHtml = renderDrawerMsgAttachmentsHtml(m.meta);
     return `
       <div class="qa-user-row" data-ad-msg-id="${esc(m.id)}">
-        ${pageCtxLabel ? `<span class="qa-ctx-mini">📍 ${esc(pageCtxLabel)}</span>` : ''}
-        <div class="qa-user-bubble ad-user-bubble">${renderMarkdownLite(m.content || '')}</div>
+        ${pageCtxLabel ? `<span class="qa-ctx-mini ac-title-with-ico">${MAP_PIN_ICO_SVG}<span>${esc(pageCtxLabel)}</span></span>` : ''}
+        <div class="qa-user-bubble ad-user-bubble">${renderMarkdownLite(m.content || '')}${attHtml}</div>
       </div>
     `;
   }
@@ -1037,7 +1392,7 @@ function renderAssistantMessageHtml(m, rMap) {
     approvalHtml = `
       <div class="ac-approval-card qa-approval-card ${stCls}">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-weight:700;font-size:11.5px;">
-          <span>${ap.state === 'approved' ? '✅ 已批准执行' : ap.state === 'denied' ? '⛔ 已拒绝' : '🛡️ 高危操作待确认'}</span>
+          <span class="ac-title-with-ico">${SHIELD_ICO_SVG}<span>${ap.state === 'approved' ? '已批准执行' : ap.state === 'denied' ? '已拒绝' : '高危操作待确认'}</span></span>
           <span class="ac-msg-model">${esc(ap.tool || 'dsh.task')}</span>
         </div>
         <div style="font-size:11.5px;color:var(--text-secondary);">${esc(ap.desc || ap.summary || '请确认是否放行该操作')}</div>
@@ -1055,15 +1410,24 @@ function renderAssistantMessageHtml(m, rMap) {
     `;
   }
 
-  const hasExplicitPanelCards = Array.isArray(m.panelCards) && m.panelCards.length > 0;
-  const legacySnap = !hasExplicitPanelCards ? extractLegacyPanelSnapshot(m.content || '') : null;
+  const msgUiBlocks =
+    Array.isArray(m.meta?.uiBlocks) && m.meta.uiBlocks.length > 0
+      ? m.meta.uiBlocks
+      : Array.isArray(m.uiBlocks) && m.uiBlocks.length > 0
+        ? m.uiBlocks
+        : [];
+  const hasUiBlocks = msgUiBlocks.length > 0;
+  const hasExplicitPanelCards = !hasUiBlocks && Array.isArray(m.panelCards) && m.panelCards.length > 0;
+  const legacySnap = !hasUiBlocks && !hasExplicitPanelCards ? extractLegacyPanelSnapshot(m.content || '') : null;
   const displayContent = legacySnap ? legacySnap.cleanedContent : m.content || '';
   const effectivePanelCards = hasExplicitPanelCards
     ? m.panelCards
     : legacySnap?.fallbackCards || [];
-  const panelCardsHtml = effectivePanelCards.length
-    ? renderPanelCardsHtml(effectivePanelCards, { compact: true })
-    : '';
+  const genUiHtml = hasUiBlocks ? renderGenUiBlocksHtml(msgUiBlocks, { compact: true }) : '';
+  const panelCardsHtml =
+    !hasUiBlocks && effectivePanelCards.length
+      ? renderPanelCardsHtml(effectivePanelCards, { compact: true })
+      : '';
 
   const spawnedHtml = m.spawnedChannel
     ? renderSpawnedChannelCardHtml(m.spawnedChannel, adRoles, {
@@ -1072,6 +1436,8 @@ function renderAssistantMessageHtml(m, rMap) {
         cardKey: `drawer-${m.id}`,
       })
     : '';
+
+  const agentAttHtml = renderDrawerMsgAttachmentsHtml(m.meta);
 
   return `
     <div class="qa-agent-card" data-ad-msg-id="${esc(m.id)}">
@@ -1086,9 +1452,11 @@ function renderAssistantMessageHtml(m, rMap) {
       ${stepsHtml}
       ${
         displayContent || isRun
-          ? `<div class="qa-agent-text ac-msg-text">${renderMarkdownLite(displayContent || (isRun ? '小黑正在读取当前页面状态并执行指令…' : ''))}</div>`
+          ? `<div class="qa-agent-text ac-msg-text">${renderMarkdownLite(displayContent || (isRun ? '处理中…' : ''))}</div>`
           : ''
       }
+      ${agentAttHtml}
+      ${genUiHtml}
       ${panelCardsHtml}
       ${unconfiguredCtaHtml}
       ${spawnedHtml}
@@ -1116,8 +1484,8 @@ function renderAssistantDrawerStream({ scrollBottom = false, stickIfNearBottom =
   if (!adMessages.length) {
     streamEl.innerHTML = `
       <div class="qa-empty">
-        <div class="qa-empty-title">✦ AI 助理 · 小黑</div>
-        <div class="qa-empty-desc">已感知当前「${esc(activeItem.label)}」上下文。日常状态查询与写操作直接在此应答并无感刷新左侧页面；复杂任务将自动新建 <code>#频道</code> 拉起多角色后台协同！</div>
+        <div class="qa-empty-title">小黑</div>
+        <div class="qa-empty-desc ac-title-with-ico" style="justify-content:center;">${MAP_PIN_ICO_SVG}<span>${esc(activeItem.label)}</span></div>
       </div>
     `;
     return;
@@ -1273,6 +1641,21 @@ function renderAssistantDrawerStream({ scrollBottom = false, stickIfNearBottom =
       store.navigate(targetView);
     });
   });
+
+  bindGenUiInteractions(streamEl, {
+    onNavigate: (view) => {
+      if (view) store.navigate(view);
+    },
+    onSendPrompt: (promptText) => {
+      const cleanPrompt = String(promptText || '').trim();
+      if (cleanPrompt) {
+        sendAssistantMessage({ overrideText: cleanPrompt });
+      }
+    },
+    onCopy: (_val, info) => {
+      toast(info?.ok === false ? '复制失败' : '已复制到剪贴板', info?.ok === false ? 'warn' : 'ok');
+    },
+  });
 }
 
 function syncAssistantDrawerChrome(state) {
@@ -1283,9 +1666,7 @@ function syncAssistantDrawerChrome(state) {
   const ctxBtn = document.getElementById('adBtnCtxToggle');
   if (ctxBtn) {
     ctxBtn.classList.toggle('enabled', ctxEnabled);
-    ctxBtn.textContent = ctxEnabled
-      ? `📍 当前页：${activeItem.label}`
-      : `📍 当前页：${activeItem.label} (已关)`;
+    ctxBtn.innerHTML = `${MAP_PIN_ICO_SVG}<span>${esc(ctxEnabled ? `当前页：${activeItem.label}` : `当前页：${activeItem.label} (已关)`)}</span>`;
   }
   const unconfBanner = document.getElementById('adUnconfiguredBanner');
   if (unconfBanner) {
@@ -1299,7 +1680,7 @@ function syncAssistantDrawerChrome(state) {
   const forceBtn = document.getElementById('adBtnForceSpawn');
   if (forceBtn) {
     forceBtn.classList.toggle('active', adForceSpawn);
-    forceBtn.textContent = adForceSpawn ? '✓ 多角色建频道 (已开)' : '🤝 多角色建频道';
+    forceBtn.innerHTML = `${USERS_ICO_SVG}<span>${adForceSpawn ? '多角色建频道 · 已开' : '多角色建频道'}</span>`;
   }
   if (!adMessages.length && !adLoadingHistory) {
     renderAssistantDrawerStream();
@@ -1336,8 +1717,11 @@ function bindAssistantChipEvents(chipsBar) {
 
 async function sendAssistantMessage({ overrideText = '', explicitForceSpawn = false } = {}) {
   const inputEl = document.getElementById('adInput');
-  const text = String(overrideText || (inputEl ? inputEl.value : adInputText)).trim();
-  if (!text || adSending) return;
+  const rawText = String(overrideText || (inputEl ? inputEl.value : adInputText)).trim();
+  const attachmentsToSend = overrideText ? [] : [...adPendingAttachments];
+  const attachmentIds = attachmentsToSend.map((a) => a.id).filter(Boolean);
+  const text = rawText || attachmentsToSend.map((a) => a.label || a.filename).join(' ');
+  if ((!text && !attachmentIds.length) || adSending) return;
 
   const state = store.get();
   const activeItem = ALL_NAV_ITEMS.find((i) => i.id === state.currentView) || HOME_NAV_ITEM;
@@ -1348,6 +1732,8 @@ async function sendAssistantMessage({ overrideText = '', explicitForceSpawn = fa
   if (!overrideText) {
     adInputText = '';
     if (inputEl) inputEl.value = '';
+    adPendingAttachments = [];
+    renderDrawerAttachBar();
   }
   adForceSpawn = false;
   syncAssistantDrawerChrome(state);
@@ -1362,6 +1748,7 @@ async function sendAssistantMessage({ overrideText = '', explicitForceSpawn = fa
     id: `temp-u-${Date.now()}`,
     senderType: 'user',
     content: text,
+    meta: attachmentIds.length ? { attachments: attachmentsToSend } : {},
     pageContext: { view: state.currentView, label: activeItem.label, enabled: ctxEnabled },
     createdAt: new Date().toISOString(),
   };
@@ -1371,7 +1758,7 @@ async function sendAssistantMessage({ overrideText = '', explicitForceSpawn = fa
     roleId: 'chief',
     roleName: '小黑',
     status: 'running',
-    content: useForceSpawn ? '正在分析任务并拉起独立 #频道 组织多角色协同…' : '',
+    content: useForceSpawn ? '正在拉起协同频道…' : '',
     createdAt: new Date().toISOString(),
   };
   adMessages = [...adMessages, tempUserMsg, tempAgentMsg];
@@ -1389,6 +1776,7 @@ async function sendAssistantMessage({ overrideText = '', explicitForceSpawn = fa
           label: activeItem.label,
           enabled: ctxEnabled,
         },
+        ...(attachmentIds.length ? { attachmentIds } : {}),
         ...(useForceSpawn ? { forceSpawnChannel: true } : {}),
       }
     );
@@ -1481,7 +1869,7 @@ function toggleAssistantDrawer() {
 async function openSettings(options = {}) {
   if (!store.get().authenticated) return;
   try {
-    settingsModPromise = settingsModPromise || import('./views/settings.js?v=20261205v3');
+    settingsModPromise = settingsModPromise || import('./views/settings.js?v=20261205v6');
     const mod = await settingsModPromise;
     if (typeof mod.openSettingsModal === 'function') {
       mod.openSettingsModal(buildViewCtx(), options);
@@ -1493,14 +1881,21 @@ async function openSettings(options = {}) {
 }
 
 function closeSettings(immediate = true) {
-  if (!settingsModPromise) return;
-  settingsModPromise
-    .then((mod) => {
-      if (typeof mod.closeSettingsModal === 'function') {
-        mod.closeSettingsModal(immediate);
-      }
-    })
-    .catch(() => {});
+  if (settingsModPromise) {
+    settingsModPromise
+      .then((mod) => {
+        if (typeof mod.closeSettingsModal === 'function') {
+          mod.closeSettingsModal(immediate);
+        }
+      })
+      .catch(() => {});
+  }
+  const backdrop = document.getElementById('codexSettingsBackdrop');
+  if (backdrop) {
+    backdrop.classList.remove('open');
+    backdrop.style.display = 'none';
+    backdrop.remove();
+  }
 }
 
 function runCleanup(fn) {
@@ -1748,6 +2143,7 @@ function openCommandPalette() {
 
 function switchTopbarMode(targetMode) {
   const cur = store.get();
+  closeSettings(true);
   hideNavFloatTip();
   hideRichTooltip();
   document.getElementById('appShell')?.classList.remove('mobile-nav-open');
@@ -1801,13 +2197,13 @@ function resolveTopbarMeta(state) {
       return {
         groupTitle: '💬 Chat',
         label: '✦ 主助理 · 小黑',
-        desc: '1v1 个人常驻助理 · 与 Work 右侧悬浮栏互通',
+        desc: '',
       };
     }
     return {
       groupTitle: isSpawnedChannel(activeRoom) ? '✦ 助理派生' : '💬 频道',
       label: `# ${activeRoom.name}`,
-      desc: activeRoom.description || activeRoom.topic || '多角色协作频道',
+      desc: activeRoom.description || activeRoom.topic || '',
     };
   }
   const activeItem = ALL_NAV_ITEMS.find((i) => i.id === state.currentView) || HOME_NAV_ITEM;
@@ -1906,14 +2302,13 @@ function buildShellHtml(state) {
                 type="button"
                 class="chat-core-item is-assistant-item ${isAssistantActive ? 'active' : ''}"
                 id="navChatAssistantMain"
-                title="✦ 主助理 · 小黑（1v1 个人常驻助理 · 与 Work 右侧悬浮栏互通）"
+                title="主助理 · 小黑"
               >
                 <span class="chat-core-avatar">
-                  ${renderRoleAvatar({ id: 'chief', name: '小黑', avatar: 'chief' }, '')}
+                  ${renderRoleAvatar({ id: 'chief', name: '小黑', avatar: 'chief' }, 'xs')}
                 </span>
                 <span class="chat-core-col">
-                  <span class="chat-core-title">✦ 主助理 · 小黑</span>
-                  <span class="chat-core-sub">1v1 常驻 · 与 Work 互通</span>
+                  <span class="chat-core-title">主助理 · 小黑</span>
                 </span>
                 <span class="nav-badge" id="sidebarAssistantBadge" style="display:none;"></span>
               </button>
@@ -1923,11 +2318,11 @@ function buildShellHtml(state) {
                 class="chat-core-item ${state.currentView === 'agent-schedules' ? 'active' : ''}"
                 id="navChatSchedules"
                 data-nav-view="agent-schedules"
-                title="⏰ 定时任务 · Cron 与 12 机计划同步"
+                title="定时任务"
               >
                 <span class="nav-group-icon-box tone-teal">${SCHED_ICON_SVG}</span>
                 <span class="chat-core-col">
-                  <span class="chat-core-title">⏰ 定时任务</span>
+                  <span class="chat-core-title">定时任务</span>
                 </span>
                 <span class="nav-badge" data-nav-badge="agent-schedules" style="display:none;"></span>
               </button>
@@ -1940,10 +2335,10 @@ function buildShellHtml(state) {
                   type="button"
                   class="sidebar-new-channel-btn"
                   id="btnSidebarNewChannel"
-                  title="新建 #频道"
+                  title="新建频道"
                   aria-label="新建频道"
                 >
-                  <span class="new-ch-plus">＋</span>
+                  <span class="new-ch-plus">${PLUS_ICO_SVG}</span>
                   <span class="new-ch-txt">新建</span>
                 </button>
               </div>
@@ -1979,15 +2374,26 @@ function buildShellHtml(state) {
             </a>
           </div>
 
-          <div class="sidebar-foot-pane sidebar-native-links ${!isAiSpace ? 'is-hidden' : ''}" data-foot-pane="ai">
+          <div class="sidebar-foot-pane sidebar-native-links sidebar-ai-foot-grid ${!isAiSpace ? 'is-hidden' : ''}" data-foot-pane="ai">
+            <button
+              type="button"
+              class="sidebar-native-link sidebar-ai-foot-btn is-full ${state.currentView === 'agent-artifacts' ? 'active' : ''}"
+              id="navFootArtifacts"
+              data-nav-view="agent-artifacts"
+              data-view="agent-artifacts"
+              title="产物管理"
+            >
+              <span class="foot-svg-ic" aria-hidden="true">${FOOT_ARTIFACTS_SVG}</span>
+              <span class="native-link-text">产物管理</span>
+            </button>
             <button
               type="button"
               class="sidebar-native-link sidebar-ai-foot-btn ${state.currentView === 'agent-usage' ? 'active' : ''}"
               id="navFootUsage"
               data-nav-view="agent-usage"
-              title="📊 模型与额度 (#/agent-usage)"
+              title="模型与额度"
             >
-              <span class="foot-emoji" aria-hidden="true">📊</span>
+              <span class="foot-svg-ic" aria-hidden="true">${FOOT_USAGE_SVG}</span>
               <span class="native-link-text">模型与额度</span>
             </button>
             <button
@@ -1995,10 +2401,10 @@ function buildShellHtml(state) {
               class="sidebar-native-link sidebar-ai-foot-btn ${state.currentView === 'agent-settings' ? 'active' : ''}"
               id="navFootSettings"
               data-nav-view="agent-settings"
-              title="🤖 角色池与 MCP (#/agent-settings)"
+              title="角色与技能"
             >
-              <span class="foot-emoji" aria-hidden="true">🤖</span>
-              <span class="native-link-text">角色池与 MCP</span>
+              <span class="foot-svg-ic" aria-hidden="true">${FOOT_SETTINGS_SVG}</span>
+              <span class="native-link-text">角色与技能</span>
             </button>
           </div>
         </div>
@@ -2019,7 +2425,7 @@ function buildShellHtml(state) {
             ${state.app?.demoMode ? `<span class="badge badge-indigo mono">DEMO</span>` : ''}
           </div>
 
-          <!-- Centerpiece Apple Liquid Glass Segmented Switcher: 💬 Chat | 🖥 Work -->
+          <!-- Centerpiece Apple Liquid Glass Segmented Switcher: Chat | Work -->
           <div class="topbar-center">
             <div class="topbar-mode-switch" id="topbarModeSwitch" role="tablist" aria-label="主模块切换">
               <button
@@ -2029,9 +2435,9 @@ function buildShellHtml(state) {
                 aria-selected="${String(isAiSpace)}"
                 class="topbar-mode-btn mode-chat is-chat ${isAiSpace ? 'active' : ''}"
                 data-mode-switch="chat"
-                title="进入 💬 Chat 多角色协同与主助理空间"
+                title="进入 Chat 多角色协同与主助理空间"
               >
-                <span class="topbar-mode-ic" aria-hidden="true">💬</span>
+                <span class="topbar-mode-ic" aria-hidden="true">${MODE_CHAT_SVG}</span>
                 <span>Chat</span>
                 <span class="topbar-mode-live-badge" id="topbarChatLiveBadge" style="display:none;"></span>
               </button>
@@ -2042,18 +2448,18 @@ function buildShellHtml(state) {
                 aria-selected="${String(!isAiSpace)}"
                 class="topbar-mode-btn mode-work is-work ${!isAiSpace ? 'active' : ''}"
                 data-mode-switch="work"
-                title="返回 🖥 Work 基础设施控制平面"
+                title="返回 Work 基础设施控制平面"
               >
-                <span class="topbar-mode-ic" aria-hidden="true">🖥</span>
+                <span class="topbar-mode-ic" aria-hidden="true">${MODE_WORK_SVG}</span>
                 <span>Work</span>
               </button>
             </div>
           </div>
 
           <div class="topbar-right">
-            <!-- Forest Xiaohei AI Assistant Trigger (Ctrl+J) -->
+            <!-- Forest Xiaohei AI Assistant Trigger (Ctrl+J, Work Mode only) -->
             <button
-              class="ai-assistant-trigger ${adOpen ? 'active' : ''}"
+              class="ai-assistant-trigger ${adOpen ? 'active' : ''} ${isAiSpace ? 'is-hidden-in-chat' : ''}"
               id="btnTopbarAssistant"
               type="button"
               title="森林小黑 · AI 助理 (Ctrl+J)"
@@ -2105,7 +2511,7 @@ function buildShellHtml(state) {
                   class="qa-ctx-pill ${ctxEnabled ? 'enabled' : ''}"
                   id="adBtnCtxToggle"
                   title="点击切换是否附带左侧当前 Work 页面实时上下文"
-                >${esc(ctxEnabled ? `📍 当前页：${activeWorkItem.label}` : `📍 当前页：${activeWorkItem.label} (已关)`)}</button>
+                >${MAP_PIN_ICO_SVG}<span>${esc(ctxEnabled ? `当前页：${activeWorkItem.label}` : `当前页：${activeWorkItem.label} (已关)`)}</span></button>
               </div>
             </div>
             <div class="ad-head-right">
@@ -2120,7 +2526,7 @@ function buildShellHtml(state) {
             id="adUnconfiguredBanner"
             title="前往配置 12 号机 DSH 或模型网关"
           >
-            <span>⚠️ 未连接 AI 引擎 · 点此配置 ↗</span>
+            <span class="ac-title-with-ico">${ALERT_ICO_SVG}<span>未连接 AI 引擎 · 点此配置 ↗</span></span>
           </button>
 
           <div class="qa-chips-bar ad-chips-bar" id="adChipsBar">
@@ -2129,24 +2535,33 @@ function buildShellHtml(state) {
 
           <div class="ad-stream" id="adMessageStream"></div>
 
-          <div class="ad-foot">
+          <div class="ad-foot" id="adFootDropZone">
+            <div class="ad-attach-bar" id="adAttachBar"></div>
             <div class="ad-foot-bar">
-              <button
-                type="button"
-                class="ad-spawn-toggle ${adForceSpawn ? 'active' : ''}"
-                id="adBtnForceSpawn"
-                title="默认由小黑自动判断；点亮后本条消息强制新建 #频道 多角色后台协同"
-              >${adForceSpawn ? '✓ 多角色建频道 (已开)' : '🤝 多角色建频道'}</button>
-              <span class="ad-foot-hint mono">Enter 发送 · Shift+Enter 换行</span>
+              <div class="ad-foot-tools">
+                <button
+                  type="button"
+                  class="ad-spawn-toggle"
+                  id="adBtnAttach"
+                  title="上传文件或图片（支持粘贴截图）"
+                >${PAPERCLIP_ICO_SVG}<span>附件</span></button>
+                <input type="file" id="adFileInput" multiple hidden />
+                <button
+                  type="button"
+                  class="ad-spawn-toggle ${adForceSpawn ? 'active' : ''}"
+                  id="adBtnForceSpawn"
+                  title="新建多角色协作频道"
+                >${USERS_ICO_SVG}<span>${adForceSpawn ? '多角色建频道 · 已开' : '多角色建频道'}</span></button>
+              </div>
             </div>
             <div class="ad-input-row ad-composer-box">
               <textarea
                 id="adInput"
                 class="qa-input ad-input ad-textarea"
                 rows="2"
-                placeholder="边看边问小黑，复杂任务自动拉起 #频道 协同…"
+                placeholder="问小黑，可粘贴截图或拖拽文件…"
               >${esc(adInputText)}</textarea>
-              <button type="button" class="ac-btn primary sm" id="adBtnSend">发送</button>
+              <button type="button" class="ac-btn primary sm ac-send-btn" id="adBtnSend"><span>发送</span>${SEND_ICO_SVG}</button>
             </div>
           </div>
         </aside>
@@ -2194,7 +2609,11 @@ function updateShellChrome(state) {
     pane.classList.toggle('is-hidden', !show);
   });
 
-  // Auto-collapse right assistant drawer whenever entering Chat mode
+  // Auto-collapse right assistant drawer & hide topbar drawer trigger in Chat mode
+  const topbarAsstBtn = document.getElementById('btnTopbarAssistant');
+  if (topbarAsstBtn) {
+    topbarAsstBtn.classList.toggle('is-hidden-in-chat', isAiSpace);
+  }
   if ((AI_SPACE_VIEWS.has(state.currentView) || isAiSpace) && adOpen) {
     closeAssistantDrawer();
   } else if (adOpen) {
@@ -2440,6 +2859,7 @@ function mountShell(state) {
   shell?.querySelectorAll('[data-nav-view]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const target = btn.getAttribute('data-nav-view');
+      if (target !== 'settings') closeSettings(true);
       hideNavFloatTip();
       hideRichTooltip();
       closeMobileNav();
@@ -2522,6 +2942,35 @@ function mountShell(state) {
     document.getElementById('adInput')?.focus();
   });
 
+  const adFileInput = document.getElementById('adFileInput');
+  document.getElementById('adBtnAttach')?.addEventListener('click', () => {
+    adFileInput?.click();
+  });
+  adFileInput?.addEventListener('change', (e) => {
+    if (e.target.files?.length) {
+      uploadDrawerFiles(e.target.files);
+      e.target.value = '';
+    }
+  });
+
+  const adFootDrop = document.getElementById('adFootDropZone');
+  if (adFootDrop) {
+    adFootDrop.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      adFootDrop.classList.add('is-dragover');
+    });
+    adFootDrop.addEventListener('dragleave', () => {
+      adFootDrop.classList.remove('is-dragover');
+    });
+    adFootDrop.addEventListener('drop', (e) => {
+      e.preventDefault();
+      adFootDrop.classList.remove('is-dragover');
+      if (e.dataTransfer?.files?.length) {
+        uploadDrawerFiles(e.dataTransfer.files);
+      }
+    });
+  }
+
   const chipsBar = document.getElementById('adChipsBar');
   if (chipsBar) bindAssistantChipEvents(chipsBar);
 
@@ -2537,6 +2986,17 @@ function mountShell(state) {
   const adInput = document.getElementById('adInput');
   adInput?.addEventListener('input', (e) => {
     adInputText = e.target.value;
+  });
+  adInput?.addEventListener('paste', (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgFiles = items
+      .filter((it) => it.kind === 'file' && String(it.type || '').startsWith('image/'))
+      .map((it) => it.getAsFile())
+      .filter(Boolean);
+    if (imgFiles.length) {
+      e.preventDefault();
+      uploadDrawerFiles(imgFiles);
+    }
   });
   adInput?.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -2618,6 +3078,7 @@ async function mountCurrentView(force = false) {
   renderedViewKey = viewKey;
   closeDrawer(true);
   closeModal(true);
+  if (viewKey !== 'settings') closeSettings(true);
   hideRichTooltip();
 
   runCleanup(currentCleanup);
@@ -2798,6 +3259,7 @@ window.addEventListener('hashchange', () => {
     }
     return;
   }
+  closeSettings(true);
   const target = normalizeViewName(window.location.hash || '');
   const cur = store.get();
   if (VIEW_LOADERS[target] && cur.currentView !== target) {

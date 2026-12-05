@@ -362,7 +362,6 @@ export async function renderView(containerEl, ctx = {}) {
               <span>交互式 Mesh 拓扑画布</span>
               <span class="badge badge-accent" id="mesh-topo-count">0 节点</span>
             </div>
-            <div class="section-sub">点击画布节点高亮对应设备卡片，再次点击或未在当前筛选视图时打开路由与详情抽屉</div>
           </div>
           <div class="section-actions">
             <button type="button" class="btn btn-tonal btn-sm" id="btn-toggle-topo">
@@ -542,7 +541,7 @@ export async function renderView(containerEl, ctx = {}) {
           <div>
             <div class="kpi-value">
               <span data-countup="${s.online}">${s.online}</span>
-              <span class="kpi-unit">/ ${s.total} PEERS</span>
+              <span class="kpi-unit">/ ${s.total} 对等端</span>
             </div>
             <div class="muted" style="font-size:11.5px;margin-top:4px;">离线设备 <strong class="mono">${s.offline}</strong></div>
           </div>
@@ -563,7 +562,7 @@ export async function renderView(containerEl, ctx = {}) {
           <span class="kpi-unit">已批 · ${s.pendingRoutes} 待审</span>
         </div>
         <div class="bento-kpi-foot">
-          <span>卡片内 1 步直批放行</span>
+          <span></span>
           <span class="mono ${s.pendingRoutes > 0 ? 'text-warn' : 'text-ok'}">${s.pendingRoutes > 0 ? '需关注' : '正常'}</span>
         </div>
       </div>
@@ -578,11 +577,7 @@ export async function renderView(containerEl, ctx = {}) {
         </div>
         <div class="kpi-value">
           <span data-countup="${s.activeKeys}">${s.activeKeys}</span>
-          <span class="kpi-unit">ACTIVE KEYS</span>
-        </div>
-        <div class="bento-kpi-foot">
-          <span>Pre-Auth Key</span>
-          <span>支持 6 平台命令</span>
+          <span class="kpi-unit">枚密钥</span>
         </div>
       </div>
 
@@ -592,15 +587,15 @@ export async function renderView(containerEl, ctx = {}) {
             <div class="icon-tile sm tone-indigo">${ICONS.mesh}</div>
             <span class="kpi-label">节点总数</span>
           </div>
-          ${s.exitCount > 0 ? badgeHtml(`${s.exitCount} 出口`, 'indigo') : badgeHtml('Tailnet', 'neutral')}
+          ${s.exitCount > 0 ? badgeHtml(`${s.exitCount} 出口`, 'indigo') : ''}
         </div>
         <div class="kpi-value">
           <span data-countup="${s.total}">${s.total}</span>
-          <span class="kpi-unit">DEVICES</span>
+          <span class="kpi-unit">台设备</span>
         </div>
         <div class="bento-kpi-foot">
-          <span>WireGuard 私有网格</span>
-          <span class="mono">${s.online} LIVE</span>
+          <span></span>
+          <span class="mono">${s.online} 在线</span>
         </div>
       </div>
     `;
@@ -646,9 +641,6 @@ export async function renderView(containerEl, ctx = {}) {
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700;font-size:14px;color:var(--text-primary);">
                 <span>有 <span class="mono text-warn">${s.pendingRoutes}</span> 条待审批子网 / 出口路由</span>
                 ${badgeHtml(`涉及 ${s.pendingDeviceCount} 台设备`, 'warn')}
-              </div>
-              <div class="muted" style="font-size:12px;margin-top:3px;">
-                点击下方待审批网段可直达设备诊断抽屉，或在设备卡片内点击「✓ 批准路由」一步放行。
               </div>
             </div>
           </div>
@@ -1493,7 +1485,10 @@ export async function renderView(containerEl, ctx = {}) {
         <section class="mesh-inset-group">
           <div class="mesh-inset-header">
             <span class="mesh-inset-title">设备身份信息</span>
-            <span class="muted" style="font-size:11px;">Headscale ID #${esc(node.id)}</span>
+            <span class="hn-hash-group">
+              <span class="muted" style="font-size:11px;">Headscale ID</span>
+              <span class="hn-hash-label is-id is-sm"><span class="hn-hash-mark">#</span>${esc(node.id)}</span>
+            </span>
           </div>
           <div class="mesh-inset-card">
             <div class="mesh-inset-row">
@@ -1665,7 +1660,7 @@ export async function renderView(containerEl, ctx = {}) {
                 : badgeHtml('有效', 'ok');
             return `
               <tr data-row-id="${esc(String(k.id || ''))}">
-                <td class="mono" style="font-size:11.5px;">#${esc(String(k.id || '').slice(0, 12))}</td>
+                <td><span class="hn-hash-label is-id is-sm"><span class="hn-hash-mark">#</span>${esc(String(k.id || '').slice(0, 12))}</span></td>
                 <td>${esc(k.user || '—')}</td>
                 <td>
                   <div style="display:flex;gap:4px;flex-wrap:wrap;">
@@ -1774,7 +1769,6 @@ export async function renderView(containerEl, ctx = {}) {
 
     openDrawer({
       title: '添加设备 · 生成 Headscale Pre-Auth Key',
-      subtitle: '生成一次性接入密钥与 6 平台即复制安装命令，支持吊销历史密钥',
       width: 680,
       contentHtml,
       onMount(drawerEl) {
@@ -1919,7 +1913,7 @@ export async function renderView(containerEl, ctx = {}) {
             </div>
             <div style="text-align:center;">
               <div class="qr-frame">${qrSvg}</div>
-              <div class="muted" style="font-size:10.5px;margin-top:5px;">ISO 18004 二维码 · 扫码接入</div>
+              <div class="muted" style="font-size:10.5px;margin-top:5px;">扫码接入</div>
             </div>
           </div>
         </div>

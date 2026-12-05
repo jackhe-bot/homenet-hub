@@ -506,7 +506,6 @@ export async function renderView(hostEl, ctx) {
 
     openDrawer({
       title: `为「${svc.name}」选择图标`,
-      subtitle: '直接从内置与自定义 IconHub 图标库选取，立即同步生效',
       width: 560,
       contentHtml: `
         <div class="hp-drawer-stack">
@@ -738,7 +737,6 @@ export async function renderView(hostEl, ctx) {
 
     openModal({
       title: '选择服务图标',
-      subtitle: `来自 IconHub 图标库（共 ${iconList.length} 个），点击任意图标即选中`,
       width: 660,
       contentHtml: `
         <div class="hp-icon-modal-body">
@@ -908,7 +906,6 @@ export async function renderView(hostEl, ctx) {
 
     openDrawer({
       title: editing ? `编辑服务 · ${editing.name}` : '新增 Homepage 服务入口',
-      subtitle: '配置服务信息、访问地址、后端代理与图标',
       width: 540,
       contentHtml: `
         <form id="hpSvcForm" class="hp-drawer-stack hp-svc-form">
@@ -1667,7 +1664,6 @@ export async function renderView(hostEl, ctx) {
 
     openDrawer({
       title: '管理服务分组',
-      subtitle: '新建、重命名、调整顺序或删除分组，变更会实时同步至门户与首页',
       width: 480,
       contentHtml: `
         <div class="hp-drawer-stack">
@@ -1804,7 +1800,6 @@ export async function renderView(hostEl, ctx) {
   async function openOpenLuckyImportDrawer() {
     openDrawer({
       title: '从 OpenLucky 反代规则导入',
-      subtitle: '自动扫描非泛域名反代规则，去重已存在链接并智能匹配 IconHub 图标',
       width: 580,
       contentHtml: `<div class="muted" style="padding:24px;text-align:center;">正在读取 OpenLucky 反代规则…</div>`,
       async onMount(bodyEl) {
@@ -2213,6 +2208,8 @@ export async function renderView(hostEl, ctx) {
     const groupIndexById = new Map(portal.groups.map((g, idx) => [g.id, idx]));
     const totalGroups = portal.groups.length;
 
+    const hasNonEmptyGroup = visibleGroups.some((g) => (groupedServices.get(g.id)?.length || 0) > 0);
+
     sectionsEl.innerHTML = visibleGroups
       .map((group) => {
         const items = groupedServices.get(group.id) || [];
@@ -2220,6 +2217,24 @@ export async function renderView(hostEl, ctx) {
         const isFirst = gIdx === 0;
         const isLast = gIdx === totalGroups - 1;
         const canDeleteGroup = totalGroups > 1;
+
+        if (!items.length && !manageMode && activeGroupId === 'all' && hasNonEmptyGroup) {
+          return `
+            <section class="hp-section is-empty-compact" data-group-id="${esc(group.id)}">
+              <header class="hp-section-head">
+                <div class="hp-section-title-wrap">
+                  <span class="hp-section-accent" aria-hidden="true"></span>
+                  <h2 class="hp-section-title">${esc(group.name)}</h2>
+                  <span class="hp-section-count">0</span>
+                  <span class="hp-empty-inline-note">暂无服务</span>
+                </div>
+                <div class="hp-section-controls" style="opacity:1;pointer-events:auto;">
+                  <button type="button" class="hp-sec-btn" data-add-to-group="${esc(group.id)}" title="向此分组添加服务">+ 添加</button>
+                </div>
+              </header>
+            </section>
+          `;
+        }
 
         const tilesHtml = items.length
           ? items
@@ -2405,7 +2420,7 @@ export async function renderView(hostEl, ctx) {
       <div class="hp-portal ${manageMode ? 'is-manage-mode' : ''}" id="hpPortalRoot">
         <header class="hp-portal-header">
           <div class="hp-header-brand">
-            <h1 class="hp-greeting">Jackhe · 我的服务</h1>
+            <h1 class="hp-greeting">我的服务</h1>
             <p class="hp-summary">
               共 <strong>${totalSvcs}</strong> 项服务 · <strong>${totalGroups}</strong> 个分组 · 首页固定 <strong>${pinnedCount}</strong> 项
             </p>

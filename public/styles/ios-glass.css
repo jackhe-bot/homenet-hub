@@ -6,45 +6,96 @@
 
 :root,
 [data-theme="light"] {
-  --ios-bg: #F2F5FA;
+  --ios-bg: #EEF3F9;
   --ios-surface: #FFFFFF;
-  --ios-surface-glass: rgba(255, 255, 255, 0.78);
+  --ios-surface-glass: rgba(255, 255, 255, 0.74);
+  --ios-surface-glass-card: rgba(255, 255, 255, 0.82);
   --ios-surface-glass-strong: rgba(255, 255, 255, 0.92);
-  --ios-surface-low: #F5F7FB;
-  --ios-surface-container: #EEF2F8;
-  --ios-surface-high: #E5ECF6;
-  --ios-divider: rgba(15, 23, 42, 0.068);
-  --ios-outline-variant: rgba(15, 23, 42, 0.12);
-  --ios-seg-track: rgba(15, 23, 42, 0.065);
+  --ios-surface-low: rgba(244, 247, 252, 0.82);
+  --ios-surface-container: rgba(236, 241, 249, 0.90);
+  --ios-surface-high: #E4ECF7;
+  --ios-divider: rgba(15, 23, 42, 0.072);
+  --ios-outline-variant: rgba(15, 23, 42, 0.125);
+  --ios-specular-top: rgba(255, 255, 255, 0.82);
+  --ios-seg-track: rgba(15, 23, 42, 0.062);
   --ios-seg-thumb: #FFFFFF;
-  --ios-seg-shadow: 0 1px 3px rgba(15, 23, 42, 0.12), 0 1px 1px rgba(15, 23, 42, 0.06);
+  --ios-seg-shadow: 0 1px 3px rgba(15, 23, 42, 0.11), 0 1px 1px rgba(15, 23, 42, 0.05);
   --ios-ring-track: #E6ECF5;
   --ios-ring-missing: #CBD5E1;
   --ios-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ios-ambient-canvas:
+    radial-gradient(62% 52% at 6% 4%, rgba(56, 152, 255, 0.13), transparent 66%),
+    radial-gradient(54% 48% at 94% 6%, rgba(129, 140, 248, 0.12), transparent 66%),
+    radial-gradient(48% 44% at 86% 94%, rgba(20, 184, 166, 0.085), transparent 68%),
+    radial-gradient(44% 40% at 12% 94%, rgba(99, 102, 241, 0.055), transparent 70%),
+    linear-gradient(180deg, #F5F8FD 0%, #EEF3FA 52%, #EAF0F8 100%);
+  --ios-glass-chrome-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 14px 34px -20px rgba(15, 23, 42, 0.18);
+  --ios-card-elev-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.80),
+    0 1px 2px rgba(15, 23, 42, 0.035),
+    0 10px 26px -18px rgba(30, 58, 138, 0.14);
+  --ios-card-hover-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 4px 12px -4px rgba(15, 23, 42, 0.07),
+    0 18px 36px -18px rgba(37, 99, 235, 0.18);
 }
 
 [data-theme="dark"] {
-  --ios-bg: #0B0E14;
-  --ios-surface: #151922;
-  --ios-surface-glass: rgba(23, 27, 37, 0.80);
-  --ios-surface-glass-strong: rgba(26, 31, 43, 0.94);
-  --ios-surface-low: #1A1F2B;
-  --ios-surface-container: #202635;
-  --ios-surface-high: #283042;
-  --ios-divider: rgba(255, 255, 255, 0.075);
-  --ios-outline-variant: rgba(255, 255, 255, 0.13);
-  --ios-seg-track: rgba(255, 255, 255, 0.085);
-  --ios-seg-thumb: #2C3447;
-  --ios-seg-shadow: 0 1px 4px rgba(0, 0, 0, 0.42);
+  --ios-bg: #090D16;
+  --ios-surface: #151A25;
+  --ios-surface-glass: rgba(19, 24, 36, 0.74);
+  --ios-surface-glass-card: rgba(21, 26, 39, 0.80);
+  --ios-surface-glass-strong: rgba(24, 30, 44, 0.92);
+  --ios-surface-low: rgba(27, 33, 48, 0.76);
+  --ios-surface-container: rgba(33, 40, 58, 0.88);
+  --ios-surface-high: #293247;
+  --ios-divider: rgba(255, 255, 255, 0.078);
+  --ios-outline-variant: rgba(255, 255, 255, 0.135);
+  --ios-specular-top: rgba(255, 255, 255, 0.085);
+  --ios-seg-track: rgba(255, 255, 255, 0.08);
+  --ios-seg-thumb: #2C354A;
+  --ios-seg-shadow: 0 1px 4px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   --ios-ring-track: #273043;
   --ios-ring-missing: #475569;
   --ios-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ios-ambient-canvas:
+    radial-gradient(58% 48% at 8% 4%, rgba(56, 152, 255, 0.155), transparent 65%),
+    radial-gradient(52% 46% at 92% 6%, rgba(129, 140, 248, 0.145), transparent 65%),
+    radial-gradient(48% 42% at 84% 94%, rgba(20, 184, 166, 0.105), transparent 68%),
+    radial-gradient(42% 38% at 14% 92%, rgba(99, 102, 241, 0.08), transparent 70%),
+    linear-gradient(180deg, #0B101C 0%, #090D16 55%, #070A12 100%);
+  --ios-glass-chrome-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 1px 2px rgba(0, 0, 0, 0.32),
+    0 16px 38px -18px rgba(0, 0, 0, 0.62);
+  --ios-card-elev-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.075),
+    0 1px 2px rgba(0, 0, 0, 0.28),
+    0 12px 28px -16px rgba(0, 0, 0, 0.50);
+  --ios-card-hover-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 6px 16px -6px rgba(0, 0, 0, 0.45),
+    0 18px 38px -16px rgba(56, 152, 255, 0.22);
 }
 
 body {
   background-color: var(--ios-bg);
-  background-image: var(--bg-canvas-ambient);
+  background-image:
+    radial-gradient(rgba(15, 23, 42, 0.028) 1px, transparent 0),
+    var(--ios-ambient-canvas);
+  background-size: 22px 22px, cover;
   background-attachment: fixed;
+  background-repeat: repeat, no-repeat;
+}
+
+[data-theme="dark"] body {
+  background-image:
+    radial-gradient(rgba(255, 255, 255, 0.032) 1px, transparent 0),
+    var(--ios-ambient-canvas);
+  background-size: 22px 22px, cover;
 }
 
 /* ============================================================================
@@ -70,11 +121,11 @@ body {
   height: calc(100vh - 28px);
   width: auto !important;
   background: var(--ios-surface-glass) !important;
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--ios-divider) !important;
+  backdrop-filter: blur(20px) saturate(165%);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  border: 1px solid var(--ios-outline-variant) !important;
   border-radius: 24px !important;
-  box-shadow: var(--shadow-sidebar) !important;
+  box-shadow: var(--ios-glass-chrome-shadow) !important;
   display: flex;
   flex-direction: column;
   padding: 12px 10px 12px !important;
@@ -565,7 +616,8 @@ body {
   margin-left: 0 !important;
 }
 
-.topbar {
+.topbar,
+#appTopbar {
   position: sticky !important;
   top: 14px !important;
   z-index: 25;
@@ -573,11 +625,11 @@ body {
   padding: 0 16px !important;
   margin: 0 !important;
   background: var(--ios-surface-glass) !important;
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--ios-divider) !important;
+  backdrop-filter: blur(20px) saturate(165%);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  border: 1px solid var(--ios-outline-variant) !important;
   border-radius: 20px !important;
-  box-shadow: var(--shadow-card) !important;
+  box-shadow: var(--ios-glass-chrome-shadow) !important;
   display: grid !important;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
@@ -788,10 +840,13 @@ body {
  * ============================================================================ */
 .bento-card,
 .surface-panel {
-  background: var(--ios-surface);
+  background: var(--ios-surface-glass-card);
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
   border: 1px solid var(--ios-divider);
   border-radius: 22px;
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--ios-card-elev-shadow);
+  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
 }
 
 .drawer {
@@ -1364,10 +1419,31 @@ body {
   flex-shrink: 0;
 }
 
+.home-svc-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: nowrap;
+}
+
+.home-svc-filter-bar {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  overflow-x: auto;
+  padding-bottom: 1px;
+}
+
+.home-svc-filter-bar .ios-segmented {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
 .home-svc-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
 }
 
 .home-svc-tile {
@@ -1933,7 +2009,7 @@ body {
     height: 204px;
   }
   .home-svc-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .home-pve-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2118,5 +2194,717 @@ body {
     width: 34px !important;
     height: 34px !important;
     justify-content: center !important;
+  }
+}
+
+/* ============================================================================
+ * 10. Unified Hash Label & Node Pill System (.hn-hash-label)
+ *     Linear / Apple Glass aesthetic · Light (Porcelain) & Dark (Graphite)
+ * ============================================================================ */
+.hn-hash-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  vertical-align: middle;
+}
+
+.hn-hash-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 1.5px;
+  padding: 1.5px 7px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  vertical-align: middle;
+  background: rgba(15, 23, 42, 0.045);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  color: var(--text-primary);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  transition: background-color 140ms var(--ios-ease), border-color 140ms var(--ios-ease);
+}
+
+.hn-hash-label.is-sm {
+  padding: 1px 6px;
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.hn-hash-mark {
+  color: var(--accent);
+  opacity: 0.78;
+  font-weight: 700;
+  margin-right: 0.5px;
+}
+
+/* ID variant: #100 / VMID / entity numeric ID */
+.hn-hash-label.is-id {
+  background: rgba(0, 122, 255, 0.08);
+  border-color: rgba(0, 122, 255, 0.20);
+  color: var(--text-primary);
+}
+
+.hn-hash-label.is-id .hn-hash-mark {
+  color: var(--accent);
+  opacity: 0.85;
+}
+
+/* Node variant: host/node badge paired alongside #ID */
+.hn-hash-label.is-node {
+  background: var(--ios-surface-low);
+  border-color: var(--ios-outline-variant);
+  color: var(--text-secondary);
+  font-weight: 550;
+}
+
+/* Tag variant: #tag in notes & VM tags */
+.hn-hash-label.is-tag {
+  padding: 1.5px 8px;
+  border-radius: 999px;
+  font-family: var(--font-sans);
+  font-weight: 580;
+  background: rgba(88, 86, 214, 0.09);
+  border-color: rgba(88, 86, 214, 0.22);
+  color: var(--indigo-text, #4f46e5);
+}
+
+.hn-hash-label.is-tag.is-sm {
+  padding: 1px 7px;
+  font-size: 10.5px;
+}
+
+.hn-hash-label.is-tag .hn-hash-mark {
+  color: var(--indigo, #5856d6);
+  opacity: 0.72;
+}
+
+/* Channel variant: #channel / group label */
+.hn-hash-label.is-channel {
+  padding: 1.5px 8px;
+  border-radius: 999px;
+  font-family: var(--font-sans);
+  font-weight: 580;
+  background: rgba(20, 184, 166, 0.10);
+  border-color: rgba(20, 184, 166, 0.24);
+  color: var(--teal-text, #0f766e);
+}
+
+.hn-hash-label.is-channel .hn-hash-mark {
+  color: var(--teal, #14b8a6);
+  opacity: 0.78;
+}
+
+/* Danger variant: protected VMID chips */
+.hn-hash-label.is-danger {
+  background: var(--danger-dim, rgba(239, 68, 68, 0.10));
+  border-color: var(--danger-border, rgba(239, 68, 68, 0.25));
+  color: var(--danger-text, #dc2626);
+}
+
+.hn-hash-label.is-danger .hn-hash-mark {
+  color: var(--danger, #ef4444);
+  opacity: 0.8;
+}
+
+[data-theme="dark"] .hn-hash-label {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+[data-theme="dark"] .hn-hash-label.is-id {
+  background: rgba(56, 152, 255, 0.14);
+  border-color: rgba(56, 152, 255, 0.30);
+  color: var(--text-primary);
+}
+
+[data-theme="dark"] .hn-hash-label.is-node {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.11);
+  color: var(--text-secondary);
+}
+
+[data-theme="dark"] .hn-hash-label.is-tag {
+  background: rgba(129, 140, 248, 0.15);
+  border-color: rgba(129, 140, 248, 0.30);
+  color: var(--indigo-text, #a5b4fc);
+}
+
+[data-theme="dark"] .hn-hash-label.is-channel {
+  background: rgba(45, 212, 191, 0.14);
+  border-color: rgba(45, 212, 191, 0.28);
+  color: var(--teal-text, #5eead4);
+}
+
+/* ============================================================================
+ * 11. macOS Sonoma / Linear / Arc Craft — Elevation, Hover Micro-Interactions
+ *     & Ultra-Thin Custom Scrollbars (Light Porcelain & Dark Obsidian)
+ * ============================================================================ */
+
+/* 11.1 Glass Cards & Depth Hierarchy */
+.card,
+.panel,
+.kpi-card,
+.service-card,
+.pve-card,
+.mesh-card {
+  background: var(--ios-surface-glass-card);
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  border: 1px solid var(--ios-divider);
+  box-shadow: var(--ios-card-elev-shadow);
+}
+
+.tonal-panel {
+  box-shadow: inset 0 1px 0 var(--ios-specular-top);
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.home-svc-card,
+.home-pve-card,
+.home-health-card,
+.home-alerts-card,
+.home-notes-card {
+  border-color: color-mix(in srgb, var(--ios-outline-variant) 68%, transparent);
+}
+
+/* Interactive Cards: smooth lift, luminous border & subtle diffuse glow */
+.bento-kpi,
+.logs-kpi-card,
+.kpi-card,
+.service-card,
+.hp-svc-card,
+.iconhub-tile,
+.icon-picker-btn,
+.hw-cell,
+.home-svc-tile,
+.home-vm-box,
+.home-al-row,
+.home-note-row,
+.home-quick-note-item,
+.pve-card,
+.pve-vm-card,
+.pve-storage-card,
+.pve-job-card,
+.pve-disk-card,
+.mesh-card,
+.device-card,
+.ps-note-card {
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms ease,
+    border-color 180ms ease,
+    background 180ms ease;
+}
+
+.bento-kpi:hover,
+.logs-kpi-card:hover,
+.kpi-card:hover,
+.service-card:hover,
+.hp-svc-card:hover,
+.iconhub-tile:hover,
+.icon-picker-btn:hover,
+.hw-cell:hover,
+.home-svc-tile:hover,
+.home-vm-box:hover,
+.home-al-row:hover,
+.home-note-row:hover,
+.home-quick-note-item:hover,
+.pve-card:hover,
+.pve-vm-card:hover,
+.pve-storage-card:hover,
+.pve-job-card:hover,
+.pve-disk-card:hover,
+.mesh-card:hover,
+.device-card:hover,
+.ps-note-card:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--ios-outline-variant));
+  box-shadow: var(--ios-card-hover-shadow);
+}
+
+.home-svc-tile:hover,
+.home-vm-box:hover,
+.home-al-row:hover,
+.home-note-row:hover,
+.home-quick-note-item:hover,
+.icon-picker-btn:hover {
+  background: var(--ios-surface);
+}
+
+[data-theme="dark"] .home-svc-tile:hover,
+[data-theme="dark"] .home-vm-box:hover,
+[data-theme="dark"] .home-al-row:hover,
+[data-theme="dark"] .home-note-row:hover,
+[data-theme="dark"] .home-quick-note-item:hover,
+[data-theme="dark"] .icon-picker-btn:hover {
+  background: var(--ios-surface-container);
+}
+
+/* Tactile spring rebound on directly clickable card targets */
+button.bento-kpi:active,
+button.logs-kpi-card:active,
+.hw-cell:active,
+.home-svc-tile:active,
+.home-vm-box:active,
+.home-al-row:active,
+.home-note-row:active,
+.home-quick-note-item:active,
+.iconhub-tile:active,
+.icon-picker-btn:active {
+  transform: translateY(0) scale(0.988);
+}
+
+/* 11.2 Sidebar Navigation & Chat Sidebar Micro-Interactions */
+.sidebar .nav-item,
+.nav-home-solo,
+.nav-group-trigger,
+.sidebar-native-link,
+.chat-sb-row,
+.chat-sb-tool {
+  transition:
+    background 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 170ms ease,
+    color 160ms ease,
+    box-shadow 170ms ease,
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sidebar .nav-item:hover:not(.active) {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 10%, transparent), color-mix(in srgb, var(--indigo, #6366f1) 4%, transparent));
+  color: var(--text-primary);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent) 48%, transparent);
+}
+
+.app-shell.sidebar-collapsed .nav-item:hover:not(.active) {
+  box-shadow: none;
+}
+
+.sidebar .nav-item svg,
+.nav-home-solo svg,
+.sidebar-native-link svg,
+.chat-sb-tool svg {
+  transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms ease, opacity 160ms ease;
+}
+
+.sidebar .nav-item:hover svg,
+.nav-home-solo:hover .nav-group-icon-box,
+.nav-group-trigger:hover .nav-group-icon-box,
+.sidebar-native-link:hover svg,
+.chat-sb-tool:hover svg {
+  transform: scale(1.08);
+  opacity: 1;
+}
+
+.sidebar .nav-item:hover:not(.active) svg,
+.sidebar-native-link:hover svg {
+  color: var(--accent);
+}
+
+.nav-home-solo:hover:not(.active) {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 9%, var(--ios-surface)), var(--ios-surface));
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--ios-outline-variant));
+  box-shadow: 0 4px 12px -8px rgba(15, 23, 42, 0.16);
+}
+
+.nav-group-trigger:hover {
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+
+.sidebar-native-link:hover:not(.active) {
+  background: var(--ios-surface);
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--ios-outline-variant));
+  box-shadow: 0 4px 12px -8px rgba(37, 99, 235, 0.22);
+  transform: translateY(-1px);
+}
+
+.sidebar-native-link:active,
+.nav-home-solo:active {
+  transform: translateY(0) scale(0.985);
+}
+
+.chat-sb-row:hover:not(.active),
+.chat-sb-tool:hover:not(.active) {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 10%, transparent), color-mix(in srgb, var(--indigo, #6366f1) 5%, transparent));
+  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.chat-sb-row .chat-sb-row-actions,
+.chat-sb-row .chat-sb-act {
+  opacity: 0;
+  transform: translateX(4px);
+  transition: opacity 160ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms ease, color 140ms ease;
+}
+
+.chat-sb-row:hover .chat-sb-row-actions,
+.chat-sb-row:focus-within .chat-sb-row-actions,
+.chat-sb-row:hover .chat-sb-act,
+.chat-sb-row:focus-within .chat-sb-act {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+/* 11.3 Differentiated Button, Icon-Button & Segmented Micro-Interactions */
+.btn,
+.mode-btn,
+.tab-btn,
+.icon-btn,
+.ios-seg-btn,
+.pill,
+.topbar .cmd-trigger,
+.topbar .theme-toggle-btn,
+.topbar .user-chip {
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 160ms ease,
+    border-color 160ms ease,
+    box-shadow 170ms ease,
+    color 150ms ease,
+    filter 150ms ease;
+}
+
+.btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  box-shadow:
+    0 6px 18px -6px color-mix(in srgb, var(--accent) 52%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+.btn-primary:active:not(:disabled) {
+  transform: translateY(0) scale(0.98);
+  filter: brightness(0.98);
+}
+
+.btn-tonal:hover:not(:disabled) {
+  background: var(--ios-surface);
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--ios-outline-variant));
+  box-shadow: 0 4px 12px -6px rgba(15, 23, 42, 0.14), inset 0 1px 0 var(--ios-specular-top);
+  transform: translateY(-1px);
+}
+
+[data-theme="dark"] .btn-tonal:hover:not(:disabled) {
+  background: var(--ios-surface-high);
+  box-shadow: 0 4px 14px -6px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ios-surface-container) 78%, transparent);
+  color: var(--text-primary);
+}
+
+.btn-accent-outline:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+  box-shadow: 0 4px 14px -6px color-mix(in srgb, var(--accent) 32%, transparent);
+  transform: translateY(-1px);
+}
+
+.btn-danger:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.05);
+  box-shadow: 0 6px 18px -6px rgba(239, 68, 68, 0.44);
+}
+
+.btn-tonal:active:not(:disabled),
+.btn-ghost:active:not(:disabled),
+.btn-accent-outline:active:not(:disabled),
+.btn-danger:active:not(:disabled) {
+  transform: translateY(0) scale(0.982);
+}
+
+/* Icon Buttons & Topbar Chrome Triggers: subtle halo ring */
+.btn-icon:hover:not(:disabled),
+.icon-btn:hover:not(:disabled),
+.sidebar-collapse-btn:hover,
+.topbar .cmd-trigger:hover,
+.topbar .theme-toggle-btn:hover,
+.topbar .user-chip:hover {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--ios-outline-variant));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.btn-icon:active:not(:disabled),
+.icon-btn:active:not(:disabled),
+.sidebar-collapse-btn:active,
+.topbar .cmd-trigger:active,
+.topbar .theme-toggle-btn:active,
+.topbar .user-chip:active {
+  transform: scale(0.96);
+}
+
+/* Segmented Controls & Filter Tabs/Pills */
+.ios-seg-btn:hover:not(.active),
+.mode-btn:hover:not(.active),
+.tab-btn:hover:not(.active) {
+  background: color-mix(in srgb, var(--ios-surface) 62%, transparent);
+  color: var(--text-primary);
+}
+
+.ios-seg-btn:active,
+.mode-btn:active,
+.tab-btn:active {
+  transform: scale(0.975);
+}
+
+.pill:hover:not(.active),
+.chip:hover:not(.active),
+.hp-group-pill:hover:not(.active) {
+  background: var(--ios-surface);
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--ios-outline-variant));
+  color: var(--text-primary);
+  transform: translateY(-1px);
+}
+
+[data-theme="dark"] .pill:hover:not(.active),
+[data-theme="dark"] .chip:hover:not(.active),
+[data-theme="dark"] .hp-group-pill:hover:not(.active) {
+  background: var(--ios-surface-high);
+}
+
+/* 11.4 Table Rows & List Rows Micro-Feedback */
+.data-table tbody tr,
+tbody tr,
+.list-row,
+.note-card,
+.pve-service-row,
+.mesh-inset-row,
+.codex-settings-row {
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.data-table tbody tr:hover,
+tbody tr:hover {
+  background: color-mix(in srgb, var(--accent) 5.5%, transparent);
+}
+
+[data-theme="dark"] .data-table tbody tr:hover,
+[data-theme="dark"] tbody tr:hover {
+  background: rgba(99, 102, 241, 0.085);
+}
+
+.data-table tbody tr:hover td:first-child {
+  box-shadow: inset 2.5px 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.list-row:hover,
+.pve-service-row:hover {
+  background: color-mix(in srgb, var(--accent) 5%, var(--ios-surface-low));
+  border-color: color-mix(in srgb, var(--accent) 22%, var(--ios-divider));
+}
+
+.codex-settings-row:hover {
+  background: color-mix(in srgb, var(--ios-surface-container) 45%, transparent);
+}
+
+/* 11.5 Form Inputs, Selects, Textareas & Hash Labels */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+select,
+textarea {
+  transition: border-color 150ms ease, box-shadow 160ms ease, background-color 150ms ease;
+}
+
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):hover:not(:disabled):not(:focus),
+select:hover:not(:disabled):not(:focus),
+textarea:hover:not(:disabled):not(:focus) {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--ios-outline-variant));
+}
+
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+/* Keep borderless quick-note textarea cleanly unboxed */
+.home-notes-quickbar.is-compact-card textarea:hover,
+.home-notes-quickbar.is-compact-card textarea:focus {
+  border-color: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+
+.hn-hash-label {
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms ease, border-color 150ms ease, filter 150ms ease;
+}
+
+.hn-hash-label:hover {
+  filter: brightness(1.03);
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--ios-outline-variant));
+}
+
+button .hn-hash-label:hover,
+a .hn-hash-label:hover,
+.home-vm-box:hover .hn-hash-label.is-id,
+.pve-vm-clickable:hover .hn-hash-label.is-id {
+  border-color: color-mix(in srgb, var(--accent) 44%, transparent);
+  background: color-mix(in srgb, var(--accent) 13%, var(--ios-surface-low));
+}
+
+/* 11.6 Global Ultra-Thin Custom Scrollbars (Eliminate Harsh Native Bars) */
+html,
+body,
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.22) transparent;
+}
+
+[data-theme="dark"],
+[data-theme="dark"] * {
+  scrollbar-color: rgba(148, 163, 184, 0.20) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.16);
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background-clip: padding-box;
+  transition: background-color 180ms ease;
+}
+
+*:hover::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.34);
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.54);
+  background-clip: padding-box;
+}
+
+[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.14);
+  background-clip: padding-box;
+}
+
+[data-theme="dark"] *:hover::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.30);
+  background-clip: padding-box;
+}
+
+[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.48);
+  background-clip: padding-box;
+}
+
+/* 11.7 QA Refinements: Dark Sun Contrast, OpenLucky Compact Fit, Homepage Airy Cards & Empty Groups */
+[data-theme="dark"] #btnTopbarTheme,
+[data-theme="dark"] .theme-toggle-btn {
+  color: #fde68a !important;
+  border-color: rgba(253, 230, 138, 0.24) !important;
+  background: rgba(253, 230, 138, 0.08) !important;
+}
+
+[data-theme="dark"] #btnTopbarTheme svg,
+[data-theme="dark"] .theme-toggle-btn svg,
+[data-theme="dark"] .theme-toggle-icon {
+  color: #fde68a !important;
+  stroke: #fde68a !important;
+  filter: drop-shadow(0 0 6px rgba(253, 230, 138, 0.35));
+}
+
+[data-theme="dark"] #btnTopbarTheme:hover,
+[data-theme="dark"] .theme-toggle-btn:hover {
+  color: #fef3c7 !important;
+  border-color: rgba(253, 230, 138, 0.44) !important;
+  background: rgba(253, 230, 138, 0.14) !important;
+}
+
+/* OpenLucky table cell padding & clean truncation at 1440x900 */
+.ol-table-card[data-table-side] .ol-table-cols,
+.ol-table-card[data-table-side] .ol-row {
+  padding-inline: 12px;
+}
+
+.ol-table-card[data-table-side] .ol-cell-domain,
+.ol-table-card[data-table-side] .ol-cell-target,
+.ol-table-card[data-table-side] .ol-cell-cert,
+.ol-table-card[data-table-side] .ol-cell-group {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ol-table-card[data-table-side] .ol-cell-hits,
+.ol-table-card[data-table-side] .ol-cell-actions {
+  white-space: nowrap;
+}
+
+/* Homepage portal: generous card width for long names & compact empty groups */
+.hp-portal .hp-service-grid {
+  grid-template-columns: repeat(auto-fill, minmax(276px, 1fr));
+}
+
+.hp-section.is-empty-compact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 14px;
+  border-radius: 14px;
+  background: var(--ios-surface-low);
+  border: 1px solid var(--ios-divider);
+}
+
+.hp-section.is-empty-compact .hp-section-head {
+  margin-bottom: 0;
+  width: 100%;
+}
+
+.hp-section.is-empty-compact .hp-empty-inline-note {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-left: 4px;
+}
+
+.hp-group-empty {
+  padding: 10px 14px;
+  min-height: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bento-kpi:hover,
+  .logs-kpi-card:hover,
+  .kpi-card:hover,
+  .service-card:hover,
+  .hp-svc-card:hover,
+  .iconhub-tile:hover,
+  .icon-picker-btn:hover,
+  .hw-cell:hover,
+  .home-svc-tile:hover,
+  .home-vm-box:hover,
+  .home-al-row:hover,
+  .home-note-row:hover,
+  .home-quick-note-item:hover,
+  .pve-card:hover,
+  .pve-vm-card:hover,
+  .pve-storage-card:hover,
+  .pve-job-card:hover,
+  .pve-disk-card:hover,
+  .mesh-card:hover,
+  .device-card:hover,
+  .ps-note-card:hover,
+  .btn:hover,
+  .pill:hover {
+    transform: none !important;
   }
 }

@@ -28,6 +28,8 @@ import { bindPager, pageInfo, pagerHtml } from '../pagination.js';
 
 const MAX_NOTE_IMAGES = 9;
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
+const NOTE_SVG_IMAGE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>';
+const NOTE_SVG_PIN = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>';
 
 function shiftYearMonth(ym, delta) {
   const [yStr, mStr] = String(ym || currentYearMonth()).split('-');
@@ -56,6 +58,26 @@ function buildMonthCells(ym) {
 
 function noteDayKey(occurredAt) {
   return String(occurredAt || '').slice(0, 10);
+}
+
+function renderNoteBodyWithHashTags(rawText) {
+  const str = String(rawText || '');
+  if (!str) return '';
+  const re = /(^|[\s,，。；;、()（）【】「」])#([\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,23})(?=$|[\s,，。；;、()（）【】「」!?！？])/g;
+  let out = '';
+  let last = 0;
+  let m;
+  while ((m = re.exec(str)) !== null) {
+    if (/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$|^[0-9a-fA-F]{8}$/.test(m[2])) {
+      continue;
+    }
+    out += esc(str.slice(last, m.index));
+    out += esc(m[1]);
+    out += `<span class="hn-hash-label is-tag"><span class="hn-hash-mark">#</span>${esc(m[2])}</span>`;
+    last = m.index + m[0].length;
+  }
+  out += esc(str.slice(last));
+  return out;
 }
 
 export async function renderView(hostEl, ctx) {
@@ -563,7 +585,7 @@ export async function renderView(hostEl, ctx) {
               <div class="ps-composer-tools">
                 <input id="psComposerFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple style="display:none;" />
                 <button type="button" class="btn btn-tonal btn-sm" id="btnComposerPickImg" ${composerUploading ? 'disabled' : ''}>
-                  ${composerUploading ? '上传图片中…' : `🖼 添加图片${composerImages.length ? ` (${composerImages.length}/${MAX_NOTE_IMAGES})` : ''}`}
+                  ${composerUploading ? '上传图片中…' : `${NOTE_SVG_IMAGE}<span>添加图片${composerImages.length ? ` (${composerImages.length}/${MAX_NOTE_IMAGES})` : ''}</span>`}
                 </button>
                 <button type="button" class="btn ${composerExtrasOpen ? 'btn-accent-outline' : 'btn-ghost'} btn-sm" id="btnComposerExtras">
                   ${composerExtrasOpen ? '收起附加项' : '+ 标题 / 时间 / 地点'}
@@ -617,13 +639,13 @@ export async function renderView(hostEl, ctx) {
                                   <div class="ps-timeline-node">
                                     <span class="ps-timeline-time mono">${esc(fmtNoteDateTime(n.occurredAt))}</span>
                                     <span class="ps-timeline-rel">${esc(fmtRelative(n.occurredAt))}</span>
-                                    ${n.location ? `<span class="ps-timeline-loc">📍 ${esc(n.location)}</span>` : ''}
+                                    ${n.location ? `<span class="ps-timeline-loc">${NOTE_SVG_PIN}<span>${esc(n.location)}</span></span>` : ''}
                                     ${n.archived ? `<span class="badge badge-neutral">已归档</span>` : ''}
                                   </div>
                                   <article class="ps-note-card ${n.archived ? 'is-archived' : ''}" data-note-card-id="${esc(n.id)}">
                                     <div class="ps-note-card-content">
                                       ${n.title ? `<h3 class="ps-note-card-title">${esc(n.title)}</h3>` : ''}
-                                      ${n.body ? `<div class="ps-note-card-body">${esc(n.body)}</div>` : ''}
+                                      ${n.body ? `<div class="ps-note-card-body">${renderNoteBodyWithHashTags(n.body)}</div>` : ''}
                                       ${
                                         imgs.length
                                           ? `<div class="ps-note-images ps-note-images-cols-${gridCols}">

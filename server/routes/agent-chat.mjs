@@ -1,5 +1,31 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { generateId } from '../db.mjs';
+import {
+  DEFAULT_ARTIFACT_RULES,
+  MAX_MULTIMODAL_IMAGE_BYTES,
+  MAX_TEXT_EXCERPT_CHARS,
+  MAX_UPLOAD_BYTES,
+  VALID_ARTIFACT_CATEGORIES,
+  VALID_ARTIFACT_SOURCES,
+  VALID_PROTOCOLS,
+  buildSafeContentDisposition,
+  createStorageAdapter,
+  extractExtFromFilename,
+  extractTextExcerpt,
+  inferArtifactCategory,
+  inferMimeFromExt,
+  isTextLikeArtifact,
+  maskTargetConfig,
+  mergeTargetConfigSecrets,
+  previewArtifactPathTemplate,
+  renderArtifactPath,
+  resolveSafeLocalPath,
+  sanitizeExt,
+  sha256Buffer,
+  validateImageIfApplicable,
+} from '../lib/artifact-storage.mjs';
 import {
   isValidHttpUrl,
   readJsonBody,
@@ -33,9 +59,18 @@ import {
   toggleUnifiedSchedule,
 } from '../agent-schedules.mjs';
 import { probeNodeTcp } from '../adapters/vps-providers.mjs';
+import {
+  GEN_UI_SYSTEM_PROMPT,
+  buildDemoGenUiBlocks,
+  extractGenUiFromText,
+  panelCardsToGenUiBlocks,
+  sanitizeGenUiBlocks,
+} from '../lib/gen-ui.mjs';
 
 export const ASSISTANT_ROOM_ID = 'room-assistant-main';
 export const DEFAULT_ROOM_ID = 'room-homelab-hub';
+export const DEFAULT_STORAGE_TARGET_ID = 'target-local-default';
+const VALID_TODO_STATUSES = new Set(['todo', 'in_progress', 'done', 'blocked']);
 const ACTIVE_STATUSES = new Set(['queued', 'running', 'approval_required', 'waiting_approval']);
 const APPROVAL_STATUSES = new Set(['approval_required', 'waiting_approval']);
 const IN_FLIGHT_STATUSES = new Set(['queued', 'running']);
@@ -322,23 +357,226 @@ export function ensureAgentChatSchema(db) {
 
     CREATE TABLE IF NOT EXISTS agent_chat_artifacts (
       id TEXT PRIMARY KEY,
-      room_id TEXT NOT NULL,
+      room_id TEXT NOT NULL DEFAULT '',
+      room_title TEXT NOT NULL DEFAULT '',
+      room_disbanded INTEGER NOT NULL DEFAULT 0,
       message_id TEXT NOT NULL DEFAULT '',
       dsh_task_id TEXT NOT NULL DEFAULT '',
       role_id TEXT NOT NULL DEFAULT '',
+      role_name TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'generated',
+      category TEXT NOT NULL DEFAULT 'report',
       title TEXT NOT NULL,
       kind TEXT NOT NULL DEFAULT 'markdown',
       filename TEXT NOT NULL DEFAULT '',
+      ext TEXT NOT NULL DEFAULT '',
+      mime_type TEXT NOT NULL DEFAULT 'text/markdown; charset=utf-8',
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      target_id TEXT NOT NULL DEFAULT 'target-local-default',
+      protocol TEXT NOT NULL DEFAULT 'local',
+      storage_path TEXT NOT NULL DEFAULT '',
+      absolute_path TEXT NOT NULL DEFAULT '',
+      sha256 TEXT NOT NULL DEFAULT '',
+      excerpt TEXT NOT NULL DEFAULT '',
+      label TEXT NOT NULL DEFAULT '',
+      pinned INTEGER NOT NULL DEFAULT 0,
       content TEXT NOT NULL DEFAULT '',
       summary TEXT NOT NULL DEFAULT '',
       exported_note_id TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_agent_chat_art_room ON agent_chat_artifacts(room_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS agent_chat_role_contexts (
+      room_id TEXT NOT NULL,
+      role_id TEXT NOT NULL,
+      compacted_after_msg_id TEXT NOT NULL DEFAULT '',
+      summary_text TEXT NOT NULL DEFAULT '',
+      compact_count INTEGER NOT NULL DEFAULT 0,
+      saved_tokens_total INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (room_id, role_id),
+      FOREIGN KEY (room_id) REFERENCES agent_chat_rooms(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS agent_chat_todos (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL,
+      message_id TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'todo',
+      assignee_role_id TEXT NOT NULL DEFAULT '',
+      assignee_name TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       FOREIGN KEY (room_id) REFERENCES agent_chat_rooms(id) ON DELETE CASCADE
     );
 
-    CREATE INDEX IF NOT EXISTS idx_agent_chat_art_room ON agent_chat_artifacts(room_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_agent_chat_todos_room ON agent_chat_todos(room_id, sort_order ASC, created_at ASC);
+
+    CREATE TABLE IF NOT EXISTS agent_chat_storage_targets (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      protocol TEXT NOT NULL DEFAULT 'local',
+      is_default INTEGER NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      config_json TEXT NOT NULL DEFAULT '{}',
+      last_test_status TEXT NOT NULL DEFAULT '',
+      last_test_message TEXT NOT NULL DEFAULT '',
+      last_tested_at TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS agent_chat_skills (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      command TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT 'general',
+      description TEXT NOT NULL DEFAULT '',
+      instruction TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      role_ids_json TEXT NOT NULL DEFAULT '[]',
+      source TEXT NOT NULL DEFAULT 'custom',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
+
+  // Migrate legacy agent_chat_artifacts table if it had ON DELETE CASCADE on room_id
+  const artTableRow = db.db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agent_chat_artifacts'")
+    .get();
+  if (artTableRow?.sql && /ON\s+DELETE\s+CASCADE/i.test(artTableRow.sql)) {
+    const oldCols = new Set(
+      db.db
+        .prepare('PRAGMA table_info(agent_chat_artifacts)')
+        .all()
+        .map((c) => String(c?.name || '').toLowerCase())
+    );
+    const pick = (col, fallbackSql) => (oldCols.has(col) ? col : fallbackSql);
+    db.db.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      db.db.exec(`
+        BEGIN TRANSACTION;
+        CREATE TABLE agent_chat_artifacts_v2 (
+          id TEXT PRIMARY KEY,
+          room_id TEXT NOT NULL DEFAULT '',
+          room_title TEXT NOT NULL DEFAULT '',
+          room_disbanded INTEGER NOT NULL DEFAULT 0,
+          message_id TEXT NOT NULL DEFAULT '',
+          dsh_task_id TEXT NOT NULL DEFAULT '',
+          role_id TEXT NOT NULL DEFAULT '',
+          role_name TEXT NOT NULL DEFAULT '',
+          source TEXT NOT NULL DEFAULT 'generated',
+          category TEXT NOT NULL DEFAULT 'report',
+          title TEXT NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'markdown',
+          filename TEXT NOT NULL DEFAULT '',
+          ext TEXT NOT NULL DEFAULT '',
+          mime_type TEXT NOT NULL DEFAULT 'text/markdown; charset=utf-8',
+          size_bytes INTEGER NOT NULL DEFAULT 0,
+          target_id TEXT NOT NULL DEFAULT 'target-local-default',
+          protocol TEXT NOT NULL DEFAULT 'local',
+          storage_path TEXT NOT NULL DEFAULT '',
+          absolute_path TEXT NOT NULL DEFAULT '',
+          sha256 TEXT NOT NULL DEFAULT '',
+          excerpt TEXT NOT NULL DEFAULT '',
+          label TEXT NOT NULL DEFAULT '',
+          pinned INTEGER NOT NULL DEFAULT 0,
+          content TEXT NOT NULL DEFAULT '',
+          summary TEXT NOT NULL DEFAULT '',
+          exported_note_id TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        INSERT INTO agent_chat_artifacts_v2 (
+          id, room_id, room_title, room_disbanded, message_id, dsh_task_id, role_id, role_name,
+          source, category, title, kind, filename, ext, mime_type, size_bytes, target_id, protocol,
+          storage_path, absolute_path, sha256, excerpt, label, pinned, content, summary, exported_note_id,
+          created_at, updated_at
+        )
+        SELECT
+          id,
+          ${pick('room_id', "''")},
+          ${pick('room_title', "''")},
+          ${pick('room_disbanded', '0')},
+          ${pick('message_id', "''")},
+          ${pick('dsh_task_id', "''")},
+          ${pick('role_id', "''")},
+          ${pick('role_name', "''")},
+          ${pick('source', "'generated'")},
+          ${pick('category', "'report'")},
+          title,
+          ${pick('kind', "'markdown'")},
+          ${pick('filename', "''")},
+          ${pick('ext', "''")},
+          ${pick('mime_type', "'text/markdown; charset=utf-8'")},
+          ${pick('size_bytes', '0')},
+          ${pick('target_id', "'target-local-default'")},
+          ${pick('protocol', "'local'")},
+          ${pick('storage_path', "''")},
+          ${pick('absolute_path', "''")},
+          ${pick('sha256', "''")},
+          ${pick('excerpt', "''")},
+          ${pick('label', "''")},
+          ${pick('pinned', '0')},
+          ${pick('content', "''")},
+          ${pick('summary', "''")},
+          ${pick('exported_note_id', "''")},
+          created_at,
+          updated_at
+        FROM agent_chat_artifacts;
+        DROP TABLE agent_chat_artifacts;
+        ALTER TABLE agent_chat_artifacts_v2 RENAME TO agent_chat_artifacts;
+        CREATE INDEX IF NOT EXISTS idx_agent_chat_art_room ON agent_chat_artifacts(room_id, created_at DESC);
+        COMMIT;
+      `);
+    } catch (err) {
+      try {
+        db.db.exec('ROLLBACK;');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    } finally {
+      db.db.exec('PRAGMA foreign_keys = ON;');
+    }
+  } else {
+    // Ensure any newer columns exist on non-cascade agent_chat_artifacts
+    const existingArtCols = new Set(
+      db.db
+        .prepare('PRAGMA table_info(agent_chat_artifacts)')
+        .all()
+        .map((c) => String(c?.name || '').toLowerCase())
+    );
+    const artColMigrations = [
+      ['room_title', "ALTER TABLE agent_chat_artifacts ADD COLUMN room_title TEXT NOT NULL DEFAULT ''"],
+      ['room_disbanded', 'ALTER TABLE agent_chat_artifacts ADD COLUMN room_disbanded INTEGER NOT NULL DEFAULT 0'],
+      ['role_name', "ALTER TABLE agent_chat_artifacts ADD COLUMN role_name TEXT NOT NULL DEFAULT ''"],
+      ['source', "ALTER TABLE agent_chat_artifacts ADD COLUMN source TEXT NOT NULL DEFAULT 'generated'"],
+      ['category', "ALTER TABLE agent_chat_artifacts ADD COLUMN category TEXT NOT NULL DEFAULT 'report'"],
+      ['ext', "ALTER TABLE agent_chat_artifacts ADD COLUMN ext TEXT NOT NULL DEFAULT ''"],
+      ['mime_type', "ALTER TABLE agent_chat_artifacts ADD COLUMN mime_type TEXT NOT NULL DEFAULT 'text/markdown; charset=utf-8'"],
+      ['size_bytes', 'ALTER TABLE agent_chat_artifacts ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0'],
+      ['target_id', "ALTER TABLE agent_chat_artifacts ADD COLUMN target_id TEXT NOT NULL DEFAULT 'target-local-default'"],
+      ['protocol', "ALTER TABLE agent_chat_artifacts ADD COLUMN protocol TEXT NOT NULL DEFAULT 'local'"],
+      ['storage_path', "ALTER TABLE agent_chat_artifacts ADD COLUMN storage_path TEXT NOT NULL DEFAULT ''"],
+      ['absolute_path', "ALTER TABLE agent_chat_artifacts ADD COLUMN absolute_path TEXT NOT NULL DEFAULT ''"],
+      ['sha256', "ALTER TABLE agent_chat_artifacts ADD COLUMN sha256 TEXT NOT NULL DEFAULT ''"],
+      ['excerpt', "ALTER TABLE agent_chat_artifacts ADD COLUMN excerpt TEXT NOT NULL DEFAULT ''"],
+      ['label', "ALTER TABLE agent_chat_artifacts ADD COLUMN label TEXT NOT NULL DEFAULT ''"],
+      ['pinned', 'ALTER TABLE agent_chat_artifacts ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0'],
+    ];
+    for (const [colName, ddl] of artColMigrations) {
+      if (!existingArtCols.has(colName)) {
+        db.db.exec(ddl);
+      }
+    }
+  }
 
   // Smooth online ALTER TABLE migration for existing SQLite databases
   const existingRoomCols = new Set(
@@ -397,9 +635,33 @@ export function ensureAgentChatSchema(db) {
       ts
     );
 
+  const defaultArtifactsRoot = getDefaultArtifactsRoot(db);
+  db.db
+    .prepare(`
+      INSERT OR IGNORE INTO agent_chat_storage_targets (
+        id, name, protocol, is_default, enabled, config_json,
+        last_test_status, last_test_message, last_tested_at, created_at, updated_at
+      ) VALUES (?, ?, 'local', 1, 1, ?, '', '', '', ?, ?)
+    `)
+    .run(
+      DEFAULT_STORAGE_TARGET_ID,
+      '本机默认产物库',
+      JSON.stringify({ rootDir: defaultArtifactsRoot }),
+      ts,
+      ts
+    );
+
+  const existingArtifactRules = readAgentChatConfigValue(db, 'artifact_rules');
+  if (!existingArtifactRules) {
+    db.db
+      .prepare('INSERT OR IGNORE INTO agent_chat_config (key, value, updated_at) VALUES (?, ?, ?)')
+      .run('artifact_rules', JSON.stringify(DEFAULT_ARTIFACT_RULES), ts);
+  }
+
+  const defaultChannelSeeded = readAgentChatConfigValue(db, 'default_channel_seeded');
   const channelCount =
     db.db.prepare("SELECT COUNT(*) AS cnt FROM agent_chat_rooms WHERE kind = 'channel'").get()?.cnt || 0;
-  if (channelCount === 0) {
+  if (channelCount === 0 && defaultChannelSeeded !== '1') {
     const allRoleIds = BUILTIN_DSH_ROLES.map((r) => r.id);
     db.db
       .prepare(`
@@ -435,6 +697,9 @@ export function ensureAgentChatSchema(db) {
         ts,
         ts
       );
+    db.db
+      .prepare('INSERT OR REPLACE INTO agent_chat_config (key, value, updated_at) VALUES (?, ?, ?)')
+      .run('default_channel_seeded', '1', ts);
   }
 
   initializedDbs.add(db.db);
@@ -466,7 +731,7 @@ function mapRoomRow(row) {
     dividerMsgId: row.divider_msg_id || '',
     dshConversationId: row.dsh_conversation_id || '',
     pinned: Boolean(row.pinned),
-    kind: row.kind === 'assistant' ? 'assistant' : 'channel',
+    kind: row.kind === 'assistant' ? 'assistant' : row.kind === 'dm' ? 'dm' : 'channel',
     origin: row.origin || 'manual',
     parentRoomId: row.parent_room_id || '',
     spawnedByMsgId: row.spawned_by_msg_id || '',
@@ -533,6 +798,10 @@ function mapMessageRow(row) {
       meta?.spawnedChannel && typeof meta.spawnedChannel === 'object' ? meta.spawnedChannel : null,
     mutatedViews: Array.isArray(meta?.mutatedViews) ? meta.mutatedViews : [],
     panelCards: Array.isArray(meta?.panelCards) ? meta.panelCards : [],
+    uiBlocks: Array.isArray(meta?.uiBlocks) ? meta.uiBlocks : [],
+    attachments: Array.isArray(meta?.attachments) ? meta.attachments : [],
+    artifacts: Array.isArray(meta?.artifacts) ? meta.artifacts : [],
+    todos: Array.isArray(meta?.todos) ? meta.todos : [],
     pageContext: meta?.pageContext && typeof meta.pageContext === 'object' ? meta.pageContext : null,
     modelUsed,
     thoughtLevel,
@@ -546,20 +815,102 @@ function mapMessageRow(row) {
   };
 }
 
-function mapArtifactRow(row) {
+function getDefaultArtifactsRoot(db) {
+  const dataDir = String(db?.config?.dataDir || '').trim() || path.resolve(process.cwd(), 'data');
+  return path.join(path.resolve(dataDir), 'artifacts');
+}
+
+function mapArtifactRow(row, fallbackRoomName = '') {
+  if (!row) return null;
+  const contentUrl = `/api/agent-chat/artifacts/${encodeURIComponent(row.id)}/content`;
+  const rawRoomTitle = String(row.room_title || fallbackRoomName || '').trim();
+  const roomTitle = rawRoomTitle || (row.room_id === ASSISTANT_ROOM_ID ? '主助理 · 小黑' : '');
+  const cleanStoredLabel = String(row.label || '').replace(/^(?:🖼️|📄)\s*/u, '').trim();
+  const fallbackLabel = String(row.filename || row.title || '文件').trim();
+  return {
+    id: row.id,
+    roomId: row.room_id || '',
+    roomTitle,
+    roomName: roomTitle,
+    roomDisbanded: Boolean(row.room_disbanded),
+    messageId: row.message_id || '',
+    dshTaskId: row.dsh_task_id || '',
+    roleId: row.role_id || '',
+    roleName: row.role_name || '',
+    source: row.source || 'generated',
+    category: row.category || 'report',
+    title: row.title,
+    kind: row.kind || 'markdown',
+    filename: row.filename || '',
+    ext: row.ext || extractExtFromFilename(row.filename || ''),
+    mimeType: row.mime_type || 'text/markdown; charset=utf-8',
+    sizeBytes: Number(row.size_bytes || 0),
+    targetId: row.target_id || DEFAULT_STORAGE_TARGET_ID,
+    protocol: row.protocol || 'local',
+    storagePath: row.storage_path || '',
+    absolutePath: row.absolute_path || '',
+    sha256: row.sha256 || '',
+    excerpt: row.excerpt || '',
+    label: cleanStoredLabel || fallbackLabel,
+    pinned: Boolean(row.pinned),
+    content: row.content || '',
+    summary: row.summary || '',
+    exportedNoteId: row.exported_note_id || '',
+    previewUrl: contentUrl,
+    downloadUrl: `${contentUrl}?download=1`,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapTodoRow(row) {
   if (!row) return null;
   return {
     id: row.id,
     roomId: row.room_id,
     messageId: row.message_id || '',
-    dshTaskId: row.dsh_task_id || '',
-    roleId: row.role_id || '',
     title: row.title,
-    kind: row.kind || 'markdown',
-    filename: row.filename || '',
-    content: row.content || '',
-    summary: row.summary || '',
-    exportedNoteId: row.exported_note_id || '',
+    status: VALID_TODO_STATUSES.has(row.status) ? row.status : 'todo',
+    assigneeRoleId: row.assignee_role_id || '',
+    assigneeName: row.assignee_name || '',
+    sortOrder: Number(row.sort_order || 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapStorageTargetRow(row, { includeSecrets = false } = {}) {
+  if (!row) return null;
+  const rawConfig = parseJsonSafe(row.config_json, {});
+  const { config: maskedConfig, hasSecret } = maskTargetConfig(rawConfig);
+  return {
+    id: row.id,
+    name: row.name,
+    protocol: row.protocol || 'local',
+    isDefault: Boolean(row.is_default),
+    enabled: row.enabled !== 0,
+    config: includeSecrets ? rawConfig : maskedConfig,
+    hasSecret,
+    lastTestStatus: row.last_test_status || '',
+    lastTestMessage: row.last_test_message || '',
+    lastTestedAt: row.last_tested_at || '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapSkillRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    command: row.command || '',
+    category: row.category || 'general',
+    description: row.description || '',
+    instruction: row.instruction || '',
+    enabled: row.enabled !== 0,
+    roleIds: parseJsonSafe(row.role_ids_json, []),
+    source: row.source || 'custom',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -1077,11 +1428,447 @@ export function sanitizePageContext(raw) {
   };
 }
 
+function getRoleContextRow(db, roomId, roleId) {
+  if (!db?.db || !roomId || !roleId) return null;
+  try {
+    return (
+      db.db
+        .prepare('SELECT * FROM agent_chat_role_contexts WHERE room_id = ? AND role_id = ?')
+        .get(roomId, roleId) || null
+    );
+  } catch {
+    return null;
+  }
+}
+
+function getRoomRoleContextsMap(db, roomId) {
+  const map = new Map();
+  if (!db?.db || !roomId) return map;
+  try {
+    const rows = db.db
+      .prepare('SELECT * FROM agent_chat_role_contexts WHERE room_id = ?')
+      .all(roomId);
+    for (const row of rows) {
+      if (row?.role_id) map.set(row.role_id, row);
+    }
+  } catch {
+    // Table may not be initialized in standalone pure-function tests
+  }
+  return map;
+}
+
+function upsertRoleContextRow(
+  db,
+  {
+    roomId,
+    roleId,
+    compactedAfterMsgId = '',
+    summaryText = '',
+    compactCount = 0,
+    savedTokensTotal = 0,
+    updatedAt = nowIso(),
+  }
+) {
+  if (!db?.db || !roomId || !roleId) return null;
+  db.db
+    .prepare(`
+      INSERT INTO agent_chat_role_contexts (
+        room_id, role_id, compacted_after_msg_id, summary_text,
+        compact_count, saved_tokens_total, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(room_id, role_id) DO UPDATE SET
+        compacted_after_msg_id = excluded.compacted_after_msg_id,
+        summary_text = excluded.summary_text,
+        compact_count = excluded.compact_count,
+        saved_tokens_total = excluded.saved_tokens_total,
+        updated_at = excluded.updated_at
+    `)
+    .run(
+      roomId,
+      roleId,
+      String(compactedAfterMsgId || ''),
+      String(summaryText || ''),
+      toNonNegInt(compactCount),
+      toNonNegInt(savedTokensTotal),
+      updatedAt
+    );
+  return getRoleContextRow(db, roomId, roleId);
+}
+
+function getActiveSegmentForCut(messages = [], explicitDividerId = '', compactedAfterMsgId = '') {
+  const { divider, segment: dividerSegment } = getActiveSegmentAfterLastDivider(
+    messages,
+    explicitDividerId
+  );
+  const dividerIdx = divider ? messages.findIndex((m) => m.id === divider.id) : -1;
+  const cleanCompactedId = String(compactedAfterMsgId || '').trim();
+  const compactedIdx = cleanCompactedId
+    ? messages.findIndex((m) => m.id === cleanCompactedId)
+    : -1;
+  if (compactedIdx > dividerIdx) {
+    return {
+      divider,
+      dividerIdx,
+      compactedIdx,
+      effectiveCutIdx: compactedIdx,
+      compactedSupersedesDivider: true,
+      segment: messages
+        .slice(compactedIdx + 1)
+        .filter((m) => (m.senderType ?? m.sender_type) !== 'divider'),
+    };
+  }
+  return {
+    divider,
+    dividerIdx,
+    compactedIdx,
+    effectiveCutIdx: dividerIdx,
+    compactedSupersedesDivider: false,
+    segment: dividerSegment,
+  };
+}
+
+function extractMessageUsageCacheStats(msg) {
+  const usage =
+    msg?.usage && typeof msg.usage === 'object'
+      ? msg.usage
+      : parseJsonSafe(msg?.usage_json, null);
+  if (!usage || typeof usage !== 'object') {
+    return { inputTokens: 0, cachedTokens: 0 };
+  }
+  const inputTokens = toNonNegInt(
+    usage.inputTokens ??
+      usage.prompt_tokens ??
+      usage.input_tokens ??
+      usage.cacheEligibleInputTokens
+  );
+  const rawCached = toNonNegInt(
+    usage.cachedTokens ??
+      usage.cacheReadTokens ??
+      usage.cache_read_tokens ??
+      usage.cache_read_input_tokens ??
+      usage.prompt_tokens_details?.cached_tokens ??
+      usage.input_tokens_details?.cached_tokens
+  );
+  const cachedTokens = inputTokens > 0 ? Math.min(inputTokens, rawCached) : rawCached;
+  return { inputTokens, cachedTokens };
+}
+
+function estimateRoleSystemTokens(role, roleId, room = {}) {
+  const roleName = resolveDisplaySenderName(role || { id: roleId, name: roleId }, room);
+  const parts = [
+    `[角色人设] ${roleName}(${roleId})`,
+    role?.desc ? `简介：${role.desc}` : '',
+    role?.definition ? `职责与规则：${role.definition}` : '',
+    room?.name ? `频道：${room.name}` : '',
+  ].filter(Boolean);
+  return estimateTokens(parts.join('\n'));
+}
+
+function collectRoleRelatedMessages(segment = [], roleId = '', roleList = [], room = {}) {
+  if (!Array.isArray(segment) || segment.length === 0 || !roleId) {
+    return { relatedMessages: [], totalRoleTurns: 0 };
+  }
+  const turns = [];
+  let currentTurn = null;
+  for (const m of segment) {
+    const sType = m.senderType ?? m.sender_type;
+    if (sType === 'divider') continue;
+    if (sType === 'user') {
+      currentTurn = { userMsg: m, agentMsgs: [] };
+      turns.push(currentTurn);
+    } else if (sType === 'agent') {
+      if (!currentTurn) {
+        currentTurn = { userMsg: null, agentMsgs: [] };
+        turns.push(currentTurn);
+      }
+      currentTurn.agentMsgs.push(m);
+    }
+  }
+
+  const roomDefaultRoleId = String(room.defaultRoleId ?? room.default_role_id ?? '').trim();
+  const roomLastActiveRoleId = String(room.lastActiveRoleId ?? room.last_active_role_id ?? '').trim();
+  const isSoloRoom =
+    (room.kind === 'dm' || room.kind === 'assistant') && roleId === roomDefaultRoleId;
+
+  const matchedTurns = [];
+  for (const turn of turns) {
+    const { userMsg, agentMsgs } = turn;
+    const agentMsgsForRole = agentMsgs.filter((m) => (m.roleId ?? m.role_id) === roleId);
+    const mentionedInUser = userMsg
+      ? extractExplicitMentions(userMsg.content, roleList).includes(roleId)
+      : false;
+    const userTargetedRole = userMsg ? (userMsg.roleId ?? userMsg.role_id) === roleId : false;
+
+    if (agentMsgsForRole.length > 0) {
+      const items = [];
+      if (userMsg) items.push(userMsg);
+      items.push(...agentMsgsForRole);
+      matchedTurns.push(items);
+    } else if (agentMsgs.length === 0 && userMsg) {
+      if (
+        mentionedInUser ||
+        userTargetedRole ||
+        isSoloRoom ||
+        roleId === (roomLastActiveRoleId || roomDefaultRoleId)
+      ) {
+        matchedTurns.push([userMsg]);
+      }
+    } else if (mentionedInUser && userMsg) {
+      matchedTurns.push([userMsg]);
+    }
+  }
+
+  const totalRoleTurns = matchedTurns.length;
+  const relatedMessages = [];
+  for (let tIdx = 0; tIdx < totalRoleTurns; tIdx++) {
+    const turnsFromEnd = Math.max(1, totalRoleTurns - tIdx);
+    for (const m of matchedTurns[tIdx]) {
+      relatedMessages.push({ msg: m, turnsFromEnd });
+    }
+  }
+  return { relatedMessages, totalRoleTurns };
+}
+
+function estimateRoleToolTokens(relatedMessages = []) {
+  let toolTokens = 0;
+  for (const { msg, turnsFromEnd } of relatedMessages) {
+    const rawTraces = Array.isArray(msg.traces) ? msg.traces : parseJsonSafe(msg.traces_json, []);
+    for (let tIdx = 0; tIdx < rawTraces.length; tIdx++) {
+      const tr = rawTraces[tIdx] || {};
+      const traceId = tr.id || `${msg.id}-t${tIdx + 1}`;
+      const toolName = tr.tool || tr.name || 'tool';
+      const rawOutput = String(tr.output ?? tr.detail ?? tr.content ?? '');
+      if (!rawOutput) continue;
+      if (turnsFromEnd > 3) {
+        toolTokens += estimateTokens(`[已调用 ${toolName}，详见 trace:${traceId}]`);
+      } else if (turnsFromEnd >= 2) {
+        toolTokens += estimateTokens(softTrimText(rawOutput, 90, 90).text);
+      } else {
+        toolTokens += estimateTokens(rawOutput);
+      }
+    }
+  }
+  return toolTokens;
+}
+
+function buildRoleCompactedSummary({
+  existingSummary = '',
+  relatedMessages = [],
+  roleName = '',
+  dialogueAndToolTokens = 0,
+} = {}) {
+  const userPoints = [];
+  const agentConclusions = [];
+  const toolNotes = [];
+  const seenTools = new Set();
+
+  for (const { msg } of relatedMessages) {
+    const sType = msg.senderType ?? msg.sender_type;
+    const cleanText = stripMentionsAndBoilerplate(msg.content || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (sType === 'user') {
+      if (cleanText) userPoints.push(cleanText.slice(0, 64));
+    } else if (sType === 'agent') {
+      if (cleanText) agentConclusions.push(cleanText.slice(0, 96));
+      const rawTraces = Array.isArray(msg.traces) ? msg.traces : parseJsonSafe(msg.traces_json, []);
+      for (const tr of rawTraces) {
+        const toolName = String(tr?.tool || tr?.name || '').trim();
+        if (toolName && !seenTools.has(toolName)) {
+          seenTools.add(toolName);
+          const snippet = String(tr?.output ?? tr?.detail ?? '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 36);
+          toolNotes.push(snippet ? `${toolName}(${snippet})` : toolName);
+        }
+      }
+    }
+  }
+
+  const sections = [];
+  const prevSummary = String(existingSummary || '').trim();
+  if (prevSummary) {
+    sections.push(`历史冻结：${truncateToTokens(prevSummary, 110)}`);
+  }
+  if (userPoints.length > 0) {
+    sections.push(`诉求：${userPoints.slice(-2).join('；')}`);
+  }
+  if (agentConclusions.length > 0) {
+    sections.push(`结论：${agentConclusions.slice(-1)[0]}`);
+  }
+  if (toolNotes.length > 0) {
+    sections.push(`工具：${toolNotes.slice(-3).join('、')}`);
+  }
+
+  const rawSummary =
+    sections.length > 0
+      ? sections.join(' | ')
+      : `${roleName || '角色'}已完成历史上下文归档`;
+
+  // Hard cap <= 320 tokens, and ensure compacting a small/medium segment actually saves tokens
+  const dynamicCap =
+    !prevSummary && dialogueAndToolTokens > 0
+      ? Math.min(320, Math.max(18, Math.floor(dialogueAndToolTokens * 0.45)))
+      : 320;
+  return truncateToTokens(rawSummary, dynamicCap);
+}
+
+export function computeRoleContexts({
+  db = null,
+  room = {},
+  messages = [],
+  roles = [],
+  roleContextMap = null,
+} = {}) {
+  const budgetTokens = clampInt(
+    room.contextBudgetTokens ?? room.context_budget_tokens,
+    12000,
+    200,
+    128000
+  );
+  const explicitDividerId = room.dividerMsgId ?? room.divider_msg_id ?? '';
+  const roleList = Array.isArray(roles) && roles.length > 0 ? roles : BUILTIN_DSH_ROLES;
+  const roleById = new Map(roleList.map((r) => [r.id, r]));
+  const ctxMap =
+    roleContextMap instanceof Map ? roleContextMap : getRoomRoleContextsMap(db, room.id);
+
+  // Gather candidate roleIds: room members + defaultRoleId + any role that spoke in this room
+  const roleIdSet = new Set();
+  const memberIds = Array.isArray(room.memberRoleIds)
+    ? room.memberRoleIds
+    : Array.isArray(room.members)
+      ? room.members
+      : [];
+  for (const id of memberIds) {
+    const clean = String(id || '').trim();
+    if (clean) roleIdSet.add(clean);
+  }
+  const defaultRoleId = String(room.defaultRoleId ?? room.default_role_id ?? '').trim();
+  if (defaultRoleId) roleIdSet.add(defaultRoleId);
+
+  // Accumulate prompt cache & input token usage across the room and per role
+  let totalInputTokens = 0;
+  let totalCachedTokens = 0;
+  const usageByRole = new Map();
+
+  for (const m of Array.isArray(messages) ? messages : []) {
+    const sType = m.senderType ?? m.sender_type;
+    if (sType !== 'agent') continue;
+    const rid = String(m.roleId ?? m.role_id ?? '').trim();
+    if (rid) roleIdSet.add(rid);
+    const { inputTokens, cachedTokens } = extractMessageUsageCacheStats(m);
+    if (inputTokens > 0 || cachedTokens > 0) {
+      totalInputTokens += inputTokens;
+      totalCachedTokens += cachedTokens;
+      if (rid) {
+        const prev = usageByRole.get(rid) || { inputTokens: 0, cachedTokens: 0 };
+        prev.inputTokens += inputTokens;
+        prev.cachedTokens += cachedTokens;
+        usageByRole.set(rid, prev);
+      }
+    }
+  }
+
+  const roleContexts = [];
+  for (const roleId of roleIdSet) {
+    const roleObj = roleById.get(roleId) || BUILTIN_DSH_ROLES.find((r) => r.id === roleId) || null;
+    const roleName = resolveDisplaySenderName(roleObj || { id: roleId, name: roleId }, room);
+    const avatar = roleObj?.avatar || '';
+    const ctxRow = ctxMap.get(roleId) || null;
+    const compactedAfterMsgId = String(
+      ctxRow?.compacted_after_msg_id ?? ctxRow?.compactedAfterMsgId ?? ''
+    ).trim();
+    const summaryText = String(ctxRow?.summary_text ?? ctxRow?.summaryText ?? '').trim();
+    const compactCount = toNonNegInt(ctxRow?.compact_count ?? ctxRow?.compactCount);
+    const savedTokensTotal = toNonNegInt(
+      ctxRow?.saved_tokens_total ?? ctxRow?.savedTokensTotal
+    );
+    const lastCompactedAt =
+      compactCount > 0 ? String(ctxRow?.updated_at ?? ctxRow?.updatedAt ?? '') : '';
+
+    const { segment } = getActiveSegmentForCut(messages, explicitDividerId, compactedAfterMsgId);
+    const { relatedMessages } = collectRoleRelatedMessages(segment, roleId, roleList, room);
+
+    const systemTokens = estimateRoleSystemTokens(roleObj, roleId, room);
+    const summaryTokens = summaryText ? estimateTokens(summaryText) : 0;
+    let dialogueTokens = 0;
+    for (const { msg } of relatedMessages) {
+      dialogueTokens += estimateTokens(msg.content || '');
+    }
+    const toolTokens = estimateRoleToolTokens(relatedMessages);
+    const usedTokens = systemTokens + summaryTokens + dialogueTokens + toolTokens;
+    const pct =
+      budgetTokens > 0 ? Math.min(100, Math.round((usedTokens / budgetTokens) * 100)) : 0;
+    const activeMessageCount = relatedMessages.length;
+    const canCompact = activeMessageCount > 0 || toolTokens > 0;
+
+    const roleUsage = usageByRole.get(roleId) || { inputTokens: 0, cachedTokens: 0 };
+    const roleCacheHitRate =
+      roleUsage.inputTokens > 0
+        ? Math.min(100, Math.round((roleUsage.cachedTokens / roleUsage.inputTokens) * 100))
+        : null;
+
+    roleContexts.push({
+      roleId,
+      roleName,
+      avatar,
+      usedTokens,
+      budgetTokens,
+      pct,
+      systemTokens,
+      summaryTokens,
+      dialogueTokens,
+      toolTokens,
+      activeMessageCount,
+      canCompact,
+      compactCount,
+      savedTokensTotal,
+      lastCompactedAt,
+      summaryExcerpt: summaryText.slice(0, 100),
+      cachedTokens: roleUsage.cachedTokens,
+      inputTokens: roleUsage.inputTokens,
+      cacheHitRate: roleCacheHitRate,
+    });
+  }
+
+  roleContexts.sort(
+    (a, b) =>
+      b.usedTokens - a.usedTokens ||
+      b.activeMessageCount - a.activeMessageCount ||
+      a.roleId.localeCompare(b.roleId)
+  );
+
+  const cacheHitRate =
+    totalInputTokens > 0
+      ? Math.min(100, Math.round((totalCachedTokens / totalInputTokens) * 100))
+      : null;
+
+  return {
+    cacheHitRate,
+    cachedTokens: totalCachedTokens,
+    inputTokens: totalInputTokens,
+    roleContexts,
+  };
+}
+
+function enrichContextStatsWithRoles(contextStats, { db, room, messages, roles }) {
+  const roleMetrics = computeRoleContexts({ db, room, messages, roles });
+  return {
+    ...contextStats,
+    cacheHitRate: roleMetrics.cacheHitRate,
+    cachedTokens: roleMetrics.cachedTokens,
+    inputTokens: roleMetrics.inputTokens,
+    roleContexts: roleMetrics.roleContexts,
+  };
+}
+
 export function assembleRoomContext({
   room = {},
   messages = [],
   roles = [],
   targetRoleId = '',
+  roleContextRow = null,
   currentQuery = '',
   replyToMsgId = '',
   pageContext = null,
@@ -1102,10 +1889,20 @@ export function assembleRoomContext({
   );
   const defaultRoleId = room.defaultRoleId ?? room.default_role_id ?? 'developer';
   const explicitDividerId = room.dividerMsgId ?? room.divider_msg_id ?? '';
+  const compactedAfterMsgId = String(
+    roleContextRow?.compacted_after_msg_id ?? roleContextRow?.compactedAfterMsgId ?? ''
+  ).trim();
+  const roleSummaryRaw = String(
+    roleContextRow?.summary_text ?? roleContextRow?.summaryText ?? ''
+  ).trim();
   const roleList = Array.isArray(roles) && roles.length > 0 ? roles : BUILTIN_DSH_ROLES;
   const roleById = new Map(roleList.map((r) => [r.id, r]));
 
-  const { divider, segment } = getActiveSegmentAfterLastDivider(messages, explicitDividerId);
+  const { divider, segment, compactedSupersedesDivider } = getActiveSegmentForCut(
+    messages,
+    explicitDividerId,
+    compactedAfterMsgId
+  );
   const segmentIdSet = new Set(segment.map((m) => m.id));
 
   // Auto-detect latest user message context when caller did not pass explicit parameters
@@ -1233,9 +2030,47 @@ export function assembleRoomContext({
   );
   let usedTokens = estimateTokens(layer1Text);
 
+  // Layer 1s: Role-bound Skills (auto-injected when targetRole has enabled skills)
+  let roleSkillsText = '';
+  const activeRoleForSkills = roleById.get(effectiveTargetRoleId || defaultRoleId) || null;
+  const boundRoleSkills = Array.isArray(activeRoleForSkills?.skills)
+    ? activeRoleForSkills.skills.filter((sk) => sk && sk.enabled !== false && (sk.instruction || sk.description || sk.name))
+    : [];
+  if (boundRoleSkills.length > 0) {
+    const skillLines = boundRoleSkills.slice(0, 10).map((sk, idx) => {
+      const head = `${idx + 1}. ${sk.name}${sk.command ? ` (${sk.command})` : ''}${sk.description ? ` — ${sk.description}` : ''}`;
+      const body = String(sk.instruction || '').trim();
+      return body ? `${head}\n   指令：${body}` : head;
+    });
+    const candidateSkills = truncateToTokens(
+      `[角色已装配技能 Skills — 无需用户手动触发，命中场景时自主遵循]\n${skillLines.join('\n')}`,
+      Math.max(80, Math.floor(budgetTokens * 0.2))
+    );
+    const skillTok = estimateTokens(candidateSkills);
+    if (usedTokens + skillTok <= budgetTokens) {
+      roleSkillsText = candidateSkills;
+      usedTokens += skillTok;
+    }
+  }
+
+  const skipPageContextForChitchat = isCasualGreetingOrChitchat(currentQuery);
+
+  // Layer 1g: Generative UI declarative rendering specification (auto-injected when not chitchat and budget allows)
+  let genUiPromptText = '';
+  if (!skipPageContextForChitchat && budgetTokens >= 800) {
+    const candidateGenUi = truncateToTokens(
+      GEN_UI_SYSTEM_PROMPT,
+      Math.max(240, Math.floor(budgetTokens * 0.16))
+    );
+    const genUiTok = estimateTokens(candidateGenUi);
+    if (usedTokens + genUiTok <= budgetTokens) {
+      genUiPromptText = candidateGenUi;
+      usedTokens += genUiTok;
+    }
+  }
+
   // Layer 1a: Active Page Context Snapshot (when Copilot pageContext is enabled & not casual chitchat)
   let pageContextText = '';
-  const skipPageContextForChitchat = isCasualGreetingOrChitchat(currentQuery);
   const activePageCtx =
     !skipPageContextForChitchat &&
     pageContext &&
@@ -1286,15 +2121,22 @@ export function assembleRoomContext({
     }
   }
 
-  // Layer 2: Divider summary (if present)
+  // Layer 2: Divider summary + per-role frozen summary (if present)
   const dividerMeta = divider ? (divider.meta ?? parseJsonSafe(divider.meta_json, {})) : {};
   const dividerSummaryRaw = divider
     ? dividerMeta?.summary || divider.content || ''
     : '';
-  const layer2Text = dividerSummaryRaw
+  const layer2Parts = [];
+  if (dividerSummaryRaw && (!roleSummaryRaw || !compactedSupersedesDivider)) {
+    layer2Parts.push(`[话题分界摘要] ${dividerSummaryRaw}`);
+  }
+  if (roleSummaryRaw) {
+    layer2Parts.push(`[角色冻结摘要] ${roleSummaryRaw}`);
+  }
+  const layer2Text = layer2Parts.length > 0
     ? truncateToTokens(
-        `[话题分界摘要] ${dividerSummaryRaw}`,
-        Math.max(30, Math.floor(budgetTokens * 0.12))
+        layer2Parts.join('\n'),
+        Math.max(roleSummaryRaw ? 60 : 30, Math.floor(budgetTokens * (roleSummaryRaw ? 0.16 : 0.12)))
       )
     : '';
   if (layer2Text && usedTokens + estimateTokens(layer2Text) <= budgetTokens) {
@@ -1469,6 +2311,8 @@ export function assembleRoomContext({
 
   const promptSections = [
     layer1Text,
+    roleSkillsText,
+    genUiPromptText,
     pageContextText,
     quoteAnchorText,
     layer2Text,
@@ -1585,6 +2429,7 @@ export function resolveRouting({
   nowMs = Date.now(),
 } = {}) {
   const isAssistantRoom = (room.kind ?? 'channel') === 'assistant' || room.id === ASSISTANT_ROOM_ID;
+  const isDmRoom = (room.kind ?? 'channel') === 'dm';
   const memberSet = new Set(
     Array.isArray(room.memberRoleIds ?? room.member_role_ids) &&
       (room.memberRoleIds ?? room.member_role_ids).length > 0
@@ -1599,6 +2444,40 @@ export function resolveRouting({
     roleById.has(room.defaultRoleId ?? room.default_role_id)
       ? (room.defaultRoleId ?? room.default_role_id)
       : availableRoles.find((r) => r.id !== 'chief')?.id || availableRoles[0]?.id || 'developer';
+
+  // Priority 0: 1v1 Direct Message (DM) room — 100% locked to room.defaultRoleId
+  if (isDmRoom) {
+    const dmRoleId = String(room.defaultRoleId ?? room.default_role_id ?? '').trim() || fallbackRoleId;
+    const dmRoleObj = roles.find((r) => r.id === dmRoleId) || roleById.get(dmRoleId) || null;
+    let replyQuote = null;
+    if (replyToMsgId && String(replyToMsgId).trim()) {
+      const quoted = messages.find((m) => m.id === replyToMsgId) || null;
+      if (quoted) {
+        replyQuote = {
+          id: quoted.id,
+          sender:
+            quoted.senderName ??
+            quoted.sender_name ??
+            dmRoleObj?.name ??
+            quoted.senderType ??
+            quoted.sender_type ??
+            '消息',
+          excerpt: String(quoted.content || '').replace(/\s+/g, ' ').trim().slice(0, 140),
+          time: quoted.createdAt ?? quoted.created_at ?? '',
+        };
+      }
+    }
+    return {
+      targetRoleIds: [dmRoleId],
+      primaryRoleId: dmRoleId,
+      routeMode: 'direct_dm',
+      reason: 'dm_direct',
+      routeReason: `1v1 专属私聊直达 ${dmRoleObj?.name || dmRoleId}`,
+      replyQuote,
+      useTeam: false,
+      reviewMode: '',
+    };
+  }
 
   const activePageView =
     pageContext && typeof pageContext === 'object' && pageContext.enabled !== false && pageContext.view
@@ -2615,6 +3494,8 @@ async function dispatchRoleMessagesInRoom({
   copilotCtx = null,
   configuredExecMode = 'dsh_acp',
   demoMode = undefined,
+  textAttachmentBlock = '',
+  imageDataUrls = [],
   nowMs = Date.now(),
 }) {
   const agentMessages = [];
@@ -2760,12 +3641,44 @@ async function dispatchRoleMessagesInRoom({
       }
     }
 
-    // Assemble role-targeted context with cross-divider quote anchor + affinity tiering
+    if (textAttachmentBlock) {
+      effectiveUserContent = `${effectiveUserContent}\n\n${textAttachmentBlock}`;
+    }
+
+    // Automation-First: silently auto-compact this role's older context when > 85% budget
+    try {
+      const priorMsgs = existingMessages.filter((m) => m.id !== userMsgId);
+      if (priorMsgs.length > 0) {
+        const preCheck = computeRoleContexts({
+          db,
+          room: updatedRoom,
+          messages: priorMsgs,
+          roles,
+        });
+        const targetRc = preCheck.roleContexts.find((rc) => rc.roleId === targetRoleId);
+        if (targetRc && targetRc.pct > 85 && targetRc.canCompact) {
+          await compactRolesInRoom({
+            db,
+            room: updatedRoom,
+            messages: priorMsgs,
+            roles,
+            roleId: targetRoleId,
+            actor: 'auto-context',
+            auditAction: 'auto_compact_role_context',
+          });
+        }
+      }
+    } catch {
+      // Non-fatal auto-compaction safeguard
+    }
+
+    // Assemble role-targeted context with cross-divider quote anchor + affinity tiering + role compaction + role skills
     const roleContext = assembleRoomContext({
       room: updatedRoom,
       messages: existingMessages,
       roles,
       targetRoleId,
+      roleContextRow: getRoleContextRow(db, roomId, targetRoleId),
       currentQuery: content,
       replyToMsgId,
       pageContext,
@@ -3057,6 +3970,7 @@ async function dispatchRoleMessagesInRoom({
         existingMessages: [...existingMessages],
         promptContext,
         userContent: effectiveUserContent,
+        imageDataUrls,
         selectedModel: effectiveModelUsed,
         thoughtLevel: effectiveThoughtLevel,
         copilotCtx,
@@ -3157,6 +4071,864 @@ function getRoomArtifacts(db, roomId) {
   return rows.map(mapArtifactRow);
 }
 
+function getRoomTodos(db, roomId) {
+  if (!db?.db || !roomId) return [];
+  try {
+    const rows = db.db
+      .prepare('SELECT * FROM agent_chat_todos WHERE room_id = ? ORDER BY sort_order ASC, created_at ASC, rowid ASC')
+      .all(roomId);
+    return rows.map(mapTodoRow);
+  } catch {
+    return [];
+  }
+}
+
+const FORBIDDEN_TOOL_TODO_RE =
+  /\b(?:dispatch|context_loader|mcp_read_snapshot|workspace_analyzer|model_gateway_chat|model_gateway_error|acp_tool|shell_exec|channel_spawn|interrupt_merge|egm_review|read_file|write_file|edit_file|run_command|local_acp)\b/i;
+
+export function extractTodosFromReply(content = '', { isChitchat = false, roleId = '', roleName = '' } = {}) {
+  if (isChitchat) return [];
+  const text = String(content || '');
+  if (!text.trim() || text.trim().length < 16) return [];
+
+  const extracted = [];
+  const seen = new Set();
+  const checkboxRe = /^\s*(?:[-*+]|\d+[.)])\s*\[([ xX\-~])\]\s+(.+)$/gm;
+  let match;
+  while ((match = checkboxRe.exec(text)) !== null) {
+    const marker = String(match[1] || ' ').toLowerCase();
+    const rawTitle = String(match[2] || '')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (rawTitle.length < 3 || rawTitle.length > 160) continue;
+    if (FORBIDDEN_TOOL_TODO_RE.test(rawTitle)) continue;
+    const normKey = rawTitle.toLowerCase();
+    if (seen.has(normKey)) continue;
+    seen.add(normKey);
+    const status =
+      marker === 'x' ? 'done' : marker === '-' || marker === '~' ? 'in_progress' : 'todo';
+    extracted.push({
+      title: rawTitle,
+      status,
+      assigneeRoleId: roleId || '',
+      assigneeName: roleName || '',
+    });
+    if (extracted.length >= 16) break;
+  }
+  return extracted;
+}
+
+function syncExtractedTodosForMessage(
+  db,
+  { roomId, messageId = '', content = '', isChitchat = false, roleId = '', roleName = '' } = {}
+) {
+  if (!db?.db || !roomId || isChitchat) return [];
+  const items = extractTodosFromReply(content, { isChitchat, roleId, roleName });
+  const ts = nowIso();
+  const saved = [];
+
+  if (items.length > 0) {
+    const existingRows = db.db
+      .prepare('SELECT * FROM agent_chat_todos WHERE room_id = ? ORDER BY sort_order ASC, created_at ASC')
+      .all(roomId);
+    const byNormTitle = new Map(existingRows.map((r) => [String(r.title || '').trim().toLowerCase(), r]));
+    let nextSort = existingRows.reduce((m, r) => Math.max(m, Number(r.sort_order || 0)), -1) + 1;
+
+    for (const item of items) {
+      const key = item.title.toLowerCase();
+      const prev = byNormTitle.get(key);
+      if (prev) {
+        if (prev.status !== item.status && item.status !== 'todo') {
+          db.db
+            .prepare('UPDATE agent_chat_todos SET status = ?, updated_at = ? WHERE id = ?')
+            .run(item.status, ts, prev.id);
+        }
+        const updatedRow = db.db.prepare('SELECT * FROM agent_chat_todos WHERE id = ?').get(prev.id);
+        if (updatedRow) saved.push(mapTodoRow(updatedRow));
+      } else {
+        const id = generateId('todo');
+        db.db
+          .prepare(`
+            INSERT INTO agent_chat_todos (
+              id, room_id, message_id, title, status, assignee_role_id, assignee_name,
+              sort_order, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `)
+          .run(
+            id,
+            roomId,
+            messageId,
+            item.title,
+            item.status,
+            item.assigneeRoleId,
+            item.assigneeName,
+            nextSort++,
+            ts,
+            ts
+          );
+        const createdRow = db.db.prepare('SELECT * FROM agent_chat_todos WHERE id = ?').get(id);
+        if (createdRow) saved.push(mapTodoRow(createdRow));
+      }
+    }
+  } else if (roleId) {
+    // Auto-advance any in_progress todo assigned to this role in this room upon completion
+    const pendingForRole = db.db
+      .prepare("SELECT id FROM agent_chat_todos WHERE room_id = ? AND assignee_role_id = ? AND status = 'in_progress'")
+      .all(roomId, roleId);
+    if (pendingForRole.length > 0) {
+      const updStmt = db.db.prepare("UPDATE agent_chat_todos SET status = 'done', updated_at = ? WHERE id = ?");
+      for (const row of pendingForRole) {
+        updStmt.run(ts, row.id);
+        const doneRow = db.db.prepare('SELECT * FROM agent_chat_todos WHERE id = ?').get(row.id);
+        if (doneRow) saved.push(mapTodoRow(doneRow));
+      }
+    }
+  }
+
+  return saved;
+}
+
+// =============================================================================
+// Skill Center Helpers (agent_chat_skills)
+// =============================================================================
+
+export function parseSkillMarkdown(markdown = '') {
+  const raw = String(markdown || '').replace(/\r\n/g, '\n').trim();
+  if (!raw) return { name: '', description: '', command: '', category: 'general', instruction: '' };
+
+  let name = '';
+  let description = '';
+  let command = '';
+  let category = 'general';
+  let body = raw;
+
+  const fmMatch = raw.match(/^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/);
+  if (fmMatch) {
+    const fmBlock = fmMatch[1];
+    body = String(fmMatch[2] || '').trim();
+    for (const line of fmBlock.split('\n')) {
+      const m = line.match(/^\s*([a-zA-Z0-9_-]+)\s*:\s*(.*)$/);
+      if (!m) continue;
+      const key = m[1].toLowerCase();
+      const val = m[2].trim().replace(/^["']|["']$/g, '').trim();
+      if (key === 'name' && val) name = val;
+      else if (key === 'description' && val) description = val;
+      else if (key === 'command' && val) command = val;
+      else if (key === 'category' && val) category = val;
+    }
+  }
+
+  if (!name) {
+    const h1 = body.match(/^#\s+(.+)$/m);
+    if (h1) name = h1[1].trim().slice(0, 64);
+  }
+  return {
+    name: name.slice(0, 64),
+    description: description.slice(0, 400),
+    command: command ? (command.startsWith('/') ? command : `/${command}`).slice(0, 32) : '',
+    category: category.slice(0, 32) || 'general',
+    instruction: body.slice(0, 12000),
+  };
+}
+
+function normalizeSkillRoleIds(rawRoleIds) {
+  if (!Array.isArray(rawRoleIds)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of rawRoleIds) {
+    const id = String(item ?? '').trim();
+    if (!id) continue;
+    if (id === '*' || SAFE_ID_RE.test(id)) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+  }
+  return out;
+}
+
+function listAllSkills(db) {
+  if (!db?.db) return [];
+  try {
+    return db.db
+      .prepare('SELECT * FROM agent_chat_skills ORDER BY updated_at DESC, rowid ASC')
+      .all()
+      .map(mapSkillRow);
+  } catch {
+    return [];
+  }
+}
+
+function getSkillById(db, id) {
+  if (!db?.db || !id) return null;
+  const row = db.db.prepare('SELECT * FROM agent_chat_skills WHERE id = ?').get(id);
+  return mapSkillRow(row);
+}
+
+function syncRoleSkillBindings(db, roleId, { skillIds = undefined, skills = undefined } = {}) {
+  if (!db?.db || !roleId) return;
+  if (skillIds === undefined && skills === undefined) return;
+
+  const ts = nowIso();
+  const desiredIds = new Set();
+
+  if (Array.isArray(skillIds)) {
+    for (const sid of skillIds) {
+      const clean = String(sid || '').trim();
+      if (clean) desiredIds.add(clean);
+    }
+  }
+
+  if (Array.isArray(skills)) {
+    for (const item of skills) {
+      if (typeof item === 'string') {
+        const clean = item.trim();
+        if (!clean) continue;
+        const existingById = getSkillById(db, clean);
+        if (existingById) {
+          desiredIds.add(existingById.id);
+        } else {
+          const newId = generateId('skill');
+          db.db
+            .prepare(`
+              INSERT INTO agent_chat_skills (
+                id, name, command, category, description, instruction, enabled, role_ids_json, source, created_at, updated_at
+              ) VALUES (?, ?, '', 'general', '', ?, 1, ?, 'custom', ?, ?)
+            `)
+            .run(newId, clean.slice(0, 64), clean.slice(0, 4000), JSON.stringify([roleId]), ts, ts);
+          desiredIds.add(newId);
+        }
+      } else if (item && typeof item === 'object') {
+        const rawId = String(item.id || '').trim();
+        const existing = rawId ? getSkillById(db, rawId) : null;
+        if (existing) {
+          desiredIds.add(existing.id);
+        } else {
+          const sName = String(item.name || '').trim().slice(0, 64);
+          if (!sName) continue;
+          const newId = rawId && SAFE_ID_RE.test(rawId) ? rawId : generateId('skill');
+          const sDesc = String(item.description || '').trim().slice(0, 400);
+          const sInstr = String(item.instruction || sDesc || sName).trim().slice(0, 12000);
+          const sCmd = String(item.command || '').trim().slice(0, 32);
+          const sCat = String(item.category || 'general').trim().slice(0, 32) || 'general';
+          db.db
+            .prepare(`
+              INSERT OR IGNORE INTO agent_chat_skills (
+                id, name, command, category, description, instruction, enabled, role_ids_json, source, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'custom', ?, ?)
+            `)
+            .run(newId, sName, sCmd, sCat, sDesc, sInstr, JSON.stringify([roleId]), ts, ts);
+          desiredIds.add(newId);
+        }
+      }
+    }
+  }
+
+  // Reconcile role_ids_json across all skills for this roleId
+  const allRows = db.db.prepare('SELECT id, role_ids_json FROM agent_chat_skills').all();
+  const updStmt = db.db.prepare('UPDATE agent_chat_skills SET role_ids_json = ?, updated_at = ? WHERE id = ?');
+  for (const row of allRows) {
+    const cur = normalizeSkillRoleIds(parseJsonSafe(row.role_ids_json, []));
+    const hasGlobal = cur.includes('*');
+    const hasRole = cur.includes(roleId);
+    const shouldHave = desiredIds.has(row.id);
+
+    if (shouldHave && !hasRole && !hasGlobal) {
+      updStmt.run(JSON.stringify([...cur, roleId]), ts, row.id);
+    } else if (!shouldHave && hasRole) {
+      updStmt.run(
+        JSON.stringify(cur.filter((r) => r !== roleId)),
+        ts,
+        row.id
+      );
+    }
+  }
+}
+
+// =============================================================================
+// Unified Artifact Storage Targets, Rules & Persistence Helpers
+// =============================================================================
+
+function getArtifactRules(db) {
+  const raw = readAgentChatConfigValue(db, 'artifact_rules');
+  const parsed = parseJsonSafe(raw, {});
+  const rules = {
+    defaultTargetId:
+      String(parsed?.defaultTargetId || DEFAULT_ARTIFACT_RULES.defaultTargetId).trim() ||
+      DEFAULT_ARTIFACT_RULES.defaultTargetId,
+    pathTemplate:
+      String(parsed?.pathTemplate || DEFAULT_ARTIFACT_RULES.pathTemplate).trim() ||
+      DEFAULT_ARTIFACT_RULES.pathTemplate,
+    autoArchiveGenerated: parseBool(parsed?.autoArchiveGenerated, DEFAULT_ARTIFACT_RULES.autoArchiveGenerated),
+    autoArchiveUploads: parseBool(parsed?.autoArchiveUploads, DEFAULT_ARTIFACT_RULES.autoArchiveUploads),
+    keepLocalMirror: parseBool(parsed?.keepLocalMirror, DEFAULT_ARTIFACT_RULES.keepLocalMirror),
+  };
+  return {
+    ...rules,
+    defaultLocalRoot: getDefaultArtifactsRoot(db),
+    previewPath: previewArtifactPathTemplate(rules.pathTemplate),
+  };
+}
+
+function saveArtifactRules(db, patch = {}) {
+  const cur = getArtifactRules(db);
+  const next = {
+    defaultTargetId:
+      patch.defaultTargetId !== undefined
+        ? String(patch.defaultTargetId || '').trim() || DEFAULT_STORAGE_TARGET_ID
+        : cur.defaultTargetId,
+    pathTemplate:
+      patch.pathTemplate !== undefined
+        ? String(patch.pathTemplate || '').trim().slice(0, 200)
+        : cur.pathTemplate,
+    autoArchiveGenerated:
+      patch.autoArchiveGenerated !== undefined
+        ? parseBool(patch.autoArchiveGenerated, cur.autoArchiveGenerated)
+        : cur.autoArchiveGenerated,
+    autoArchiveUploads:
+      patch.autoArchiveUploads !== undefined
+        ? parseBool(patch.autoArchiveUploads, cur.autoArchiveUploads)
+        : cur.autoArchiveUploads,
+    keepLocalMirror:
+      patch.keepLocalMirror !== undefined
+        ? parseBool(patch.keepLocalMirror, cur.keepLocalMirror)
+        : cur.keepLocalMirror,
+  };
+  if (!next.pathTemplate) {
+    throw makeHttpError(400, 'pathTemplate 不能为空');
+  }
+  const targetExists = db.db
+    .prepare('SELECT id FROM agent_chat_storage_targets WHERE id = ?')
+    .get(next.defaultTargetId);
+  if (!targetExists) {
+    throw makeHttpError(404, `默认存储目标 ${next.defaultTargetId} 不存在`);
+  }
+  upsertConfigKey(db, 'artifact_rules', JSON.stringify(next));
+  // Keep agent_chat_storage_targets.is_default in sync
+  const ts = nowIso();
+  db.db.prepare('UPDATE agent_chat_storage_targets SET is_default = 0, updated_at = ?').run(ts);
+  db.db
+    .prepare('UPDATE agent_chat_storage_targets SET is_default = 1, updated_at = ? WHERE id = ?')
+    .run(ts, next.defaultTargetId);
+  return getArtifactRules(db);
+}
+
+function listStorageTargets(db, { includeSecrets = false } = {}) {
+  if (!db?.db) return [];
+  const rows = db.db
+    .prepare('SELECT * FROM agent_chat_storage_targets ORDER BY is_default DESC, created_at ASC')
+    .all();
+  return rows.map((row) => mapStorageTargetRow(row, { includeSecrets }));
+}
+
+function getStorageTargetById(db, targetId, { includeSecrets = false } = {}) {
+  if (!db?.db || !targetId) return null;
+  const row = db.db.prepare('SELECT * FROM agent_chat_storage_targets WHERE id = ?').get(targetId);
+  return mapStorageTargetRow(row, { includeSecrets });
+}
+
+function getDefaultStorageTarget(db, requestedTargetId = '') {
+  const cleanId = String(requestedTargetId || '').trim();
+  if (cleanId) {
+    const explicit = getStorageTargetById(db, cleanId, { includeSecrets: true });
+    if (!explicit) throw makeHttpError(404, `存储目标 ${cleanId} 不存在`);
+    if (!explicit.enabled) throw makeHttpError(400, `存储目标 ${explicit.name} 已被禁用`);
+    return explicit;
+  }
+  const rules = getArtifactRules(db);
+  const byRule = getStorageTargetById(db, rules.defaultTargetId, { includeSecrets: true });
+  if (byRule && byRule.enabled) return byRule;
+  const byFlag = db.db
+    .prepare('SELECT * FROM agent_chat_storage_targets WHERE is_default = 1 AND enabled = 1 LIMIT 1')
+    .get();
+  if (byFlag) return mapStorageTargetRow(byFlag, { includeSecrets: true });
+  const localDef = getStorageTargetById(db, DEFAULT_STORAGE_TARGET_ID, { includeSecrets: true });
+  if (localDef) return localDef;
+  return {
+    id: DEFAULT_STORAGE_TARGET_ID,
+    name: '本机默认产物库',
+    protocol: 'local',
+    isDefault: true,
+    enabled: true,
+    config: { rootDir: getDefaultArtifactsRoot(db) },
+  };
+}
+
+function generateArtifactLabel(db, { roomId = '', category = 'file', filename = '', title = '' } = {}) {
+  if (category === 'image') {
+    const cnt = roomId
+      ? db.db
+          .prepare("SELECT COUNT(*) AS cnt FROM agent_chat_artifacts WHERE room_id = ? AND category = 'image'")
+          .get(roomId)?.cnt || 0
+      : db.db
+          .prepare("SELECT COUNT(*) AS cnt FROM agent_chat_artifacts WHERE category = 'image'")
+          .get()?.cnt || 0;
+    return `图片${cnt + 1}`;
+  }
+  const displayName = String(filename || title || '文件').trim().slice(0, 40);
+  return displayName || '文件';
+}
+
+async function storeArtifactObject({
+  db,
+  targetId = '',
+  room = null,
+  roomId = '',
+  roomTitle = '',
+  messageId = '',
+  dshTaskId = '',
+  roleId = '',
+  roleName = '',
+  source = 'generated',
+  category = '',
+  title = '',
+  kind = 'markdown',
+  filename = '',
+  mimeType = '',
+  buffer,
+  summary = '',
+  pinned = false,
+} = {}) {
+  const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(String(buffer ?? ''), 'utf8');
+  const rules = getArtifactRules(db);
+  const target = getDefaultStorageTarget(db, targetId);
+  const defaultRoot = getDefaultArtifactsRoot(db);
+  const adapter = createStorageAdapter(target, { defaultRootDir: defaultRoot });
+
+  const resolvedRoom = room || (roomId ? getRoomById(db, roomId) : null);
+  const effRoomId = String(resolvedRoom?.id || roomId || '').trim();
+  const effRoomTitle = String(roomTitle || resolvedRoom?.name || effRoomId || '全局产物库').trim();
+
+  let ext = extractExtFromFilename(filename);
+  const imgCheck = validateImageIfApplicable(buf, mimeType, ext);
+  let resolvedMime = String(mimeType || '').trim();
+  if (imgCheck.isImage) {
+    resolvedMime = imgCheck.mimeType;
+    ext = imgCheck.ext;
+  } else {
+    if (!ext) {
+      ext = kind === 'markdown' || category === 'report' ? 'md' : 'txt';
+    }
+    if (!resolvedMime) {
+      resolvedMime = inferMimeFromExt(ext);
+    }
+  }
+
+  const resolvedCategory = VALID_ARTIFACT_CATEGORIES.has(category)
+    ? category
+    : inferArtifactCategory({ mimeType: resolvedMime, ext, source });
+  const resolvedSource = VALID_ARTIFACT_SOURCES.has(source) ? source : 'generated';
+  const cleanTitle = String(title || filename || 'Agent 产物').trim().slice(0, 120) || 'Agent 产物';
+  const cleanFilename = String(filename || `${cleanTitle}.${ext}`).trim().slice(0, 160);
+  const id = generateId('art');
+  const shortId = id.replace(/[^a-zA-Z0-9]/g, '').slice(-8).toLowerCase();
+  const storagePath = renderArtifactPath(rules.pathTemplate, {
+    room: effRoomTitle,
+    type: resolvedCategory,
+    title: cleanTitle.replace(/\.[^.]+$/, ''),
+    shortId,
+    ext,
+  });
+
+  const putRes = await adapter.putObject({
+    id,
+    storagePath,
+    filename: cleanFilename,
+    buffer: buf,
+    contentType: resolvedMime,
+  });
+
+  let absolutePath = putRes.absolutePath || '';
+  if (target.protocol !== 'local' && rules.keepLocalMirror) {
+    try {
+      const mirrorRoot = path.join(defaultRoot, '_mirror');
+      const mirrorSafe = resolveSafeLocalPath(mirrorRoot, storagePath);
+      await fs.mkdir(path.dirname(mirrorSafe.absolutePath), { recursive: true });
+      await fs.writeFile(mirrorSafe.absolutePath, buf);
+      if (!absolutePath) absolutePath = mirrorSafe.absolutePath;
+    } catch {
+      // Best-effort local mirror
+    }
+  }
+
+  const digest = sha256Buffer(buf);
+  const textLike = isTextLikeArtifact(resolvedMime, ext);
+  const excerpt = textLike ? extractTextExcerpt(buf, MAX_TEXT_EXCERPT_CHARS) : '';
+  const storedContent = textLike && buf.length <= 256 * 1024 ? excerpt : '';
+  const label = generateArtifactLabel(db, {
+    roomId: effRoomId,
+    category: resolvedCategory,
+    filename: cleanFilename,
+    title: cleanTitle,
+  });
+  const ts = nowIso();
+
+  db.db
+    .prepare(`
+      INSERT INTO agent_chat_artifacts (
+        id, room_id, room_title, room_disbanded, message_id, dsh_task_id, role_id, role_name,
+        source, category, title, kind, filename, ext, mime_type, size_bytes, target_id, protocol,
+        storage_path, absolute_path, sha256, excerpt, label, pinned, content, summary, exported_note_id,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+    `)
+    .run(
+      id,
+      effRoomId,
+      effRoomTitle,
+      String(messageId || ''),
+      String(dshTaskId || ''),
+      String(roleId || ''),
+      String(roleName || ''),
+      resolvedSource,
+      resolvedCategory,
+      cleanTitle,
+      String(kind || (resolvedCategory === 'report' ? 'markdown' : resolvedCategory)),
+      cleanFilename,
+      ext,
+      resolvedMime,
+      buf.length,
+      target.id,
+      target.protocol,
+      storagePath,
+      absolutePath,
+      digest,
+      excerpt,
+      label,
+      pinned ? 1 : 0,
+      storedContent,
+      String(summary || excerpt.slice(0, 200)).slice(0, 300),
+      ts,
+      ts
+    );
+
+  const row = db.db.prepare('SELECT * FROM agent_chat_artifacts WHERE id = ?').get(id);
+  return mapArtifactRow(row);
+}
+
+async function readArtifactBuffer(db, artRow) {
+  if (!artRow) throw makeHttpError(404, '产物不存在');
+  const defaultRoot = getDefaultArtifactsRoot(db);
+  const target =
+    getStorageTargetById(db, artRow.target_id, { includeSecrets: true }) ||
+    getDefaultStorageTarget(db);
+
+  if (artRow.storage_path && target) {
+    try {
+      const adapter = createStorageAdapter(target, { defaultRootDir: defaultRoot });
+      return await adapter.getObject({
+        id: artRow.id,
+        storagePath: artRow.storage_path,
+        absolutePath: artRow.absolute_path,
+        filename: artRow.filename,
+      });
+    } catch (err) {
+      // Fallback to local mirror if external storage is temporarily unavailable
+      if (target.protocol !== 'local') {
+        try {
+          const mirrorSafe = resolveSafeLocalPath(path.join(defaultRoot, '_mirror'), artRow.storage_path);
+          return await fs.readFile(mirrorSafe.absolutePath);
+        } catch {
+          // ignore mirror miss
+        }
+      }
+      if (!artRow.content) throw err;
+    }
+  }
+  if (artRow.content) {
+    return Buffer.from(String(artRow.content), 'utf8');
+  }
+  throw makeHttpError(404, '产物内容文件不存在');
+}
+
+async function deleteArtifactObject(db, artRow) {
+  if (!artRow || !artRow.storage_path) return false;
+  const defaultRoot = getDefaultArtifactsRoot(db);
+  let deleted = false;
+  const target = getStorageTargetById(db, artRow.target_id, { includeSecrets: true });
+  if (target) {
+    try {
+      const adapter = createStorageAdapter(target, { defaultRootDir: defaultRoot });
+      const res = await adapter.deleteObject({
+        id: artRow.id,
+        storagePath: artRow.storage_path,
+        absolutePath: artRow.absolute_path,
+        filename: artRow.filename,
+      });
+      deleted = Boolean(res?.deleted);
+    } catch {
+      // Continue attempting mirror cleanup
+    }
+  }
+  if (artRow.protocol !== 'local') {
+    try {
+      const mirrorSafe = resolveSafeLocalPath(path.join(defaultRoot, '_mirror'), artRow.storage_path);
+      await fs.unlink(mirrorSafe.absolutePath);
+      deleted = true;
+    } catch {
+      // ignore
+    }
+  }
+  return deleted;
+}
+
+const CODE_LANG_EXT_MAP = Object.freeze({
+  js: 'js', javascript: 'js', mjs: 'mjs', ts: 'ts', typescript: 'ts',
+  py: 'py', python: 'py', sh: 'sh', bash: 'sh', shell: 'sh', ps1: 'ps1', powershell: 'ps1',
+  sql: 'sql', json: 'json', yaml: 'yaml', yml: 'yml', toml: 'toml', ini: 'ini', conf: 'conf',
+  nginx: 'conf', html: 'html', css: 'css', cpp: 'cpp', 'c++': 'cpp', c: 'c', go: 'go', rust: 'rs', rs: 'rs',
+});
+
+async function maybeAutoArchiveGeneratedArtifact({
+  db,
+  room = null,
+  roomId = '',
+  messageId = '',
+  roleId = '',
+  roleName = '',
+  content = '',
+  isChitchat = false,
+} = {}) {
+  if (!db?.db || isChitchat) return [];
+  const rules = getArtifactRules(db);
+  if (!rules.autoArchiveGenerated) return [];
+  const text = String(content || '').trim();
+  if (!text) return [];
+
+  const candidates = [];
+  // 1) Long Markdown report (>= 300 chars + Markdown heading)
+  const headingMatch = text.match(/^#{1,3}\s+([^\r\n]{2,80})/m);
+  if (text.length >= 300 && headingMatch) {
+    const title = headingMatch[1].replace(/[*`#]/g, '').trim() || '分析报告';
+    candidates.push({
+      title,
+      filename: `${title}.md`,
+      category: 'report',
+      kind: 'markdown',
+      mimeType: 'text/markdown; charset=utf-8',
+      buffer: Buffer.from(text, 'utf8'),
+    });
+  } else {
+    // 2) Code / config block with >= 4 non-empty lines
+    const fenceRe = /```([a-zA-Z0-9_+-]*)\r?\n([\s\S]*?)```/g;
+    let m;
+    while ((m = fenceRe.exec(text)) !== null) {
+      const lang = String(m[1] || '').trim().toLowerCase();
+      const body = String(m[2] || '').trim();
+      const lines = body.split(/\r?\n/).filter((l) => l.trim().length > 0);
+      if (lines.length < 4) continue;
+      const ext = CODE_LANG_EXT_MAP[lang] || 'txt';
+      const category = ['json', 'yaml', 'yml', 'toml', 'ini', 'conf'].includes(ext) ? 'config' : 'code';
+      const title = `${roleName || roleId || 'AI'}-${category === 'config' ? '配置片段' : '代码片段'}`;
+      candidates.push({
+        title,
+        filename: `${title}.${ext}`,
+        category,
+        kind: category,
+        mimeType: inferMimeFromExt(ext),
+        buffer: Buffer.from(body, 'utf8'),
+      });
+      break;
+    }
+  }
+
+  const archived = [];
+  for (const cand of candidates) {
+    const digest = sha256Buffer(cand.buffer);
+    if (messageId) {
+      const dup = db.db
+        .prepare('SELECT id FROM agent_chat_artifacts WHERE message_id = ? AND sha256 = ?')
+        .get(messageId, digest);
+      if (dup) continue;
+    }
+    try {
+      const art = await storeArtifactObject({
+        db,
+        room,
+        roomId,
+        messageId,
+        roleId,
+        roleName,
+        source: 'generated',
+        category: cand.category,
+        title: cand.title,
+        kind: cand.kind,
+        filename: cand.filename,
+        mimeType: cand.mimeType,
+        buffer: cand.buffer,
+      });
+      archived.push({
+        id: art.id,
+        label: art.label,
+        title: art.title,
+        filename: art.filename,
+        category: art.category,
+        mimeType: art.mimeType,
+        sizeBytes: art.sizeBytes,
+        storagePath: art.storagePath,
+        previewUrl: art.previewUrl,
+      });
+    } catch {
+      // Non-fatal if external storage is temporarily unreachable
+    }
+  }
+  return archived;
+}
+
+async function compactRolesInRoom({
+  db,
+  room,
+  messages,
+  roles,
+  roleId = '',
+  actor = 'admin',
+  auditAction = 'compact_role_context',
+} = {}) {
+  const roomId = room.id;
+  const rawRoleId = String(roleId ?? '').trim();
+  const isAll = !rawRoleId || rawRoleId === 'all';
+  const scope = isAll ? 'all' : 'role';
+  const targetRoleId = isAll ? '' : rawRoleId;
+
+  const beforeRoleMetrics = computeRoleContexts({ db, room, messages, roles });
+  if (!isAll) {
+    const roleExists =
+      beforeRoleMetrics.roleContexts.some((rc) => rc.roleId === targetRoleId) ||
+      roles.some((r) => r.id === targetRoleId);
+    if (!roleExists) {
+      throw makeHttpError(404, `角色 ${targetRoleId} 不存在`);
+    }
+  }
+
+  const beforeByRoleId = new Map(beforeRoleMetrics.roleContexts.map((rc) => [rc.roleId, rc]));
+  const targetRoleList = isAll
+    ? beforeRoleMetrics.roleContexts.filter((rc) => rc.canCompact).map((rc) => rc.roleId)
+    : beforeByRoleId.get(targetRoleId)?.canCompact
+      ? [targetRoleId]
+      : [];
+
+  const beforeTokens = isAll
+    ? beforeRoleMetrics.roleContexts.reduce((sum, rc) => sum + rc.usedTokens, 0)
+    : beforeByRoleId.get(targetRoleId)?.usedTokens ?? 0;
+
+  let latestCompletedRoomMsgId = '';
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    const sType = m.senderType ?? m.sender_type;
+    if (sType === 'divider') continue;
+    if (!m.status || m.status === 'completed' || sType === 'user') {
+      latestCompletedRoomMsgId = m.id;
+      break;
+    }
+  }
+
+  const ts = nowIso();
+  const compactedRoles = [];
+  const explicitDividerId = room.dividerMsgId || '';
+
+  for (const rid of targetRoleList) {
+    const rc = beforeByRoleId.get(rid);
+    if (!rc) continue;
+    const existingRow = getRoleContextRow(db, roomId, rid);
+    const prevCompactedId = String(existingRow?.compacted_after_msg_id || '').trim();
+    const { segment } = getActiveSegmentForCut(messages, explicitDividerId, prevCompactedId);
+    const { relatedMessages } = collectRoleRelatedMessages(segment, rid, roles, room);
+
+    let latestRelatedMsgId = '';
+    for (let i = relatedMessages.length - 1; i >= 0; i--) {
+      const cand = relatedMessages[i]?.msg;
+      if (cand?.id) {
+        latestRelatedMsgId = cand.id;
+        break;
+      }
+    }
+
+    let nextCompactedAfterMsgId = latestRelatedMsgId || latestCompletedRoomMsgId || prevCompactedId;
+    if (latestRelatedMsgId && latestCompletedRoomMsgId) {
+      const relIdx = messages.findIndex((m) => m.id === latestRelatedMsgId);
+      const roomIdx = messages.findIndex((m) => m.id === latestCompletedRoomMsgId);
+      if (roomIdx >= relIdx) {
+        nextCompactedAfterMsgId = latestCompletedRoomMsgId;
+      }
+    }
+
+    const newSummaryText = buildRoleCompactedSummary({
+      existingSummary: existingRow?.summary_text || '',
+      relatedMessages,
+      roleName: rc.roleName,
+      dialogueAndToolTokens: rc.dialogueTokens + rc.toolTokens,
+    });
+
+    const afterSummaryTokens = newSummaryText ? estimateTokens(newSummaryText) : 0;
+    const afterRoleTokens = rc.systemTokens + afterSummaryTokens;
+    const savedForRole = Math.max(0, rc.usedTokens - afterRoleTokens);
+    const nextCompactCount = toNonNegInt(existingRow?.compact_count) + 1;
+    const nextSavedTotal = toNonNegInt(existingRow?.saved_tokens_total) + savedForRole;
+
+    upsertRoleContextRow(db, {
+      roomId,
+      roleId: rid,
+      compactedAfterMsgId: nextCompactedAfterMsgId,
+      summaryText: newSummaryText,
+      compactCount: nextCompactCount,
+      savedTokensTotal: nextSavedTotal,
+      updatedAt: ts,
+    });
+
+    compactedRoles.push({
+      roleId: rid,
+      roleName: rc.roleName,
+      beforeTokens: rc.usedTokens,
+      afterTokens: afterRoleTokens,
+      savedTokens: savedForRole,
+      compactCount: nextCompactCount,
+      compactedAfterMsgId: nextCompactedAfterMsgId,
+      summaryExcerpt: newSummaryText.slice(0, 100),
+    });
+  }
+
+  if (isAll) {
+    await acpPool.evictSessionsByPrefix(`${roomId}:`);
+  } else if (targetRoleId) {
+    await acpPool.evictSessionsByPrefix(`${roomId}:${targetRoleId}:`);
+  }
+
+  const { contextStats: baseCompactStats } = assembleRoomContext({ room, messages, roles });
+  const contextStats = enrichContextStatsWithRoles(baseCompactStats, {
+    db,
+    room,
+    messages,
+    roles,
+  });
+  const afterByRoleId = new Map(contextStats.roleContexts.map((rc) => [rc.roleId, rc]));
+  const afterTokens = isAll
+    ? contextStats.roleContexts.reduce((sum, rc) => sum + rc.usedTokens, 0)
+    : afterByRoleId.get(targetRoleId)?.usedTokens ?? beforeTokens;
+  const savedTokens = Math.max(0, beforeTokens - afterTokens);
+
+  db.addAudit({
+    actor,
+    module: 'agent_chat',
+    action: auditAction,
+    target: isAll ? roomId : `${roomId}:${targetRoleId}`,
+    detail: `Compacted ${isAll ? `${compactedRoles.length} roles` : `role ${targetRoleId}`} in room ${roomId} (before=${beforeTokens}, after=${afterTokens}, saved=${savedTokens})`,
+  });
+
+  return {
+    ok: true,
+    scope,
+    targetRoleId,
+    beforeTokens,
+    afterTokens,
+    savedTokens,
+    compactedRoles,
+    contextStats,
+  };
+}
+
 function getActiveSubagents(messages = []) {
   return messages
     .filter((m) => m.senderType === 'agent' && ACTIVE_STATUSES.has(m.status))
@@ -3230,26 +5002,50 @@ function upsertConfigKey(db, key, value) {
     .run(key, String(value ?? ''), ts);
 }
 
-function insertArtifact(db, { roomId, messageId, dshTaskId = '', roleId = '', title, kind = 'markdown', filename = '', content, summary = '' }) {
+function insertArtifact(db, { roomId, messageId = '', dshTaskId = '', roleId = '', roleName = '', title, kind = 'markdown', filename = '', content = '', summary = '', source = 'generated', category = '' }) {
   const id = generateId('art');
   const ts = nowIso();
+  const room = roomId ? getRoomById(db, roomId) : null;
+  const strContent = String(content || '');
+  const buf = Buffer.from(strContent, 'utf8');
+  const ext = extractExtFromFilename(filename) || (kind === 'markdown' ? 'md' : 'txt');
+  const mimeType = inferMimeFromExt(ext);
+  const resolvedCategory = VALID_ARTIFACT_CATEGORIES.has(category)
+    ? category
+    : inferArtifactCategory({ mimeType, ext, source });
+  const cleanTitle = String(title || 'Agent 交付物').slice(0, 120);
+  const cleanFilename = String(filename || `${cleanTitle}.${ext}`).slice(0, 160);
+  const label = generateArtifactLabel(db, { roomId, category: resolvedCategory, filename: cleanFilename, title: cleanTitle });
   db.db
     .prepare(`
       INSERT INTO agent_chat_artifacts (
-        id, room_id, message_id, dsh_task_id, role_id, title, kind, filename,
-        content, summary, exported_note_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+        id, room_id, room_title, room_disbanded, message_id, dsh_task_id, role_id, role_name,
+        source, category, title, kind, filename, ext, mime_type, size_bytes, target_id, protocol,
+        storage_path, absolute_path, sha256, excerpt, label, pinned, content, summary, exported_note_id,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'local', '', '', ?, ?, ?, 0, ?, ?, '', ?, ?)
     `)
     .run(
       id,
-      roomId,
-      messageId,
-      dshTaskId,
-      roleId,
-      String(title || 'Agent 交付物').slice(0, 120),
+      String(roomId || ''),
+      String(room?.name || roomId || ''),
+      String(messageId || ''),
+      String(dshTaskId || ''),
+      String(roleId || ''),
+      String(roleName || ''),
+      source,
+      resolvedCategory,
+      cleanTitle,
       kind,
-      filename,
-      String(content || ''),
+      cleanFilename,
+      ext,
+      mimeType,
+      buf.length,
+      DEFAULT_STORAGE_TARGET_ID,
+      sha256Buffer(buf),
+      strContent.slice(0, MAX_TEXT_EXCERPT_CHARS),
+      label,
+      strContent,
       String(summary || '').slice(0, 300),
       ts,
       ts
@@ -3424,9 +5220,18 @@ export async function extractPageSnapshot(copilotCtx, rawView = '') {
         ],
         items: vms.slice(0, 5).map((g) => ({
           name: g.name,
-          meta: `VMID ${g.vmid} · ${String(g.type || 'qemu').toUpperCase()}${g.protected ? ' · 🔒受保护' : ''}`,
-          status: g.status === 'running' ? '运行中' : g.status || '已停止',
-          tone: g.status === 'running' ? 'ok' : 'warn',
+          meta: `VMID ${g.vmid} · ${String(g.type || 'qemu').toUpperCase()}${g.protected ? ' · 受保护' : ''}`,
+          status: g.status === 'running' ? `运行中 · 内存 ${Math.round(g.memPct ?? 0)}%` : g.status || '已停止',
+          tone: g.status === 'running' ? (Number(g.memPct || 0) >= 85 ? 'warn' : 'ok') : 'warn',
+        })),
+        chartType: 'bar',
+        chartTitle: 'PVE 实例内存占用对比',
+        chartSubtitle: nodes[0] ? `宿主机 ${nodes[0].node} CPU ${nodes[0].cpuPct ?? 0}% · 内存 ${nodes[0].memPct ?? 0}%` : '',
+        chartUnit: '%',
+        chartData: vms.slice(0, 6).map((g) => ({
+          label: g.name,
+          value: g.status === 'running' ? Number(g.memPct || 0) : 0,
+          tone: Number(g.memPct || 0) >= 85 ? 'danger' : Number(g.memPct || 0) >= 70 ? 'warn' : 'blue',
         })),
         foot: '实时采集 · 点击右上角直达面板',
         actionLabel: '打开虚拟机 PVE ↗',
@@ -4383,21 +6188,30 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages) {
           }
         }
 
+        const extractedLiveUi = extractGenUiFromText(nextContent);
+        const liveContent = extractedLiveUi.cleanedContent || nextContent;
+        const liveUiBlocks = extractedLiveUi.uiBlocks;
+        const curLiveMeta = msg.meta && typeof msg.meta === 'object' ? { ...msg.meta } : {};
+        if (liveUiBlocks.length > 0) {
+          curLiveMeta.uiBlocks = liveUiBlocks;
+        }
+
         const ts = nowIso();
         db.db
           .prepare(`
             UPDATE agent_chat_messages
             SET status = ?, content = ?, traces_json = ?, approval_json = ?,
-                review_card_json = ?, usage_json = ?, updated_at = ?
+                review_card_json = ?, usage_json = ?, meta_json = ?, updated_at = ?
             WHERE id = ?
           `)
           .run(
             nextStatus,
-            nextContent,
+            liveContent,
             JSON.stringify(nextTraces),
             JSON.stringify(nextApproval),
             JSON.stringify(nextReviewCard),
             JSON.stringify(nextUsage),
+            JSON.stringify(curLiveMeta),
             ts,
             msg.id
           );
@@ -4805,6 +6619,75 @@ function scheduleDemoExecution(
       const mutatedViews = Array.isArray(safeWriteResult?.mutatedViews)
         ? safeWriteResult.mutatedViews
         : [];
+      const syncedTodos = syncExtractedTodosForMessage(db, {
+        roomId,
+        messageId,
+        content: completed.content,
+        isChitchat,
+        roleId: role.id,
+        roleName: role.name || role.id,
+      });
+      const autoArtifacts = [];
+      if (completed.artifactSpec) {
+        try {
+          const archivedSpec = await storeArtifactObject({
+            db,
+            roomId,
+            messageId,
+            roleId: role.id,
+            roleName: role.name || role.id,
+            source: 'generated',
+            title: completed.artifactSpec.title,
+            kind: completed.artifactSpec.kind || 'markdown',
+            filename: completed.artifactSpec.filename || '',
+            buffer: Buffer.from(String(completed.artifactSpec.content || ''), 'utf8'),
+            summary: completed.artifactSpec.summary || '',
+          });
+          autoArtifacts.push({
+            id: archivedSpec.id,
+            label: archivedSpec.label,
+            title: archivedSpec.title,
+            filename: archivedSpec.filename,
+            category: archivedSpec.category,
+            mimeType: archivedSpec.mimeType,
+            sizeBytes: archivedSpec.sizeBytes,
+            storagePath: archivedSpec.storagePath,
+            previewUrl: archivedSpec.previewUrl,
+          });
+        } catch {
+          insertArtifact(db, {
+            roomId,
+            messageId,
+            roleId: role.id,
+            roleName: role.name || role.id,
+            ...completed.artifactSpec,
+          });
+        }
+      } else {
+        const detected = await maybeAutoArchiveGeneratedArtifact({
+          db,
+          roomId,
+          messageId,
+          roleId: role.id,
+          roleName: role.name || role.id,
+          content: completed.content,
+          isChitchat,
+        });
+        autoArtifacts.push(...detected);
+      }
+
+      const demoExtractedUi = extractGenUiFromText(completed.content);
+      const demoFinalContent = demoExtractedUi.cleanedContent || completed.content;
+      const demoUiBlocks =
+        demoExtractedUi.uiBlocks.length > 0
+          ? demoExtractedUi.uiBlocks
+          : buildDemoGenUiBlocks({
+              userContent: effectiveContent,
+              role,
+              panelCards: completed.panelCards,
+              isChitchat,
+            });
+
       const nextMeta = {
         ...latestMeta,
         modelUsed: completed.finalModel,
@@ -4812,6 +6695,9 @@ function scheduleDemoExecution(
         thoughtLevel: completed.finalThought,
         ...(mutatedViews.length > 0 ? { mutatedViews } : {}),
         ...(completed.panelCards.length > 0 ? { panelCards: completed.panelCards } : {}),
+        ...(demoUiBlocks.length > 0 ? { uiBlocks: demoUiBlocks } : {}),
+        ...(syncedTodos.length > 0 ? { todos: syncedTodos } : {}),
+        ...(autoArtifacts.length > 0 ? { artifacts: autoArtifacts } : {}),
         ...(existingSwitches.length + completed.modelSwitches.length > 0
           ? { modelSwitches: [...existingSwitches, ...completed.modelSwitches] }
           : {}),
@@ -4824,7 +6710,7 @@ function scheduleDemoExecution(
           WHERE id = ?
         `)
         .run(
-          completed.content,
+          demoFinalContent,
           JSON.stringify(mergedTraces),
           JSON.stringify(completed.reviewCard),
           JSON.stringify(completed.usage),
@@ -4832,15 +6718,6 @@ function scheduleDemoExecution(
           ts,
           messageId
         );
-
-      if (completed.artifactSpec) {
-        insertArtifact(db, {
-          roomId,
-          messageId,
-          roleId: role.id,
-          ...completed.artifactSpec,
-        });
-      }
     } catch {
       // Database may have been closed during shutdown/tests
     }
@@ -4883,6 +6760,7 @@ function scheduleModelGatewayExecution(
     existingMessages = [],
     promptContext = '',
     userContent = '',
+    imageDataUrls = [],
     selectedModel = DEFAULT_ACP_MODEL,
     thoughtLevel = 'medium',
     copilotCtx = null,
@@ -4930,9 +6808,26 @@ function scheduleModelGatewayExecution(
       if (role.definition || role.desc) {
         sysLines.push(`职责：${role.definition || role.desc}`);
       }
+      const boundRoleSkills = Array.isArray(role?.skills)
+        ? role.skills.filter((sk) => sk && sk.enabled !== false && (sk.instruction || sk.description || sk.name))
+        : [];
+      if (boundRoleSkills.length > 0) {
+        sysLines.push(
+          `[角色已装配技能 Skills — 无需用户手动触发，命中场景时自主遵循]\n${boundRoleSkills
+            .slice(0, 10)
+            .map(
+              (sk, idx) =>
+                `${idx + 1}. ${sk.name}${sk.description ? ` — ${sk.description}` : ''}\n   指令：${String(sk.instruction || '').trim()}`
+            )
+            .join('\n')}`
+        );
+      }
       sysLines.push(
         '请使用自然、清晰、简洁的中文直接回复用户；不要编造未执行的工具调用或虚构实时指标。'
       );
+      if (!isChitchat) {
+        sysLines.push(GEN_UI_SYSTEM_PROMPT);
+      }
       if (panelCards.length > 0) {
         sysLines.push(
           '前端会在你的回复下方自动渲染结构化实时状态卡片（panelCards），因此请直接给出 1~3 句简洁精准的结论与建议，无需重复堆砌冗长字段清单。'
@@ -4970,10 +6865,24 @@ function scheduleModelGatewayExecution(
         recentHistory.pop();
       }
 
+      const finalUserMessage =
+        Array.isArray(imageDataUrls) && imageDataUrls.length > 0
+          ? {
+              role: 'user',
+              content: [
+                { type: 'text', text: effectiveContent },
+                ...imageDataUrls.map((url) => ({
+                  type: 'image_url',
+                  image_url: { url },
+                })),
+              ],
+            }
+          : { role: 'user', content: effectiveContent };
+
       const llmMessages = [
         { role: 'system', content: sysLines.join('\n\n') },
         ...recentHistory,
-        { role: 'user', content: effectiveContent },
+        finalUserMessage,
       ];
 
       const targetModel = await resolveGatewayChatModel(dsh, selectedModel, role.defaultModel);
@@ -5018,22 +6927,55 @@ function scheduleModelGatewayExecution(
             ]),
       ];
 
+      const llmPromptTextForEst = llmMessages
+        .map((x) =>
+          Array.isArray(x.content)
+            ? x.content.filter((p) => p?.type === 'text').map((p) => p.text).join('\n')
+            : String(x.content || '')
+        )
+        .join('\n');
       const nextUsage = gwRes.usage
         ? { ...gwRes.usage, thoughtLevel }
         : {
-            prompt_tokens: estimateTokens(llmMessages.map((x) => x.content).join('\n')),
+            prompt_tokens: estimateTokens(llmPromptTextForEst),
             completion_tokens: estimateTokens(gwRes.content),
             total_tokens:
-              estimateTokens(llmMessages.map((x) => x.content).join('\n')) +
+              estimateTokens(llmPromptTextForEst) +
               estimateTokens(gwRes.content),
-            inputTokens: estimateTokens(llmMessages.map((x) => x.content).join('\n')),
+            inputTokens: estimateTokens(llmPromptTextForEst),
             outputTokens: estimateTokens(gwRes.content),
             totalTokens:
-              estimateTokens(llmMessages.map((x) => x.content).join('\n')) +
+              estimateTokens(llmPromptTextForEst) +
               estimateTokens(gwRes.content),
             model: gwRes.model,
             thoughtLevel,
           };
+
+      const gwExtractedUi = extractGenUiFromText(gwRes.content);
+      const gwFinalContent = gwExtractedUi.cleanedContent || gwRes.content;
+      const gwPanelUiBlocks = !isChitchat && panelCards.length > 0 ? panelCardsToGenUiBlocks(panelCards) : [];
+      const gwUiBlocks = sanitizeGenUiBlocks(
+        gwExtractedUi.uiBlocks.length > 0 ? gwExtractedUi.uiBlocks : gwPanelUiBlocks
+      );
+
+      const syncedTodos = syncExtractedTodosForMessage(db, {
+        roomId,
+        messageId,
+        content: gwFinalContent,
+        isChitchat,
+        roleId: role.id,
+        roleName: speakerName,
+      });
+      const autoArtifacts = await maybeAutoArchiveGeneratedArtifact({
+        db,
+        room,
+        roomId,
+        messageId,
+        roleId: role.id,
+        roleName: speakerName,
+        content: gwFinalContent,
+        isChitchat,
+      });
 
       const nextMeta = {
         ...latestMeta,
@@ -5043,6 +6985,9 @@ function scheduleModelGatewayExecution(
         thoughtLevel,
         latencyMs: gwRes.latencyMs,
         ...(panelCards.length > 0 ? { panelCards } : {}),
+        ...(gwUiBlocks.length > 0 ? { uiBlocks: gwUiBlocks } : {}),
+        ...(syncedTodos.length > 0 ? { todos: syncedTodos } : {}),
+        ...(autoArtifacts.length > 0 ? { artifacts: autoArtifacts } : {}),
       };
 
       db.db
@@ -5052,7 +6997,7 @@ function scheduleModelGatewayExecution(
           WHERE id = ?
         `)
         .run(
-          gwRes.content,
+          gwFinalContent,
           JSON.stringify(mergedTraces),
           JSON.stringify(nextUsage),
           JSON.stringify(nextMeta),
@@ -5197,6 +7142,29 @@ function scheduleLocalAcpExecution(
         thoughtLevel: confirmedThought,
       };
       const panelCards = !isChitchat && preloadedSnapshot?.panelCard ? [preloadedSnapshot.panelCard] : [];
+      const acpExtractedUi = extractGenUiFromText(finalText);
+      const acpFinalContent = acpExtractedUi.cleanedContent || finalText;
+      const acpPanelUiBlocks = !isChitchat && panelCards.length > 0 ? panelCardsToGenUiBlocks(panelCards) : [];
+      const acpUiBlocks = sanitizeGenUiBlocks(
+        acpExtractedUi.uiBlocks.length > 0 ? acpExtractedUi.uiBlocks : acpPanelUiBlocks
+      );
+      const syncedTodos = syncExtractedTodosForMessage(db, {
+        roomId,
+        messageId,
+        content: acpFinalContent,
+        isChitchat,
+        roleId: role.id,
+        roleName: role.name || role.id,
+      });
+      const autoArtifacts = await maybeAutoArchiveGeneratedArtifact({
+        db,
+        roomId,
+        messageId,
+        roleId: role.id,
+        roleName: role.name || role.id,
+        content: acpFinalContent,
+        isChitchat,
+      });
       const nextMeta = {
         ...currentMeta,
         executionMode: 'local_acp',
@@ -5207,6 +7175,9 @@ function scheduleLocalAcpExecution(
         acpWireSource: acpRes.wireSource || '',
         usedIncrementalDelta: Boolean(acpRes.usedIncrementalDelta),
         ...(panelCards.length > 0 ? { panelCards } : {}),
+        ...(acpUiBlocks.length > 0 ? { uiBlocks: acpUiBlocks } : {}),
+        ...(syncedTodos.length > 0 ? { todos: syncedTodos } : {}),
+        ...(autoArtifacts.length > 0 ? { artifacts: autoArtifacts } : {}),
       };
 
       db.db
@@ -5216,7 +7187,7 @@ function scheduleLocalAcpExecution(
           WHERE id = ?
         `)
         .run(
-          finalText,
+          acpFinalContent,
           JSON.stringify(mergedTraces),
           JSON.stringify(usage),
           JSON.stringify(nextMeta),
@@ -5526,6 +7497,7 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
       messages: roomMessages,
       roles,
       targetRoleId: roleObj.id,
+      roleContextRow: getRoleContextRow(db, effectiveRoomId, roleObj.id),
       currentQuery: schedule.goal,
       nowMs: triggerNowMs,
     });
@@ -5822,47 +7794,26 @@ function buildUnavailableGatewayUsage(days, nowMs = Date.now()) {
 
 function buildDemoGatewayUsage(days, nowMs = Date.now()) {
   const period = buildPeriodMeta(days, nowMs);
-  const daily = [];
-  let totReq = 0;
-  let totOk = 0;
-  let totFail = 0;
-  let totIn = 0;
-  let totOut = 0;
-  let totCacheR = 0;
-  let totCacheW = 0;
+  const rawDaily = [];
+  let baseReq = 0;
+  let baseIn = 0;
+  let baseOut = 0;
 
   for (let i = days - 1; i >= 0; i--) {
     const dayMs = nowMs - i * 86400 * 1000;
     const wave = ((days - i) * 7) % 11;
     const req = 18 + wave * 3;
-    const fail = wave === 9 ? 1 : 0;
-    const ok = req - fail;
     const inTok = req * (2200 + wave * 180);
     const outTok = req * (740 + wave * 65);
-    const cacheR = Math.round(inTok * (0.34 + (wave % 4) * 0.05));
-    const cacheW = Math.round(inTok * 0.08);
-    totReq += req;
-    totOk += ok;
-    totFail += fail;
-    totIn += inTok;
-    totOut += outTok;
-    totCacheR += cacheR;
-    totCacheW += cacheW;
-    daily.push({
+    baseReq += req;
+    baseIn += inTok;
+    baseOut += outTok;
+    rawDaily.push({
       date: formatDateYmd(dayMs),
-      ...normalizeUsageRow({
-        requests: req,
-        successfulRequests: ok,
-        failedRequests: fail,
-        inputTokens: inTok,
-        outputTokens: outTok,
-        totalTokens: inTok + outTok,
-        cacheReadTokens: cacheR,
-        cacheWriteTokens: cacheW,
-        cacheEligibleInputTokens: inTok,
-        cacheReadSamples: Math.round(req * 0.6),
-        cacheWriteSamples: Math.round(req * 0.2),
-      }),
+      wave,
+      req,
+      inTok,
+      outTok,
     });
   }
 
@@ -5874,25 +7825,85 @@ function buildDemoGatewayUsage(days, nowMs = Date.now()) {
     { model: 'gpt-5-codex', w: 0.04, cacheFactor: 0.12, failRatio: 0.75 },
   ];
 
-  const models = shares.map((s) => {
-    const req = Math.max(1, Math.round(totReq * s.w));
-    const fail = s.failRatio > 0 ? Math.max(1, Math.round(req * s.failRatio)) : 0;
-    const inTok = Math.round(totIn * s.w);
-    const outTok = Math.round(totOut * s.w);
+  // Build per-model counts and reconcile rounding remainders so model sums === base totals
+  const rawModels = shares.map((s) => {
+    const req = Math.max(1, Math.round(baseReq * s.w));
+    const fail = s.failRatio > 0 ? Math.min(req, Math.max(1, Math.round(req * s.failRatio))) : 0;
+    const inTok = Math.round(baseIn * s.w);
+    const outTok = Math.round(baseOut * s.w);
     const cacheR = Math.round(inTok * s.cacheFactor);
     const cacheW = Math.round(inTok * 0.08);
+    return { model: s.model, req, fail, inTok, outTok, cacheR, cacheW };
+  });
+
+  const reqDiff = baseReq - rawModels.reduce((a, m) => a + m.req, 0);
+  rawModels[0].req = Math.max(1, rawModels[0].req + reqDiff);
+  const inDiff = baseIn - rawModels.reduce((a, m) => a + m.inTok, 0);
+  rawModels[0].inTok = Math.max(0, rawModels[0].inTok + inDiff);
+  const outDiff = baseOut - rawModels.reduce((a, m) => a + m.outTok, 0);
+  rawModels[0].outTok = Math.max(0, rawModels[0].outTok + outDiff);
+
+  const models = rawModels.map((m) => ({
+    model: m.model,
+    ...normalizeUsageRow({
+      requests: m.req,
+      successfulRequests: Math.max(0, m.req - m.fail),
+      failedRequests: m.fail,
+      inputTokens: m.inTok,
+      outputTokens: m.outTok,
+      totalTokens: m.inTok + m.outTok,
+      cacheReadTokens: m.cacheR,
+      cacheWriteTokens: m.cacheW,
+      cacheEligibleInputTokens: m.inTok,
+    }),
+  }));
+
+  // Totals derived strictly from exact sum of models (100% consistent with providerQuotas)
+  const totReq = models.reduce((a, m) => a + m.requests, 0);
+  const totFail = models.reduce((a, m) => a + m.failedRequests, 0);
+  const totOk = models.reduce((a, m) => a + m.successfulRequests, 0);
+  const totIn = models.reduce((a, m) => a + m.inputTokens, 0);
+  const totOut = models.reduce((a, m) => a + m.outputTokens, 0);
+  const totCacheR = models.reduce((a, m) => a + m.cacheReadTokens, 0);
+  const totCacheW = models.reduce((a, m) => a + m.cacheWriteTokens, 0);
+
+  // Distribute totFail deterministically across daily entries so sum(daily.failedRequests) === totFail
+  const dayFails = new Array(rawDaily.length).fill(0);
+  let remainingFails = totFail;
+  let cursor = rawDaily.length - 1;
+  while (remainingFails > 0 && rawDaily.length > 0) {
+    if (dayFails[cursor] < rawDaily[cursor].req) {
+      dayFails[cursor] += 1;
+      remainingFails -= 1;
+    }
+    cursor = cursor > 0 ? cursor - 1 : rawDaily.length - 1;
+  }
+
+  let remCacheR = totCacheR;
+  let remCacheW = totCacheW;
+  const daily = rawDaily.map((d, idx) => {
+    const isLast = idx === rawDaily.length - 1;
+    const weight = totIn > 0 ? d.inTok / totIn : 1 / Math.max(1, rawDaily.length);
+    const cacheR = isLast ? Math.max(0, remCacheR) : Math.min(remCacheR, Math.round(totCacheR * weight));
+    const cacheW = isLast ? Math.max(0, remCacheW) : Math.min(remCacheW, Math.round(totCacheW * weight));
+    remCacheR -= cacheR;
+    remCacheW -= cacheW;
+    const fail = dayFails[idx];
+    const ok = Math.max(0, d.req - fail);
     return {
-      model: s.model,
+      date: d.date,
       ...normalizeUsageRow({
-        requests: req,
-        successfulRequests: Math.max(0, req - fail),
+        requests: d.req,
+        successfulRequests: ok,
         failedRequests: fail,
-        inputTokens: inTok,
-        outputTokens: outTok,
-        totalTokens: inTok + outTok,
+        inputTokens: d.inTok,
+        outputTokens: d.outTok,
+        totalTokens: d.inTok + d.outTok,
         cacheReadTokens: cacheR,
         cacheWriteTokens: cacheW,
-        cacheEligibleInputTokens: inTok,
+        cacheEligibleInputTokens: d.inTok,
+        cacheReadSamples: Math.round(d.req * 0.6),
+        cacheWriteSamples: Math.round(d.req * 0.2),
       }),
     };
   });
@@ -7089,6 +9100,10 @@ export async function handleAgentChatRoutes(ctx) {
         }
       }
 
+      if (body.skillIds !== undefined || body.skills !== undefined) {
+        syncRoleSkillBindings(db, roleId, { skillIds: body.skillIds, skills: body.skills });
+      }
+
       db.addAudit({
         actor,
         module: 'agent_chat',
@@ -7195,6 +9210,10 @@ export async function handleAgentChatRoutes(ctx) {
       }
     }
 
+    if (body.skillIds !== undefined || body.skills !== undefined) {
+      syncRoleSkillBindings(db, roleId, { skillIds: body.skillIds, skills: body.skills });
+    }
+
     db.addAudit({
       actor,
       module: 'agent_chat',
@@ -7207,6 +9226,154 @@ export async function handleAgentChatRoutes(ctx) {
     const role = roles.find((r) => r.id === roleId);
     sendJson(res, 200, { ok: true, role, remoteSynced });
     return true;
+  }
+
+  // 5b. Skill Management Center: GET/POST /api/agent-chat/skills & PUT/DELETE /api/agent-chat/skills/:id
+  if (pathname === '/api/agent-chat/skills') {
+    if (method === 'GET') {
+      sendJson(res, 200, { ok: true, skills: listAllSkills(db) });
+      return true;
+    }
+    if (method === 'POST') {
+      const body = await readJsonBody(req);
+      const hasMarkdown = typeof body.markdown === 'string' && body.markdown.trim().length > 0;
+      const parsedMd = hasMarkdown ? parseSkillMarkdown(body.markdown) : null;
+
+      const name = String(body.name ?? parsedMd?.name ?? '').trim().slice(0, 64);
+      if (!name) {
+        return sendError(res, 400, 'Skill 名称必填');
+      }
+      const instruction = String(body.instruction ?? parsedMd?.instruction ?? '').trim().slice(0, 12000);
+      if (!instruction) {
+        return sendError(res, 400, 'Skill 指令内容（instruction）必填');
+      }
+      const rawCmd = String(body.command ?? parsedMd?.command ?? '').trim().slice(0, 32);
+      const command = rawCmd ? (rawCmd.startsWith('/') ? rawCmd : `/${rawCmd}`) : '';
+      const category = String(body.category ?? parsedMd?.category ?? 'general').trim().slice(0, 32) || 'general';
+      const description = String(body.description ?? parsedMd?.description ?? '').trim().slice(0, 400);
+      const enabled = parseBool(body.enabled, true);
+      const roleIds = normalizeSkillRoleIds(body.roleIds ?? body.role_ids ?? []);
+      const source = body.source === 'imported' || hasMarkdown ? 'imported' : 'custom';
+
+      const id = generateId('skill');
+      const ts = nowIso();
+      db.db
+        .prepare(`
+          INSERT INTO agent_chat_skills (
+            id, name, command, category, description, instruction, enabled, role_ids_json, source, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        .run(
+          id,
+          name,
+          command,
+          category,
+          description,
+          instruction,
+          enabled ? 1 : 0,
+          JSON.stringify(roleIds),
+          source,
+          ts,
+          ts
+        );
+
+      db.addAudit({
+        actor,
+        module: 'agent_chat',
+        action: 'create_skill',
+        target: id,
+        detail: `Created skill "${name}" (source=${source}, roles=[${roleIds.join(',')}])`,
+      });
+
+      sendJson(res, 201, { ok: true, skill: getSkillById(db, id), skills: listAllSkills(db) });
+      return true;
+    }
+  }
+
+  const skillItemMatch = pathname.match(/^\/api\/agent-chat\/skills\/([^/]+)$/);
+  if (skillItemMatch) {
+    const skillId = safeDecodeURIComponent(skillItemMatch[1]).trim();
+    const existingSkill = getSkillById(db, skillId);
+    if (!existingSkill) {
+      return sendError(res, 404, `Skill ${skillId} 不存在`);
+    }
+
+    if (method === 'PUT' || method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const parsedMd =
+        typeof body.markdown === 'string' && body.markdown.trim()
+          ? parseSkillMarkdown(body.markdown)
+          : null;
+      const name = String(body.name ?? parsedMd?.name ?? existingSkill.name).trim().slice(0, 64);
+      if (!name) return sendError(res, 400, 'Skill 名称不能为空');
+      const instruction = String(
+        body.instruction ?? parsedMd?.instruction ?? existingSkill.instruction
+      )
+        .trim()
+        .slice(0, 12000);
+      if (!instruction) return sendError(res, 400, 'Skill 指令内容不能为空');
+      const rawCmd =
+        body.command !== undefined
+          ? String(body.command ?? '').trim().slice(0, 32)
+          : parsedMd?.command || existingSkill.command;
+      const command = rawCmd ? (rawCmd.startsWith('/') ? rawCmd : `/${rawCmd}`) : '';
+      const category =
+        String(body.category ?? parsedMd?.category ?? existingSkill.category).trim().slice(0, 32) || 'general';
+      const description = String(
+        body.description ?? parsedMd?.description ?? existingSkill.description
+      )
+        .trim()
+        .slice(0, 400);
+      const enabled = body.enabled !== undefined ? parseBool(body.enabled, true) : existingSkill.enabled;
+      const roleIds =
+        body.roleIds !== undefined || body.role_ids !== undefined
+          ? normalizeSkillRoleIds(body.roleIds ?? body.role_ids)
+          : existingSkill.roleIds;
+      const ts = nowIso();
+
+      db.db
+        .prepare(`
+          UPDATE agent_chat_skills
+          SET name = ?, command = ?, category = ?, description = ?, instruction = ?,
+              enabled = ?, role_ids_json = ?, updated_at = ?
+          WHERE id = ?
+        `)
+        .run(
+          name,
+          command,
+          category,
+          description,
+          instruction,
+          enabled ? 1 : 0,
+          JSON.stringify(roleIds),
+          ts,
+          skillId
+        );
+
+      db.addAudit({
+        actor,
+        module: 'agent_chat',
+        action: 'update_skill',
+        target: skillId,
+        detail: `Updated skill "${name}" (enabled=${enabled}, roles=[${roleIds.join(',')}])`,
+      });
+
+      sendJson(res, 200, { ok: true, skill: getSkillById(db, skillId), skills: listAllSkills(db) });
+      return true;
+    }
+
+    if (method === 'DELETE') {
+      db.db.prepare('DELETE FROM agent_chat_skills WHERE id = ?').run(skillId);
+      db.addAudit({
+        actor,
+        module: 'agent_chat',
+        action: 'delete_skill',
+        target: skillId,
+        detail: `Deleted skill "${existingSkill.name}"`,
+      });
+      sendJson(res, 200, { ok: true, deletedId: skillId, skills: listAllSkills(db) });
+      return true;
+    }
   }
 
   // 6. GET /api/agent-chat/rooms & POST /api/agent-chat/rooms
@@ -7306,6 +9473,76 @@ export async function handleAgentChatRoutes(ctx) {
       sendJson(res, 201, { ok: true, room: getRoomById(db, id) });
       return true;
     }
+  }
+
+  // 6b. POST /api/agent-chat/dm (1v1 direct message session with any role)
+  if (pathname === '/api/agent-chat/dm' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const roleId = String(body?.roleId ?? '').trim();
+    if (!roleId) {
+      return sendError(res, 400, 'roleId 必填');
+    }
+    const allRoles = await dsh.fetchRoles({ includeRemote: true });
+    const targetRole = allRoles.find((r) => r.id === roleId);
+    if (!targetRole) {
+      return sendError(res, 404, `角色 ${roleId} 不存在`);
+    }
+
+    // chief always reuses the singleton resident assistant room
+    if (roleId === 'chief') {
+      sendJson(res, 200, { ok: true, room: getRoomById(db, ASSISTANT_ROOM_ID), created: false });
+      return true;
+    }
+
+    const dmId = `room-dm-${roleId}`;
+    const existingDm = getRoomById(db, dmId);
+    const ts = nowIso();
+    if (existingDm) {
+      if (existingDm.archived) {
+        db.db
+          .prepare('UPDATE agent_chat_rooms SET archived = 0, updated_at = ? WHERE id = ?')
+          .run(ts, dmId);
+      }
+      sendJson(res, 200, { ok: true, room: getRoomById(db, dmId), created: false });
+      return true;
+    }
+
+    const eff = dsh.getEffectiveConfig();
+    db.db
+      .prepare(`
+        INSERT INTO agent_chat_rooms (
+          id, name, description, default_role_id, member_role_ids_json,
+          auto_egm_review, team_mode, context_budget_tokens, continuous_window_sec,
+          idle_split_minutes, last_active_role_id, last_user_msg_at, divider_msg_id,
+          dsh_conversation_id, pinned, kind, origin, parent_room_id, spawned_by_msg_id,
+          archived, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, '', '', ?, 0, 'dm', 'direct', '', '', 0, ?, ?)
+      `)
+      .run(
+        dmId,
+        targetRole.name,
+        `与 ${targetRole.name} 的 1v1 专属私聊`,
+        roleId,
+        JSON.stringify([roleId]),
+        clampInt(eff.contextBudgetTokens, 12000, 1000, 128000),
+        clampInt(eff.continuousWindowSec, 180, 10, 3600),
+        clampInt(eff.idleSplitMinutes, 30, 1, 1440),
+        roleId,
+        `conv-${dmId}`,
+        ts,
+        ts
+      );
+
+    db.addAudit({
+      actor,
+      module: 'agent_chat',
+      action: 'create_dm',
+      target: dmId,
+      detail: `Created 1v1 DM with role ${targetRole.name} (${roleId})`,
+    });
+
+    sendJson(res, 201, { ok: true, room: getRoomById(db, dmId), created: true });
+    return true;
   }
 
   // 7. PUT / PATCH / DELETE /api/agent-chat/rooms/:id
@@ -7420,11 +9657,18 @@ export async function handleAgentChatRoutes(ctx) {
       if (roomId === ASSISTANT_ROOM_ID || existing.kind === 'assistant') {
         return sendError(res, 409, '主助理常驻会话不可删除');
       }
-      const channelCount =
-        db.db.prepare("SELECT COUNT(*) AS cnt FROM agent_chat_rooms WHERE kind = 'channel'").get()?.cnt || 0;
-      if (channelCount <= 1) {
-        return sendError(res, 409, '至少需要保留一个聊天室');
-      }
+
+      // Preserve all artifacts & disk files when disbanding any #channel or DM
+      const ts = nowIso();
+      db.db
+        .prepare(`
+          UPDATE agent_chat_artifacts
+          SET room_disbanded = 1,
+              room_title = CASE WHEN room_title = '' THEN ? ELSE room_title END,
+              updated_at = ?
+          WHERE room_id = ?
+        `)
+        .run(existing.name, ts, roomId);
 
       db.db.prepare('DELETE FROM agent_chat_rooms WHERE id = ?').run(roomId);
       await acpPool.evictSessionsByPrefix(`${roomId}:`);
@@ -7433,10 +9677,10 @@ export async function handleAgentChatRoutes(ctx) {
         module: 'agent_chat',
         action: 'delete_room',
         target: roomId,
-        detail: `Deleted room "${existing.name}"`,
+        detail: `Disbanded room "${existing.name}" (kind=${existing.kind}, artifacts preserved)`,
       });
 
-      sendJson(res, 200, { ok: true, deletedId: roomId });
+      sendJson(res, 200, { ok: true, deletedId: roomId, artifactsPreserved: true });
       return true;
     }
   }
@@ -7466,9 +9710,16 @@ export async function handleAgentChatRoutes(ctx) {
       messages = enrichMessagesWithSpawnedChannels(db, getRoomMessages(db, roomId));
       const refreshedRoom = getRoomById(db, roomId);
       const roles = await dsh.fetchRoles({ includeRemote: true });
-      const { contextStats } = assembleRoomContext({ room: refreshedRoom, messages, roles });
+      const { contextStats: baseContextStats } = assembleRoomContext({ room: refreshedRoom, messages, roles });
+      const contextStats = enrichContextStatsWithRoles(baseContextStats, {
+        db,
+        room: refreshedRoom,
+        messages,
+        roles,
+      });
       const activeSubagents = getActiveSubagents(messages);
       const artifacts = getRoomArtifacts(db, roomId);
+      const todos = getRoomTodos(db, roomId);
 
       sendJson(res, 200, {
         ok: true,
@@ -7477,13 +9728,65 @@ export async function handleAgentChatRoutes(ctx) {
         activeSubagents,
         contextStats,
         artifacts,
+        todos,
       });
       return true;
     }
 
     if (method === 'POST') {
       const body = await readJsonBody(req);
-      const content = String(body.content ?? '').trim();
+      const rawAttachmentIds = Array.isArray(body.attachmentIds)
+        ? [...new Set(body.attachmentIds.map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 12)
+        : [];
+      const attachmentRows = [];
+      for (const attId of rawAttachmentIds) {
+        const row = db.db.prepare('SELECT * FROM agent_chat_artifacts WHERE id = ?').get(attId);
+        if (!row) {
+          return sendError(res, 404, `附件 ${attId} 不存在`);
+        }
+        attachmentRows.push(row);
+      }
+
+      const attachmentsMeta = attachmentRows.map((row) => {
+        const mapped = mapArtifactRow(row);
+        return {
+          id: mapped.id,
+          label: mapped.label,
+          title: mapped.title,
+          filename: mapped.filename,
+          category: mapped.category,
+          mimeType: mapped.mimeType,
+          sizeBytes: mapped.sizeBytes,
+          storagePath: mapped.storagePath,
+          previewUrl: mapped.previewUrl,
+        };
+      });
+
+      const textAttachmentParts = [];
+      const imageDataUrls = [];
+      for (const row of attachmentRows) {
+        const mapped = mapArtifactRow(row);
+        if (mapped.category === 'image' && /^image\/(?:png|jpeg|gif|webp)$/i.test(mapped.mimeType)) {
+          if (mapped.sizeBytes <= MAX_MULTIMODAL_IMAGE_BYTES) {
+            try {
+              const imgBuf = await readArtifactBuffer(db, row);
+              if (imgBuf.length <= MAX_MULTIMODAL_IMAGE_BYTES) {
+                imageDataUrls.push(`data:${mapped.mimeType};base64,${imgBuf.toString('base64')}`);
+              }
+            } catch {
+              // Ignore unreadable image buffer
+            }
+          }
+        } else if (mapped.excerpt) {
+          textAttachmentParts.push(`[用户引用文件 ${mapped.label} (${mapped.filename})]:\n${mapped.excerpt}`);
+        }
+      }
+      const textAttachmentBlock = textAttachmentParts.join('\n\n');
+
+      let content = String(body.content ?? '').trim();
+      if (!content && attachmentsMeta.length > 0) {
+        content = `请查看附件：${attachmentsMeta.map((a) => a.label).join('、')}`;
+      }
       if (!content) {
         return sendError(res, 400, '消息内容不能为空');
       }
@@ -7783,6 +10086,28 @@ export async function handleAgentChatRoutes(ctx) {
               channelInitTs
             );
 
+          // Auto-seed clean per-role task todos in newly spawned collaborative #channel
+          const seedTodoStmt = db.db.prepare(`
+            INSERT INTO agent_chat_todos (
+              id, room_id, message_id, title, status, assignee_role_id, assignee_name,
+              sort_order, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, 'in_progress', ?, ?, ?, ?, ?)
+          `);
+          const shortGoal = content.replace(/\s+/g, ' ').trim().slice(0, 48);
+          spawnPlan.specialistRoles.forEach((spRole, spIdx) => {
+            seedTodoStmt.run(
+              generateId('todo'),
+              newChannelId,
+              chUserMsgId,
+              `${spRole.name}：处理「${shortGoal}」相关分析与交付`,
+              spRole.id,
+              spRole.name,
+              spIdx,
+              channelInitTs,
+              channelInitTs
+            );
+          });
+
           const newChannelRoom = getRoomById(db, newChannelId);
           const chExistingMessages = getRoomMessages(db, newChannelId);
           await dispatchRoleMessagesInRoom({
@@ -7805,6 +10130,8 @@ export async function handleAgentChatRoutes(ctx) {
             copilotCtx,
             configuredExecMode,
             demoMode: demoModeFlag,
+            textAttachmentBlock,
+            imageDataUrls,
             nowMs: nowMs + 3,
           });
 
@@ -7825,13 +10152,20 @@ export async function handleAgentChatRoutes(ctx) {
             ),
           ]);
           const finalMessages = enrichMessagesWithSpawnedChannels(db, getRoomMessages(db, roomId));
-          const { contextStats } = assembleRoomContext({
-            room: getRoomById(db, roomId),
+          const latestRoomForStats = getRoomById(db, roomId);
+          const { contextStats: baseSpawnContextStats } = assembleRoomContext({
+            room: latestRoomForStats,
             messages: finalMessages,
             roles,
             pageContext,
             pageSnapshotText: activePageSnapshot?.summaryText || '',
             nowMs,
+          });
+          const contextStats = enrichContextStatsWithRoles(baseSpawnContextStats, {
+            db,
+            room: latestRoomForStats,
+            messages: finalMessages,
+            roles,
           });
           const spawnedChannelRoom = getRoomById(db, newChannelId);
 
@@ -7900,10 +10234,25 @@ export async function handleAgentChatRoutes(ctx) {
           JSON.stringify({
             routeCode: routing.reason || routing.routeMode,
             ...(pageContext ? { pageContext } : {}),
+            ...(attachmentsMeta.length > 0 ? { attachments: attachmentsMeta } : {}),
           }),
           userTs,
           userTs
         );
+
+      if (attachmentRows.length > 0) {
+        const bindStmt = db.db.prepare(`
+          UPDATE agent_chat_artifacts
+          SET message_id = ?,
+              room_id = CASE WHEN room_id = '' THEN ? ELSE room_id END,
+              room_title = CASE WHEN room_title = '' THEN ? ELSE room_title END,
+              updated_at = ?
+          WHERE id = ? AND message_id = ''
+        `);
+        for (const attRow of attachmentRows) {
+          bindStmt.run(userMsgId, roomId, room.name || roomId, userTs, attRow.id);
+        }
+      }
 
       const userMessage = mapMessageRow(
         db.db.prepare('SELECT * FROM agent_chat_messages WHERE id = ?').get(userMsgId)
@@ -7944,6 +10293,8 @@ export async function handleAgentChatRoutes(ctx) {
           copilotCtx,
           configuredExecMode,
           demoMode: demoModeFlag,
+          textAttachmentBlock,
+          imageDataUrls,
           nowMs,
         });
 
@@ -7956,14 +10307,21 @@ export async function handleAgentChatRoutes(ctx) {
       });
 
       const finalMessages = enrichMessagesWithSpawnedChannels(db, getRoomMessages(db, roomId));
-      const { contextStats } = assembleRoomContext({
-        room: getRoomById(db, roomId),
+      const latestRoomForPostStats = getRoomById(db, roomId);
+      const { contextStats: basePostContextStats } = assembleRoomContext({
+        room: latestRoomForPostStats,
         messages: finalMessages,
         roles,
         currentQuery: content,
         pageContext,
         pageSnapshotText: activePageSnapshot?.summaryText || '',
         nowMs,
+      });
+      const contextStats = enrichContextStatsWithRoles(basePostContextStats, {
+        db,
+        room: latestRoomForPostStats,
+        messages: finalMessages,
+        roles,
       });
 
       sendJson(res, 201, {
@@ -8026,7 +10384,13 @@ export async function handleAgentChatRoutes(ctx) {
     const updatedRoom = getRoomById(db, roomId);
     const messages = getRoomMessages(db, roomId);
     const roles = await dsh.fetchRoles({ includeRemote: true });
-    const { contextStats } = assembleRoomContext({ room: updatedRoom, messages, roles });
+    const { contextStats: baseDividerContextStats } = assembleRoomContext({ room: updatedRoom, messages, roles });
+    const contextStats = enrichContextStatsWithRoles(baseDividerContextStats, {
+      db,
+      room: updatedRoom,
+      messages,
+      roles,
+    });
 
     sendJson(res, 200, {
       ok: true,
@@ -8035,6 +10399,180 @@ export async function handleAgentChatRoutes(ctx) {
       contextStats,
     });
     return true;
+  }
+
+  // 9b. POST /api/agent-chat/rooms/:id/compact (per-role or all-roles real context compaction)
+  const compactMatch = pathname.match(/^\/api\/agent-chat\/rooms\/([^/]+)\/compact$/);
+  if (compactMatch && method === 'POST') {
+    const roomId = safeDecodeURIComponent(compactMatch[1]).trim();
+    const room = getRoomById(db, roomId);
+    if (!room) {
+      return sendError(res, 404, `房间 ${roomId} 不存在`);
+    }
+
+    const body = await readJsonBody(req);
+    const roles = await dsh.fetchRoles({ includeRemote: true });
+    const messages = getRoomMessages(db, roomId);
+    const result = await compactRolesInRoom({
+      db,
+      room,
+      messages,
+      roles,
+      roleId: body?.roleId,
+      actor,
+      auditAction: 'compact_role_context',
+    });
+
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  // 9c. Room Task TodoList CRUD: GET/POST /api/agent-chat/rooms/:id/todos & PATCH/DELETE /:todoId
+  const roomTodosMatch = pathname.match(/^\/api\/agent-chat\/rooms\/([^/]+)\/todos$/);
+  if (roomTodosMatch) {
+    const roomId = safeDecodeURIComponent(roomTodosMatch[1]).trim();
+    const room = getRoomById(db, roomId);
+    if (!room) {
+      return sendError(res, 404, `房间 ${roomId} 不存在`);
+    }
+
+    if (method === 'GET') {
+      sendJson(res, 200, { ok: true, todos: getRoomTodos(db, roomId) });
+      return true;
+    }
+
+    if (method === 'POST') {
+      const body = await readJsonBody(req);
+      const rawItems = Array.isArray(body.items) ? body.items : [body];
+      if (rawItems.length === 0) {
+        return sendError(res, 400, '任务清单不能为空');
+      }
+      if (rawItems.length > 50) {
+        return sendError(res, 400, '单次最多创建 50 条待办任务');
+      }
+
+      const maxOrderRow = db.db
+        .prepare('SELECT COALESCE(MAX(sort_order), -1) AS max_ord FROM agent_chat_todos WHERE room_id = ?')
+        .get(roomId);
+      let nextOrder = Number(maxOrderRow?.max_ord ?? -1) + 1;
+      const ts = nowIso();
+      const created = [];
+
+      const insStmt = db.db.prepare(`
+        INSERT INTO agent_chat_todos (
+          id, room_id, message_id, title, status, assignee_role_id, assignee_name,
+          sort_order, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+
+      for (const item of rawItems) {
+        const title = String(item?.title ?? '').trim().slice(0, 200);
+        if (!title) {
+          return sendError(res, 400, '任务标题（title）必填');
+        }
+        const status = String(item?.status ?? 'todo').trim();
+        if (!VALID_TODO_STATUSES.has(status)) {
+          return sendError(res, 400, 'status 必须为 todo、in_progress、done 或 blocked');
+        }
+        const assigneeRoleId = String(item?.assigneeRoleId ?? item?.assignee_role_id ?? '').trim().slice(0, 64);
+        const assigneeName = String(item?.assigneeName ?? item?.assignee_name ?? '').trim().slice(0, 64);
+        const messageId = String(item?.messageId ?? item?.message_id ?? '').trim().slice(0, 80);
+        const sortOrder =
+          item?.sortOrder !== undefined ? clampInt(item.sortOrder, nextOrder, 0, 100000) : nextOrder++;
+        const id = generateId('todo');
+        insStmt.run(id, roomId, messageId, title, status, assigneeRoleId, assigneeName, sortOrder, ts, ts);
+        const row = db.db.prepare('SELECT * FROM agent_chat_todos WHERE id = ?').get(id);
+        created.push(mapTodoRow(row));
+      }
+
+      db.addAudit({
+        actor,
+        module: 'agent_chat',
+        action: 'create_todos',
+        target: roomId,
+        detail: `Created ${created.length} todo(s) in room ${roomId}`,
+      });
+
+      sendJson(res, 201, {
+        ok: true,
+        todo: created[0] || null,
+        created,
+        todos: getRoomTodos(db, roomId),
+      });
+      return true;
+    }
+  }
+
+  const roomTodoItemMatch = pathname.match(/^\/api\/agent-chat\/rooms\/([^/]+)\/todos\/([^/]+)$/);
+  if (roomTodoItemMatch) {
+    const roomId = safeDecodeURIComponent(roomTodoItemMatch[1]).trim();
+    const todoId = safeDecodeURIComponent(roomTodoItemMatch[2]).trim();
+    const existingTodo = db.db
+      .prepare('SELECT * FROM agent_chat_todos WHERE id = ? AND room_id = ?')
+      .get(todoId, roomId);
+    if (!existingTodo) {
+      return sendError(res, 404, `待办任务 ${todoId} 不存在`);
+    }
+
+    if (method === 'PATCH' || method === 'PUT') {
+      const body = await readJsonBody(req);
+      const title =
+        body.title !== undefined ? String(body.title ?? '').trim().slice(0, 200) : existingTodo.title;
+      if (!title) return sendError(res, 400, '任务标题不能为空');
+      const status =
+        body.status !== undefined ? String(body.status ?? '').trim() : existingTodo.status;
+      if (!VALID_TODO_STATUSES.has(status)) {
+        return sendError(res, 400, 'status 必须为 todo、in_progress、done 或 blocked');
+      }
+      const assigneeRoleId =
+        body.assigneeRoleId !== undefined || body.assignee_role_id !== undefined
+          ? String(body.assigneeRoleId ?? body.assignee_role_id ?? '').trim().slice(0, 64)
+          : existingTodo.assignee_role_id;
+      const assigneeName =
+        body.assigneeName !== undefined || body.assignee_name !== undefined
+          ? String(body.assigneeName ?? body.assignee_name ?? '').trim().slice(0, 64)
+          : existingTodo.assignee_name;
+      const sortOrder =
+        body.sortOrder !== undefined
+          ? clampInt(body.sortOrder, existingTodo.sort_order, 0, 100000)
+          : existingTodo.sort_order;
+      const ts = nowIso();
+
+      db.db
+        .prepare(`
+          UPDATE agent_chat_todos
+          SET title = ?, status = ?, assignee_role_id = ?, assignee_name = ?, sort_order = ?, updated_at = ?
+          WHERE id = ? AND room_id = ?
+        `)
+        .run(title, status, assigneeRoleId, assigneeName, sortOrder, ts, todoId, roomId);
+
+      db.addAudit({
+        actor,
+        module: 'agent_chat',
+        action: 'update_todo',
+        target: `${roomId}/${todoId}`,
+        detail: `Updated todo "${title}" (status=${status})`,
+      });
+
+      const updatedTodo = mapTodoRow(
+        db.db.prepare('SELECT * FROM agent_chat_todos WHERE id = ?').get(todoId)
+      );
+      sendJson(res, 200, { ok: true, todo: updatedTodo, todos: getRoomTodos(db, roomId) });
+      return true;
+    }
+
+    if (method === 'DELETE') {
+      db.db.prepare('DELETE FROM agent_chat_todos WHERE id = ? AND room_id = ?').run(todoId, roomId);
+      db.addAudit({
+        actor,
+        module: 'agent_chat',
+        action: 'delete_todo',
+        target: `${roomId}/${todoId}`,
+        detail: `Deleted todo "${existingTodo.title}"`,
+      });
+      sendJson(res, 200, { ok: true, deletedId: todoId, todos: getRoomTodos(db, roomId) });
+      return true;
+    }
   }
 
   // 10. POST /api/agent-chat/messages/:id/approve
@@ -8367,7 +10905,449 @@ export async function handleAgentChatRoutes(ctx) {
     return true;
   }
 
-  // 12. POST /api/agent-chat/artifacts/:id/export-note
+  // ===========================================================================
+  // 12. Unified Artifact Library, Storage Targets & Archive Rules REST Routes
+  // ===========================================================================
+
+  // 12a. GET & POST /api/agent-chat/storage-targets
+  if (pathname === '/api/agent-chat/storage-targets') {
+    if (method === 'GET') {
+      sendJson(res, 200, {
+        ok: true,
+        targets: listStorageTargets(db, { includeSecrets: false }),
+        defaultLocalRoot: getDefaultArtifactsRoot(db),
+      });
+      return true;
+    }
+
+    if (method === 'POST') {
+      const body = await readJsonBody(req);
+      const name = String(body.name ?? '').trim().slice(0, 64);
+      if (!name) return sendError(res, 400, '存储目标名称必填');
+      const protocol = String(body.protocol ?? 'local').trim().toLowerCase();
+      if (!VALID_PROTOCOLS.has(protocol)) {
+        return sendError(res, 400, 'protocol 必须为 local、webdav、s3 或 http');
+      }
+      const config = body.config && typeof body.config === 'object' ? { ...body.config } : {};
+      // Validate adapter config up front
+      createStorageAdapter({ protocol, config }, { defaultRootDir: getDefaultArtifactsRoot(db) });
+
+      const isDefault = parseBool(body.isDefault, false);
+      const enabled = parseBool(body.enabled, true);
+      const id = generateId('target');
+      const ts = nowIso();
+
+      if (isDefault) {
+        db.db.prepare('UPDATE agent_chat_storage_targets SET is_default = 0, updated_at = ?').run(ts);
+      }
+      db.db
+        .prepare(`
+          INSERT INTO agent_chat_storage_targets (
+            id, name, protocol, is_default, enabled, config_json,
+            last_test_status, last_test_message, last_tested_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, '', '', '', ?, ?)
+        `)
+        .run(id, name, protocol, isDefault ? 1 : 0, enabled ? 1 : 0, JSON.stringify(config), ts, ts);
+
+      if (isDefault) {
+        const curRules = getArtifactRules(db);
+        upsertConfigKey(
+          db,
+          'artifact_rules',
+          JSON.stringify({
+            defaultTargetId: id,
+            pathTemplate: curRules.pathTemplate,
+            autoArchiveGenerated: curRules.autoArchiveGenerated,
+            autoArchiveUploads: curRules.autoArchiveUploads,
+            keepLocalMirror: curRules.keepLocalMirror,
+          })
+        );
+      }
+
+      db.addAudit({
+        actor,
+        module: 'agent_chat',
+        action: 'create_storage_target',
+        target: id,
+        detail: `Created storage target "${name}" (protocol=${protocol}, isDefault=${isDefault})`,
+      });
+
+      sendJson(res, 201, {
+        ok: true,
+        target: getStorageTargetById(db, id, { includeSecrets: false }),
+        targets: listStorageTargets(db, { includeSecrets: false }),
+      });
+      return true;
+    }
+  }
+
+  // 12b. POST /api/agent-chat/storage-targets/:id/test
+  const targetTestMatch = pathname.match(/^\/api\/agent-chat\/storage-targets\/([^/]+)\/test$/);
+  if (targetTestMatch && method === 'POST') {
+    const targetId = safeDecodeURIComponent(targetTestMatch[1]).trim();
+    const target = getStorageTargetById(db, targetId, { includeSecrets: true });
+    if (!target) {
+      return sendError(res, 404, `存储目标 ${targetId} 不存在`);
+    }
+    const ts = nowIso();
+    let testRes;
+    try {
+      const adapter = createStorageAdapter(target, { defaultRootDir: getDefaultArtifactsRoot(db) });
+      testRes = await adapter.testConnection();
+    } catch (err) {
+      testRes = {
+        ok: false,
+        latencyMs: 0,
+        message: String(err?.message || '连接测试失败'),
+      };
+    }
+
+    db.db
+      .prepare(`
+        UPDATE agent_chat_storage_targets
+        SET last_test_status = ?, last_test_message = ?, last_tested_at = ?, updated_at = ?
+        WHERE id = ?
+      `)
+      .run(testRes.ok ? 'ok' : 'error', String(testRes.message || '').slice(0, 300), ts, ts, targetId);
+
+    db.addAudit({
+      actor,
+      module: 'agent_chat',
+      action: 'test_storage_target',
+      target: targetId,
+      detail: `Tested storage target "${target.name}" (${target.protocol}): ok=${testRes.ok}`,
+    });
+
+    sendJson(res, 200, {
+      ok: Boolean(testRes.ok),
+      result: testRes,
+      target: getStorageTargetById(db, targetId, { includeSecrets: false }),
+    });
+    return true;
+  }
+
+  // 12c. PUT / PATCH / DELETE /api/agent-chat/storage-targets/:id
+  const targetItemMatch = pathname.match(/^\/api\/agent-chat\/storage-targets\/([^/]+)$/);
+  if (targetItemMatch) {
+    const targetId = safeDecodeURIComponent(targetItemMatch[1]).trim();
+    const existingTarget = getStorageTargetById(db, targetId, { includeSecrets: true });
+    if (!existingTarget) {
+      return sendError(res, 404, `存储目标 ${targetId} 不存在`);
+    }
+
+    if (method === 'PUT' || method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const name = body.name !== undefined ? String(body.name ?? '').trim().slice(0, 64) : existingTarget.name;
+      if (!name) return sendError(res, 400, '存储目标名称不能为空');
+      const protocol =
+        body.protocol !== undefined
+          ? String(body.protocol ?? '').trim().toLowerCase()
+          : existingTarget.protocol;
+      if (!VALID_PROTOCOLS.has(protocol)) {
+        return sendError(res, 400, 'protocol 必须为 local、webdav、s3 或 http');
+      }
+      const mergedConfig =
+        body.config && typeof body.config === 'object'
+          ? mergeTargetConfigSecrets(body.config, existingTarget.config)
+          : existingTarget.config;
+      createStorageAdapter({ protocol, config: mergedConfig }, { defaultRootDir: getDefaultArtifactsRoot(db) });
+
+      const isDefault =
+        body.isDefault !== undefined ? parseBool(body.isDefault, existingTarget.isDefault) : existingTarget.isDefault;
+      const enabled =
+        body.enabled !== undefined ? parseBool(body.enabled, existingTarget.enabled) : existingTarget.enabled;
+      const ts = nowIso();
+
+      if (isDefault) {
+        db.db.prepare('UPDATE agent_chat_storage_targets SET is_default = 0, updated_at = ?').run(ts);
+      }
+      db.db
+        .prepare(`
+          UPDATE agent_chat_storage_targets
+          SET name = ?, protocol = ?, is_default = ?, enabled = ?, config_json = ?, updated_at = ?
+          WHERE id = ?
+        `)
+        .run(name, protocol, isDefault ? 1 : 0, enabled ? 1 : 0, JSON.stringify(mergedConfig), ts, targetId);
+
+      if (isDefault) {
+        const curRules = getArtifactRules(db);
+        upsertConfigKey(
+          db,
+          'artifact_rules',
+          JSON.stringify({
+            defaultTargetId: targetId,
+            pathTemplate: curRules.pathTemplate,
+            autoArchiveGenerated: curRules.autoArchiveGenerated,
+            autoArchiveUploads: curRules.autoArchiveUploads,
+            keepLocalMirror: curRules.keepLocalMirror,
+          })
+        );
+      }
+
+      db.addAudit({
+        actor,
+        module: 'agent_chat',
+        action: 'update_storage_target',
+        target: targetId,
+        detail: `Updated storage target "${name}" (protocol=${protocol}, isDefault=${isDefault})`,
+      });
+
+      sendJson(res, 200, {
+        ok: true,
+        target: getStorageTargetById(db, targetId, { includeSecrets: false }),
+        targets: listStorageTargets(db, { includeSecrets: false }),
+      });
+      return true;
+    }
+
+    if (method === 'DELETE') {
+      if (targetId === DEFAULT_STORAGE_TARGET_ID) {
+        return sendError(res, 409, '本机默认存储目标不可删除');
+      }
+      const ts = nowIso();
+      db.db.prepare('DELETE FROM agent_chat_storage_targets WHERE id = ?').run(targetId);
+      // Fallback default target to target-local-default if deleted target was default
+      const curRules = getArtifactRules(db);
+      if (curRules.defaultTargetId === targetId || existingTarget.isDefault) {
+        db.db
+          .prepare('UPDATE agent_chat_storage_targets SET is_default = 1, updated_at = ? WHERE id = ?')
+          .run(ts, DEFAULT_STORAGE_TARGET_ID);
+        upsertConfigKey(
+          db,
+          'artifact_rules',
+          JSON.stringify({
+            defaultTargetId: DEFAULT_STORAGE_TARGET_ID,
+            pathTemplate: curRules.pathTemplate,
+            autoArchiveGenerated: curRules.autoArchiveGenerated,
+            autoArchiveUploads: curRules.autoArchiveUploads,
+            keepLocalMirror: curRules.keepLocalMirror,
+          })
+        );
+      }
+
+      db.addAudit({
+        actor,
+        module: 'agent_chat',
+        action: 'delete_storage_target',
+        target: targetId,
+        detail: `Deleted storage target "${existingTarget.name}"`,
+      });
+
+      sendJson(res, 200, {
+        ok: true,
+        deletedId: targetId,
+        targets: listStorageTargets(db, { includeSecrets: false }),
+      });
+      return true;
+    }
+  }
+
+  // 12d. GET & PUT /api/agent-chat/artifact-rules
+  if (pathname === '/api/agent-chat/artifact-rules') {
+    if (method === 'GET') {
+      sendJson(res, 200, { ok: true, rules: getArtifactRules(db) });
+      return true;
+    }
+    if (method === 'PUT' || method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const updatedRules = saveArtifactRules(db, body);
+      db.addAudit({
+        actor,
+        module: 'agent_chat',
+        action: 'update_artifact_rules',
+        target: updatedRules.defaultTargetId,
+        detail: `Updated artifact rules (target=${updatedRules.defaultTargetId}, template=${updatedRules.pathTemplate})`,
+      });
+      sendJson(res, 200, { ok: true, rules: updatedRules });
+      return true;
+    }
+  }
+
+  // 12e. POST /api/agent-chat/artifacts/upload (base64 upload up to 12MB + magic check + archive)
+  if (pathname === '/api/agent-chat/artifacts/upload' && method === 'POST') {
+    const body = await readJsonBody(req, 18 * 1024 * 1024);
+    const filename = String(body.filename ?? '').trim().slice(0, 160);
+    if (!filename) {
+      return sendError(res, 400, 'filename 必填');
+    }
+    const rawB64 = String(body.dataBase64 ?? '').trim();
+    if (!rawB64) {
+      return sendError(res, 400, 'dataBase64 必填');
+    }
+    const dataUrlMatch = rawB64.match(/^data:([^;]+);base64,([\s\S]+)$/);
+    const cleanB64 = (dataUrlMatch ? dataUrlMatch[2] : rawB64).replace(/\s+/g, '');
+    const declaredMime = String(body.mimeType || dataUrlMatch?.[1] || '').trim();
+    const buf = Buffer.from(cleanB64, 'base64');
+    if (buf.length === 0) {
+      return sendError(res, 400, '上传文件内容为空');
+    }
+    if (buf.length > MAX_UPLOAD_BYTES) {
+      return sendError(res, 413, '单个上传文件不能超过 12MB');
+    }
+
+    const roomId = String(body.roomId ?? '').trim();
+    const room = roomId ? getRoomById(db, roomId) : null;
+    const title = String(body.title ?? filename.replace(/\.[^.]+$/, '') ?? filename).trim().slice(0, 120);
+    const targetId = String(body.targetId ?? '').trim();
+
+    const artifact = await storeArtifactObject({
+      db,
+      targetId,
+      room,
+      roomId: room ? room.id : roomId,
+      roomTitle: room ? room.name : '',
+      messageId: String(body.messageId ?? '').trim(),
+      roleId: '',
+      roleName: actor,
+      source: 'upload',
+      title,
+      filename,
+      mimeType: declaredMime,
+      buffer: buf,
+    });
+
+    db.addAudit({
+      actor,
+      module: 'agent_chat',
+      action: 'upload_artifact',
+      target: artifact.id,
+      detail: `Uploaded "${filename}" (${artifact.sizeBytes}B, protocol=${artifact.protocol}, path=${artifact.storagePath})`,
+    });
+
+    sendJson(res, 201, { ok: true, artifact });
+    return true;
+  }
+
+  // 12f. GET & POST /api/agent-chat/artifacts (unified list & generated artifact archive)
+  if (pathname === '/api/agent-chat/artifacts') {
+    if (method === 'GET') {
+      const roomIdFilter = String(url.searchParams.get('roomId') || '').trim();
+      const categoryFilter = String(url.searchParams.get('category') || '').trim();
+      const sourceFilter = String(url.searchParams.get('source') || '').trim();
+      const targetIdFilter = String(url.searchParams.get('targetId') || '').trim();
+      const qFilter = String(url.searchParams.get('q') || '').trim();
+      const pinnedParam = url.searchParams.get('pinned');
+      const includeDisbandedParam = url.searchParams.get('includeDisbanded');
+
+      const clauses = [];
+      const params = [];
+      if (roomIdFilter) {
+        clauses.push('room_id = ?');
+        params.push(roomIdFilter);
+      }
+      if (categoryFilter && VALID_ARTIFACT_CATEGORIES.has(categoryFilter)) {
+        clauses.push('category = ?');
+        params.push(categoryFilter);
+      }
+      if (sourceFilter && VALID_ARTIFACT_SOURCES.has(sourceFilter)) {
+        clauses.push('source = ?');
+        params.push(sourceFilter);
+      }
+      if (targetIdFilter) {
+        clauses.push('target_id = ?');
+        params.push(targetIdFilter);
+      }
+      if (pinnedParam !== null && pinnedParam !== '') {
+        clauses.push('pinned = ?');
+        params.push(parseBool(pinnedParam, false) ? 1 : 0);
+      }
+      if (includeDisbandedParam !== null && includeDisbandedParam !== '' && !parseBool(includeDisbandedParam, true)) {
+        clauses.push('room_disbanded = 0');
+      }
+      if (qFilter) {
+        const like = `%${qFilter}%`;
+        clauses.push('(title LIKE ? OR filename LIKE ? OR storage_path LIKE ? OR room_title LIKE ? OR excerpt LIKE ?)');
+        params.push(like, like, like, like, like);
+      }
+
+      const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const rows = db.db
+        .prepare(`SELECT * FROM agent_chat_artifacts ${whereSql} ORDER BY pinned DESC, created_at DESC, rowid DESC LIMIT 300`)
+        .all(...params);
+      const roomNameLookup = new Map(
+        db.db
+          .prepare('SELECT id, name FROM agent_chat_rooms')
+          .all()
+          .map((r) => [r.id, r.name])
+      );
+      sendJson(res, 200, {
+        ok: true,
+        artifacts: rows.map((row) => mapArtifactRow(row, roomNameLookup.get(row.room_id) || '')),
+      });
+      return true;
+    }
+
+    if (method === 'POST') {
+      const body = await readJsonBody(req);
+      const title = String(body.title ?? '').trim().slice(0, 120);
+      if (!title) return sendError(res, 400, '产物标题（title）必填');
+      const rawContent = String(body.content ?? '');
+      const buf = Buffer.from(rawContent, 'utf8');
+      if (buf.length > MAX_UPLOAD_BYTES) {
+        return sendError(res, 413, '产物内容不能超过 12MB');
+      }
+      const roomId = String(body.roomId ?? '').trim();
+      const room = roomId ? getRoomById(db, roomId) : null;
+      const category = String(body.category ?? '').trim();
+      const filename = String(body.filename ?? '').trim().slice(0, 160);
+      const mimeType = String(body.mimeType ?? '').trim();
+
+      const artifact = await storeArtifactObject({
+        db,
+        targetId: String(body.targetId ?? '').trim(),
+        room,
+        roomId: room ? room.id : roomId,
+        roomTitle: room ? room.name : String(body.roomTitle ?? '').trim(),
+        messageId: String(body.messageId ?? '').trim(),
+        roleId: String(body.roleId ?? '').trim(),
+        roleName: String(body.roleName ?? '').trim(),
+        source: VALID_ARTIFACT_SOURCES.has(body.source) ? body.source : 'generated',
+        category: VALID_ARTIFACT_CATEGORIES.has(category) ? category : '',
+        title,
+        kind: String(body.kind ?? 'markdown').trim(),
+        filename,
+        mimeType,
+        buffer: buf,
+        summary: String(body.summary ?? '').trim(),
+        pinned: parseBool(body.pinned, false),
+      });
+
+      db.addAudit({
+        actor,
+        module: 'agent_chat',
+        action: 'create_artifact',
+        target: artifact.id,
+        detail: `Archived generated artifact "${title}" (${artifact.protocol}:${artifact.storagePath})`,
+      });
+
+      sendJson(res, 201, { ok: true, artifact });
+      return true;
+    }
+  }
+
+  // 12g. GET /api/agent-chat/artifacts/:id/content (raw content stream / safe attachment download)
+  const artContentMatch = pathname.match(/^\/api\/agent-chat\/artifacts\/([^/]+)\/content$/);
+  if (artContentMatch && method === 'GET') {
+    const artId = safeDecodeURIComponent(artContentMatch[1]).trim();
+    const artRow = db.db.prepare('SELECT * FROM agent_chat_artifacts WHERE id = ?').get(artId);
+    if (!artRow) {
+      return sendError(res, 404, `产物 ${artId} 不存在`);
+    }
+    const buf = await readArtifactBuffer(db, artRow);
+    const download = parseBool(url.searchParams.get('download'), false);
+    const mime = String(artRow.mime_type || 'application/octet-stream');
+    res.writeHead(200, {
+      'Content-Type': mime,
+      'Content-Length': String(buf.length),
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Disposition': buildSafeContentDisposition(artRow.filename || artRow.title || artRow.id, { download }),
+      'Cache-Control': 'private, max-age=60',
+    });
+    res.end(buf);
+    return true;
+  }
+
+  // 12h. POST /api/agent-chat/artifacts/:id/export-note
   const exportMatch = pathname.match(/^\/api\/agent-chat\/artifacts\/([^/]+)\/export-note$/);
   if (exportMatch && method === 'POST') {
     const artId = safeDecodeURIComponent(exportMatch[1]).trim();
@@ -8380,8 +11360,8 @@ export async function handleAgentChatRoutes(ctx) {
     const room = getRoomById(db, artifact.roomId);
 
     const title = String(body.title ?? artifact.title ?? 'Agent 聊天室产物').trim().slice(0, 80);
-    const noteBody = String(body.body ?? artifact.content ?? artifact.summary ?? title).slice(0, 20000);
-    const location = String(body.location ?? `Agent聊天室 / ${room?.name || artifact.roomId}`)
+    const noteBody = String(body.body ?? artifact.content ?? artifact.excerpt ?? artifact.summary ?? title).slice(0, 20000);
+    const location = String(body.location ?? `Agent聊天室 / ${room?.name || artifact.roomTitle || artifact.roomId}`)
       .trim()
       .slice(0, 160);
 
@@ -8410,6 +11390,84 @@ export async function handleAgentChatRoutes(ctx) {
     );
     sendJson(res, 201, { ok: true, artifact: updatedArtifact, note });
     return true;
+  }
+
+  // 12i. GET / PATCH / DELETE /api/agent-chat/artifacts/:id
+  const artItemMatch = pathname.match(/^\/api\/agent-chat\/artifacts\/([^/]+)$/);
+  if (artItemMatch) {
+    const artId = safeDecodeURIComponent(artItemMatch[1]).trim();
+    const artRow = db.db.prepare('SELECT * FROM agent_chat_artifacts WHERE id = ?').get(artId);
+    if (!artRow) {
+      return sendError(res, 404, `产物 ${artId} 不存在`);
+    }
+
+    if (method === 'GET') {
+      const liveRoomName = artRow.room_id
+        ? db.db.prepare('SELECT name FROM agent_chat_rooms WHERE id = ?').get(artRow.room_id)?.name || ''
+        : '';
+      const artifact = mapArtifactRow(artRow, liveRoomName);
+      const textLike = isTextLikeArtifact(artifact.mimeType, artifact.ext);
+      if (textLike && !artifact.content) {
+        try {
+          const buf = await readArtifactBuffer(db, artRow);
+          artifact.content = extractTextExcerpt(buf, 65536);
+        } catch {
+          artifact.content = artifact.excerpt || '';
+        }
+      }
+      const textContent = textLike ? (artifact.content ?? artifact.excerpt ?? '') : null;
+      sendJson(res, 200, { ok: true, artifact, textContent });
+      return true;
+    }
+
+    if (method === 'PATCH' || method === 'PUT') {
+      const body = await readJsonBody(req);
+      const title =
+        body.title !== undefined ? String(body.title ?? '').trim().slice(0, 120) : artRow.title;
+      if (!title) return sendError(res, 400, '产物标题不能为空');
+      const pinned = body.pinned !== undefined ? parseBool(body.pinned, Boolean(artRow.pinned)) : Boolean(artRow.pinned);
+      const category =
+        body.category !== undefined ? String(body.category ?? '').trim() : artRow.category;
+      if (!VALID_ARTIFACT_CATEGORIES.has(category)) {
+        return sendError(res, 400, 'category 必须为 image、file、report、code 或 config');
+      }
+      const ts = nowIso();
+      db.db
+        .prepare('UPDATE agent_chat_artifacts SET title = ?, pinned = ?, category = ?, updated_at = ? WHERE id = ?')
+        .run(title, pinned ? 1 : 0, category, ts, artId);
+
+      db.addAudit({
+        actor,
+        module: 'agent_chat',
+        action: 'update_artifact',
+        target: artId,
+        detail: `Updated artifact "${title}" (pinned=${pinned}, category=${category})`,
+      });
+
+      const updatedArt = mapArtifactRow(
+        db.db.prepare('SELECT * FROM agent_chat_artifacts WHERE id = ?').get(artId)
+      );
+      sendJson(res, 200, { ok: true, artifact: updatedArt });
+      return true;
+    }
+
+    if (method === 'DELETE') {
+      const keepFile = parseBool(url.searchParams.get('keepFile'), false);
+      let fileDeleted = false;
+      if (!keepFile) {
+        fileDeleted = await deleteArtifactObject(db, artRow);
+      }
+      db.db.prepare('DELETE FROM agent_chat_artifacts WHERE id = ?').run(artId);
+      db.addAudit({
+        actor,
+        module: 'agent_chat',
+        action: 'delete_artifact',
+        target: artId,
+        detail: `Deleted artifact "${artRow.title}" (keepFile=${keepFile}, fileDeleted=${fileDeleted})`,
+      });
+      sendJson(res, 200, { ok: true, deletedId: artId, fileDeleted });
+      return true;
+    }
   }
 
   // ===========================================================================

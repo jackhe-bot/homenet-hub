@@ -1117,7 +1117,7 @@ export async function renderView(hostEl) {
       title: isEdit ? '编辑往来流水' : '记一笔往来账',
       subtitle: isEdit
         ? `流水编号 ${editing.id}${isAutoSplitChild ? ' · 组还款自动分摊子流水' : ''}`
-        : '所有金额精确到分存储，仅在二级密码解锁后可见',
+        : '',
       width: 560,
       contentHtml: `<div id="psEntryFormHost" class="ps-ledger-drawer"></div>`,
       onMount(bodyEl, { close }) {
@@ -1212,7 +1212,7 @@ export async function renderView(hostEl) {
                 </div>
 
                 <div class="field">
-                  <label for="psEntryAmount">金额（元） <span class="hint">自动精确到分</span></label>
+                  <label for="psEntryAmount">金额（元）</label>
                   <input
                     id="psEntryAmount"
                     type="number"
@@ -1300,7 +1300,6 @@ export async function renderView(hostEl) {
                   <button type="button" class="btn btn-tonal btn-sm" id="btnEntryAddImg" ${uploading ? 'disabled' : ''}>
                     ${uploading ? '上传中…' : '+ 上传转账/收据凭证'}
                   </button>
-                  <span class="muted" style="font-size:11.5px;">凭证受二级密码 423 保护</span>
                 </div>
                 ${
                   images.length
@@ -1696,7 +1695,6 @@ export async function renderView(hostEl) {
           <section class="ps-detail-section">
             <div class="ps-detail-sec-head">
               <h4 class="ps-detail-sec-title">往来记录 (${contactTimeline.length} 条)</h4>
-              <span class="muted" style="font-size:11.5px;">点击卡片查看详情与凭证</span>
             </div>
             <div class="ps-contact-timeline" id="psContactTimelineList">
               ${
@@ -1787,7 +1785,6 @@ export async function renderView(hostEl) {
 
     openDrawer({
       title: isEdit ? '编辑借款分组' : '新建借款分组',
-      subtitle: '同一分组可合并同一联系人的多笔同方向借出或借入本金流水',
       width: 560,
       contentHtml: `<div id="psGroupFormHost" class="ps-ledger-drawer"></div>`,
       onMount(bodyEl, { close }) {
@@ -2174,10 +2171,6 @@ export async function renderView(hostEl) {
               ${lockSubmitting ? '验证中…' : '解锁进入'}
             </button>
           </form>
-          <div class="ps-lock-hint">
-            <span>接口与凭证受 HTTP 423 实时保护</span>
-            <span class="mono">15 min TTL</span>
-          </div>
         </section>
       </div>
     `;
@@ -2323,7 +2316,6 @@ export async function renderView(hostEl) {
           <input id="psContactSearch" type="text" placeholder="按联系人姓名筛选…" value="${esc(contactSearch)}" autocomplete="off" />
           ${contactSearch ? `<button type="button" class="ps-search-clear" id="btnClearContactSearch" aria-label="清空">×</button>` : ''}
         </div>
-        <span class="muted" style="font-size:12px;">点击任意联系人展开详情抽屉、借款分组与合并往来流水</span>
       </div>
 
       ${

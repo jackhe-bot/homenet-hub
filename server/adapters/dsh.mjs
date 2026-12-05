@@ -1042,6 +1042,31 @@ export class DshAdapter {
     return map;
   }
 
+  _readDbSkillsList() {
+    if (!this.db?.db) return [];
+    try {
+      const rows = this.db.db
+        .prepare('SELECT * FROM agent_chat_skills WHERE enabled = 1 ORDER BY updated_at DESC, rowid ASC')
+        .all();
+      return rows.map((row) => ({
+        id: row.id,
+        name: row.name || '',
+        command: row.command || '',
+        category: row.category || 'general',
+        description: row.description || '',
+        instruction: row.instruction || '',
+        enabled: row.enabled !== 0,
+        roleIds: parseJsonSafe(row.role_ids_json, []),
+        source: row.source || 'custom',
+        createdAt: row.created_at || '',
+        updatedAt: row.updated_at || '',
+      }));
+    } catch {
+      // agent_chat_skills table may not be initialized yet
+      return [];
+    }
+  }
+
   _readDbRolePrefsMap() {
     const map = new Map();
     if (!this.db?.db) return map;
@@ -1609,11 +1634,38 @@ export class DshAdapter {
 
     const normalizedMessages = (Array.isArray(messages) ? messages : [])
       .filter((m) => m && typeof m === 'object' && typeof m.role === 'string')
-      .map((m) => ({
-        role: String(m.role).trim(),
-        content: typeof m.content === 'string' ? m.content : String(m.content ?? ''),
-      }))
-      .filter((m) => m.role && m.content.trim().length > 0);
+      .map((m) => {
+        const role = String(m.role).trim();
+        if (Array.isArray(m.content)) {
+          const parts = m.content
+            .map((part) => {
+              if (!part || typeof part !== 'object') return null;
+              if (part.type === 'text') {
+                const t = String(part.text ?? '').trim();
+                return t ? { type: 'text', text: t } : null;
+              }
+              if (part.type === 'image_url' && part.image_url?.url) {
+                return {
+                  type: 'image_url',
+                  image_url: {
+                    url: String(part.image_url.url),
+                    ...(part.image_url.detail ? { detail: String(part.image_url.detail) } : {}),
+                  },
+                };
+              }
+              return null;
+            })
+            .filter(Boolean);
+          return { role, content: parts };
+        }
+        return {
+          role,
+          content: typeof m.content === 'string' ? m.content : String(m.content ?? ''),
+        };
+      })
+      .filter((m) =>
+        m.role && (Array.isArray(m.content) ? m.content.length > 0 : m.content.trim().length > 0)
+      );
     if (normalizedMessages.length === 0) {
       throw createHttpError(400, '模型网关对话消息列表不能为空');
     }
@@ -2664,15 +2716,30 @@ export class DshAdapter {
       }
     }
 
-    return Array.from(mergedMap.values()).map((r) => ({
-      ...r,
-      tone: r.tone && ROLE_TONES.includes(r.tone) ? r.tone : deriveRoleTone(r.id, r.color),
-      shortLabel: deriveRoleShortLabel(r),
-      roleDesc: r.desc || '',
-      defaultModel: r.defaultModel || DEFAULT_ACP_MODEL,
-      model: r.defaultModel || DEFAULT_ACP_MODEL,
-      autoModel: r.autoModel !== false,
-    }));
+    const enabledSkills = this._readDbSkillsList();
+    return Array.from(mergedMap.values()).map((r) => {
+      const boundSkills = enabledSkills
+        .filter((sk) => Array.isArray(sk.roleIds) && (sk.roleIds.includes('*') || sk.roleIds.includes(r.id)))
+        .map((sk) => ({
+          id: sk.id,
+          name: sk.name,
+          command: sk.command,
+          category: sk.category,
+          description: sk.description,
+          instruction: sk.instruction,
+          source: sk.source,
+        }));
+      return {
+        ...r,
+        tone: r.tone && ROLE_TONES.includes(r.tone) ? r.tone : deriveRoleTone(r.id, r.color),
+        shortLabel: deriveRoleShortLabel(r),
+        roleDesc: r.desc || '',
+        defaultModel: r.defaultModel || DEFAULT_ACP_MODEL,
+        model: r.defaultModel || DEFAULT_ACP_MODEL,
+        autoModel: r.autoModel !== false,
+        skills: boundSkills,
+      };
+    });
   }
 
   async testConnection(override = {}) {

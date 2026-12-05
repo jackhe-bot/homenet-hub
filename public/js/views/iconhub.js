@@ -414,7 +414,7 @@ function createServiceLinkageController({ ctx, getIcons, onAfterBind }) {
 
     openModal({
       title: `为「${entry.name}」绑定 IconHub 图标`,
-      subtitle: `${entry.domain || entry.href || '服务入口'} · 保存后同步更新 Homepage 与 Web 代理图标`,
+      subtitle: entry.domain || entry.href || '',
       width: 600,
       contentHtml: `
         <div class="hp-drawer-stack">
@@ -1060,7 +1060,7 @@ export async function renderView(hostEl, ctx) {
 
     panel.innerHTML = `
       <div class="ih-inspector-top">
-        <span class="ih-inspector-eyebrow">ICON INSPECTOR</span>
+        <span></span>
         <button type="button" class="ih-inspector-close" id="ihInspectorClose" aria-label="关闭详情面板" title="关闭 (Esc)">×</button>
       </div>
 
@@ -1113,7 +1113,6 @@ export async function renderView(hostEl, ctx) {
       <div class="ih-insp-block">
         <div class="ih-insp-label">
           <span>网络地址</span>
-          <span class="mono" style="font-weight:500;">直链免登录</span>
         </div>
         <div class="ih-copy-row">
           <input type="text" class="ih-readonly-input" id="ihFullUrlInput" readonly value="${esc(fullUrl)}" aria-label="图标网络地址" />
@@ -1721,7 +1720,6 @@ export async function renderView(hostEl, ctx) {
 
     openModal({
       title: '添加图标',
-      subtitle: '支持公共库检索、本地多文件上传、远程网址拉取或剪贴板直接粘贴，自动生成 /i/:slug 直链',
       width: 680,
       contentHtml: `
         <form class="ih-add-modal" id="ihAddModalForm">
@@ -1780,7 +1778,6 @@ export async function renderView(hostEl, ctx) {
                 type="url"
                 placeholder="https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/grafana.svg"
               />
-              <span class="field-hint">服务端拉取并校验图片格式（内置 SSRF 防护与 SVG 安全净化），持久化保存到本地</span>
             </div>
           </div>
 
@@ -2425,14 +2422,14 @@ export async function renderView(hostEl, ctx) {
 
           <div class="ih-storage-card">
             <div class="ih-storage-head">
-              <span>本地持久化 · SQLite</span>
+              <span>存储占用</span>
               <span class="ih-storage-size">${esc(fmtBytes(totalBytes))}</span>
             </div>
             <div class="ih-storage-bar" role="progressbar" aria-valuenow="${builtinPct}" aria-valuemin="0" aria-valuemax="100">
               <div class="ih-storage-bar-builtin" style="width:${builtinPct}%;"></div>
               <div class="ih-storage-bar-custom" style="width:${customPct}%;"></div>
             </div>
-            <div class="ih-storage-foot">图标与数据分离存储 · 内置 ${data.builtinCount || 0} / 自托管 ${data.customCount || 0}</div>
+            <div class="ih-storage-foot">内置 ${data.builtinCount || 0} · 自托管 ${data.customCount || 0}</div>
           </div>
         </aside>
 
@@ -2491,7 +2488,6 @@ export async function renderView(hostEl, ctx) {
           <!-- Header Status Row -->
           <div class="ih-header-row">
             <div class="ih-header-titles">
-              <span class="ih-eyebrow">ICON LIBRARY</span>
               <div class="ih-heading-line">
                 <h2 class="ih-heading">图标库</h2>
                 <span class="ih-scope-crumb" id="ihScopeCrumb">${esc(getScopeLabel())}</span>
@@ -2501,8 +2497,6 @@ export async function renderView(hostEl, ctx) {
               <span class="ih-stat-item">图标总数 <strong>${data.total || 0}</strong></span>
               <span class="ih-stat-sep" aria-hidden="true"></span>
               <span class="ih-stat-item">自定义入库 <strong>${data.customCount || 0}</strong></span>
-              <span class="ih-stat-sep" aria-hidden="true"></span>
-              <span class="ih-sync-pill"><span class="ih-sync-dot" aria-hidden="true"></span>已同步</span>
             </div>
           </div>
 

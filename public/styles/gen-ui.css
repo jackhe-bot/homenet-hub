@@ -1,0 +1,1116 @@
+/* ============================================================================
+ * HomeNet Hub — Declarative Generative UI Styles (.gui-*)
+ * Apple macOS Sonoma / Linear Glass Aesthetic · Light (Porcelain) & Dark (Obsidian)
+ * Standalone namespace — zero collision with app.css / agent-chat.css
+ * ============================================================================ */
+
+.gui-stack {
+  --gui-surface: rgba(255, 255, 255, 0.84);
+  --gui-surface-low: rgba(244, 247, 252, 0.86);
+  --gui-surface-hover: rgba(255, 255, 255, 0.96);
+  --gui-border: rgba(15, 23, 42, 0.085);
+  --gui-border-strong: rgba(15, 23, 42, 0.14);
+  --gui-specular: rgba(255, 255, 255, 0.86);
+  --gui-shadow:
+    inset 0 1px 0 var(--gui-specular),
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 10px 26px -18px rgba(30, 58, 138, 0.16);
+  --gui-shadow-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 6px 18px -8px rgba(37, 99, 235, 0.20);
+  --gui-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  margin-top: 8px;
+}
+
+[data-theme="dark"] .gui-stack {
+  --gui-surface: rgba(22, 27, 40, 0.82);
+  --gui-surface-low: rgba(29, 36, 52, 0.78);
+  --gui-surface-hover: rgba(36, 44, 64, 0.92);
+  --gui-border: rgba(255, 255, 255, 0.09);
+  --gui-border-strong: rgba(255, 255, 255, 0.15);
+  --gui-specular: rgba(255, 255, 255, 0.08);
+  --gui-shadow:
+    inset 0 1px 0 var(--gui-specular),
+    0 1px 2px rgba(0, 0, 0, 0.32),
+    0 14px 30px -18px rgba(0, 0, 0, 0.56);
+  --gui-shadow-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 8px 22px -8px rgba(56, 152, 255, 0.26);
+}
+
+.gui-stack.is-compact {
+  gap: 10px;
+}
+
+.gui-ic {
+  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+/* Base Block Shell */
+.gui-block {
+  position: relative;
+  min-width: 0;
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: var(--gui-surface);
+  backdrop-filter: blur(18px) saturate(155%);
+  -webkit-backdrop-filter: blur(18px) saturate(155%);
+  border: 1px solid var(--gui-border);
+  box-shadow: var(--gui-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.gui-stack.is-compact .gui-block {
+  padding: 12px 13px;
+  border-radius: 16px;
+  gap: 10px;
+}
+
+.gui-block-actions {
+  padding: 10px 12px;
+}
+
+/* Header */
+.gui-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.gui-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.gui-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.gui-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 660;
+  letter-spacing: -0.012em;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+/* Semantic Pills */
+.gui-pill,
+.gui-status-pill,
+.gui-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.gui-pill.tone-accent,
+.gui-status-pill.tone-accent,
+.gui-delta.tone-accent {
+  background: var(--accent-dim, rgba(37, 99, 235, 0.10));
+  border-color: var(--accent-border, rgba(37, 99, 235, 0.24));
+  color: var(--accent-text, #2563eb);
+}
+
+.gui-pill.tone-ok,
+.gui-status-pill.tone-ok,
+.gui-delta.tone-ok {
+  background: var(--ok-dim, rgba(16, 185, 129, 0.12));
+  border-color: var(--ok-border, rgba(16, 185, 129, 0.26));
+  color: var(--ok-text, #059669);
+}
+
+.gui-pill.tone-warn,
+.gui-status-pill.tone-warn,
+.gui-delta.tone-warn {
+  background: var(--warn-dim, rgba(245, 158, 11, 0.12));
+  border-color: var(--warn-border, rgba(245, 158, 11, 0.28));
+  color: var(--warn-text, #d97706);
+}
+
+.gui-pill.tone-danger,
+.gui-status-pill.tone-danger,
+.gui-delta.tone-danger {
+  background: var(--danger-dim, rgba(239, 68, 68, 0.12));
+  border-color: var(--danger-border, rgba(239, 68, 68, 0.26));
+  color: var(--danger-text, #dc2626);
+}
+
+.gui-pill.tone-indigo,
+.gui-status-pill.tone-indigo,
+.gui-delta.tone-indigo {
+  background: var(--indigo-dim, rgba(99, 102, 241, 0.12));
+  border-color: var(--indigo-border, rgba(99, 102, 241, 0.26));
+  color: var(--indigo-text, #4f46e5);
+}
+
+.gui-pill.tone-teal,
+.gui-status-pill.tone-teal,
+.gui-delta.tone-teal {
+  background: var(--teal-dim, rgba(20, 184, 166, 0.12));
+  border-color: var(--teal-border, rgba(20, 184, 166, 0.26));
+  color: var(--teal-text, #0f766e);
+}
+
+.gui-pill.tone-neutral,
+.gui-status-pill.tone-neutral,
+.gui-delta.tone-neutral {
+  background: var(--gui-surface-low);
+  border-color: var(--gui-border);
+  color: var(--text-secondary);
+}
+
+.gui-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+/* ============================================================================
+ * 1. Metrics Grid
+ * ============================================================================ */
+.gui-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.gui-metrics-grid[data-cols="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.gui-metrics-grid[data-cols="4"] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.gui-stack.is-compact .gui-metrics-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.gui-metric-tile {
+  position: relative;
+  overflow: hidden;
+  min-width: 0;
+  padding: 12px 13px 11px;
+  border-radius: 14px;
+  background: var(--gui-surface-low);
+  border: 1px solid var(--gui-border);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: transform 170ms var(--gui-ease), border-color 170ms ease, background-color 170ms ease, box-shadow 170ms ease;
+}
+
+.gui-metric-tile.is-clickable {
+  cursor: pointer;
+}
+
+.gui-metric-tile:hover {
+  background: var(--gui-surface-hover);
+  border-color: var(--gui-border-strong);
+}
+
+.gui-metric-tile.is-clickable:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent-border, rgba(37, 99, 235, 0.34));
+  box-shadow: var(--gui-shadow-hover);
+}
+
+.gui-metric-tile.is-clickable:active {
+  transform: translateY(0) scale(0.988);
+}
+
+.gui-metric-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2.5px;
+  background: var(--accent, #2563eb);
+  opacity: 0.72;
+}
+
+.gui-metric-tile.tone-ok .gui-metric-bar { background: var(--ok, #10b981); }
+.gui-metric-tile.tone-warn .gui-metric-bar { background: var(--warn, #f59e0b); }
+.gui-metric-tile.tone-danger .gui-metric-bar { background: var(--danger, #ef4444); }
+.gui-metric-tile.tone-indigo .gui-metric-bar { background: var(--indigo, #6366f1); }
+.gui-metric-tile.tone-teal .gui-metric-bar { background: var(--teal, #14b8a6); }
+.gui-metric-tile.tone-neutral .gui-metric-bar { background: var(--text-muted, #94a3b8); opacity: 0.38; }
+
+.gui-metric-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.gui-metric-label {
+  font-size: 11.5px;
+  font-weight: 560;
+  color: var(--text-secondary);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.gui-metric-val-row {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.gui-metric-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 21px;
+  font-weight: 740;
+  letter-spacing: -0.028em;
+  line-height: 1.15;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.gui-stack.is-compact .gui-metric-val {
+  font-size: 18px;
+}
+
+.gui-metric-unit {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.gui-metric-detail {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* ============================================================================
+ * 2. Pure SVG Charts (Bar / Line / Donut)
+ * ============================================================================ */
+.gui-chart-svg-wrap {
+  width: 100%;
+  overflow: hidden;
+}
+
+.gui-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.gui-svg-grid {
+  stroke: var(--gui-border);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.gui-svg-track {
+  fill: rgba(15, 23, 42, 0.05);
+}
+
+[data-theme="dark"] .gui-svg-track {
+  fill: rgba(255, 255, 255, 0.06);
+}
+
+.gui-svg-bar {
+  transition: filter 160ms ease, opacity 160ms ease;
+}
+
+.gui-svg-bar-group:hover .gui-svg-bar {
+  filter: brightness(1.1);
+}
+
+.gui-svg-lbl {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 540;
+  fill: var(--text-secondary);
+}
+
+.gui-svg-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 650;
+  fill: var(--text-primary);
+}
+
+.gui-svg-axis {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  fill: var(--text-muted);
+}
+
+.gui-svg-pt {
+  transition: transform 150ms var(--gui-ease);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.gui-svg-pt-group:hover .gui-svg-pt {
+  transform: scale(1.35);
+}
+
+.gui-svg-pt-core {
+  fill: #ffffff;
+}
+
+[data-theme="dark"] .gui-svg-pt-core {
+  fill: #151a25;
+}
+
+.gui-svg-donut-track {
+  stroke: rgba(15, 23, 42, 0.06);
+}
+
+[data-theme="dark"] .gui-svg-donut-track {
+  stroke: rgba(255, 255, 255, 0.08);
+}
+
+.gui-svg-donut-slice {
+  transition: opacity 150ms ease, filter 150ms ease;
+}
+
+.gui-svg-donut-slice:hover {
+  filter: brightness(1.08);
+}
+
+.gui-donut-layout {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.gui-donut-ring-wrap {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.gui-donut-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  pointer-events: none;
+  padding: 0 12px;
+}
+
+.gui-donut-center-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  font-weight: 740;
+  color: var(--text-primary);
+  line-height: 1.15;
+}
+
+.gui-donut-center-lbl {
+  font-size: 10px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.gui-donut-legend {
+  flex: 1 1 160px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.gui-donut-leg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 8px;
+  border-radius: 9px;
+  transition: background-color 140ms ease;
+}
+
+.gui-donut-leg-row:hover {
+  background: var(--gui-surface-low);
+}
+
+.gui-donut-leg-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.gui-donut-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.gui-donut-leg-name {
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gui-donut-leg-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+}
+
+.gui-donut-leg-val {
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.gui-donut-leg-pct {
+  color: var(--text-muted);
+  min-width: 30px;
+  text-align: right;
+}
+
+/* ============================================================================
+ * 3. Interactive Table
+ * ============================================================================ */
+.gui-table-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.gui-table-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  max-width: 240px;
+}
+
+.gui-table-search .gui-ic {
+  position: absolute;
+  left: 9px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.gui-table-search input {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px 0 28px;
+  border-radius: 10px;
+  border: 1px solid var(--gui-border);
+  background: var(--gui-surface-low);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.gui-table-search input:focus {
+  background: var(--gui-surface-hover);
+  border-color: var(--accent, #2563eb);
+  box-shadow: 0 0 0 3px var(--accent-dim, rgba(37, 99, 235, 0.14));
+}
+
+.gui-table-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.gui-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: 12px;
+  border: 1px solid var(--gui-border);
+  background: var(--gui-surface-low);
+}
+
+.gui-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.gui-table thead th {
+  padding: 8px 11px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--text-muted);
+  text-align: left;
+  border-bottom: 1px solid var(--gui-border);
+  white-space: nowrap;
+  background: rgba(15, 23, 42, 0.02);
+}
+
+[data-theme="dark"] .gui-table thead th {
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.gui-table tbody td {
+  padding: 8px 11px;
+  color: var(--text-primary);
+  border-bottom: 1px solid var(--gui-border);
+  vertical-align: middle;
+}
+
+.gui-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.gui-table tbody tr {
+  transition: background-color 140ms ease;
+}
+
+.gui-table tbody tr:hover {
+  background: color-mix(in srgb, var(--accent, #2563eb) 6%, transparent);
+}
+
+.gui-table .align-right {
+  text-align: right;
+}
+
+.gui-table .align-center {
+  text-align: center;
+}
+
+.gui-table td.is-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.gui-table-empty {
+  text-align: center;
+  padding: 16px 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* ============================================================================
+ * 4. Comparison Cards
+ * ============================================================================ */
+.gui-cmp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.gui-cmp-grid[data-cols="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.gui-cmp-grid[data-cols="1"],
+.gui-stack.is-compact .gui-cmp-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.gui-cmp-card {
+  min-width: 0;
+  padding: 13px 14px;
+  border-radius: 15px;
+  background: var(--gui-surface-low);
+  border: 1px solid var(--gui-border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: transform 170ms var(--gui-ease), border-color 170ms ease, box-shadow 170ms ease, background-color 170ms ease;
+}
+
+.gui-cmp-card:hover {
+  transform: translateY(-2px);
+  background: var(--gui-surface-hover);
+  border-color: var(--gui-border-strong);
+  box-shadow: var(--gui-shadow-hover);
+}
+
+.gui-cmp-card.is-recommended {
+  background: color-mix(in srgb, var(--accent, #2563eb) 5.5%, var(--gui-surface));
+  border-color: var(--accent-border, rgba(37, 99, 235, 0.36));
+  box-shadow:
+    inset 0 1px 0 var(--gui-specular),
+    0 8px 22px -12px rgba(37, 99, 235, 0.24);
+}
+
+.gui-cmp-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gui-cmp-name {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 680;
+  color: var(--text-primary);
+}
+
+.gui-cmp-summary {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.gui-cmp-metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--gui-surface);
+  border: 1px solid var(--gui-border);
+}
+
+.gui-cmp-metric-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.gui-cmp-mk {
+  color: var(--text-muted);
+}
+
+.gui-cmp-mv {
+  font-family: var(--font-mono);
+  font-weight: 640;
+  color: var(--text-primary);
+  text-align: right;
+}
+
+.gui-cmp-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.gui-cmp-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.gui-cmp-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  margin-top: 1px;
+  flex-shrink: 0;
+}
+
+.gui-cmp-list li.is-pro .gui-cmp-mark {
+  background: var(--ok-dim, rgba(16, 185, 129, 0.14));
+  color: var(--ok-text, #059669);
+}
+
+.gui-cmp-list li.is-con .gui-cmp-mark {
+  background: var(--danger-dim, rgba(239, 68, 68, 0.12));
+  color: var(--danger-text, #dc2626);
+}
+
+.gui-cmp-foot {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--gui-border);
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* ============================================================================
+ * 5. Steps Timeline
+ * ============================================================================ */
+.gui-steps-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.gui-step-item {
+  display: flex;
+  gap: 11px;
+  min-width: 0;
+}
+
+.gui-step-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+  width: 22px;
+}
+
+.gui-step-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--gui-border-strong);
+  background: var(--gui-surface);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.gui-step-dot.is-done {
+  background: var(--ok-dim, rgba(16, 185, 129, 0.16));
+  border-color: var(--ok, #10b981);
+  color: var(--ok-text, #059669);
+}
+
+.gui-step-dot.is-active {
+  background: var(--accent-dim, rgba(37, 99, 235, 0.15));
+  border-color: var(--accent, #2563eb);
+  box-shadow: 0 0 0 4px var(--accent-dim, rgba(37, 99, 235, 0.14));
+}
+
+.gui-step-dot.is-warn {
+  background: var(--warn-dim, rgba(245, 158, 11, 0.16));
+  border-color: var(--warn, #f59e0b);
+  color: var(--warn-text, #d97706);
+}
+
+.gui-step-dot.is-error {
+  background: var(--danger-dim, rgba(239, 68, 68, 0.15));
+  border-color: var(--danger, #ef4444);
+  color: var(--danger-text, #dc2626);
+}
+
+.gui-step-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent, #2563eb);
+  animation: guiPulse 1.8s ease-in-out infinite;
+}
+
+@keyframes guiPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.28); opacity: 0.6; }
+}
+
+.gui-step-line {
+  width: 1.5px;
+  flex: 1;
+  min-height: 14px;
+  margin: 3px 0;
+  background: var(--gui-border-strong);
+}
+
+.gui-step-item.is-done .gui-step-line {
+  background: color-mix(in srgb, var(--ok, #10b981) 42%, var(--gui-border));
+}
+
+.gui-step-item:last-child .gui-step-line {
+  display: none;
+}
+
+.gui-step-body {
+  flex: 1;
+  min-width: 0;
+  padding-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gui-step-item:last-child .gui-step-body {
+  padding-bottom: 2px;
+}
+
+.gui-step-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.gui-step-title {
+  font-size: 13px;
+  font-weight: 640;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
+.gui-step-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-left: auto;
+}
+
+.gui-step-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.gui-step-action {
+  margin-top: 4px;
+}
+
+/* ============================================================================
+ * 6. Structured Key-Value Panel
+ * ============================================================================ */
+.gui-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.gui-kv-grid.is-compact {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.gui-kv-cell {
+  min-width: 0;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: var(--gui-surface-low);
+  border: 1px solid var(--gui-border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.gui-kv-cell:hover {
+  background: var(--gui-surface-hover);
+  border-color: var(--gui-border-strong);
+}
+
+.gui-kv-cell.is-full {
+  grid-column: 1 / -1;
+}
+
+.gui-kv-key {
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--text-muted);
+}
+
+.gui-kv-val-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gui-kv-val {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.gui-kv-val.is-mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.gui-kv-copy {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid var(--gui-border);
+  background: var(--gui-surface);
+  color: var(--text-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 140ms ease, border-color 140ms ease, background-color 140ms ease;
+}
+
+.gui-kv-copy:hover {
+  color: var(--accent-text, #2563eb);
+  border-color: var(--accent-border, rgba(37, 99, 235, 0.34));
+}
+
+.gui-kv-copy.is-copied {
+  color: var(--ok-text, #059669);
+  border-color: var(--ok-border, rgba(16, 185, 129, 0.36));
+}
+
+/* ============================================================================
+ * 7. Action Strip & Buttons
+ * ============================================================================ */
+.gui-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.gui-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 31px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  border: 1px solid var(--gui-border-strong);
+  background: var(--gui-surface-low);
+  color: var(--text-primary);
+  transition: transform 150ms var(--gui-ease), background-color 150ms ease, border-color 150ms ease, box-shadow 160ms ease, color 150ms ease;
+}
+
+.gui-action-btn.is-sm {
+  height: 27px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+.gui-action-btn.is-tonal:hover {
+  background: var(--gui-surface-hover);
+  border-color: var(--accent-border, rgba(37, 99, 235, 0.34));
+  color: var(--accent-text, #2563eb);
+  transform: translateY(-1px);
+  box-shadow: var(--gui-shadow-hover);
+}
+
+.gui-action-btn.is-primary {
+  background: var(--accent, #2563eb);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 4px 14px -6px color-mix(in srgb, var(--accent, #2563eb) 58%, transparent);
+}
+
+.gui-action-btn.is-primary:hover {
+  filter: brightness(1.07);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px -6px color-mix(in srgb, var(--accent, #2563eb) 64%, transparent);
+}
+
+.gui-action-btn.is-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+.gui-action-btn.is-ghost:hover {
+  background: var(--gui-surface-low);
+  color: var(--text-primary);
+}
+
+.gui-action-btn.is-danger {
+  background: var(--danger-dim, rgba(239, 68, 68, 0.12));
+  border-color: var(--danger-border, rgba(239, 68, 68, 0.32));
+  color: var(--danger-text, #dc2626);
+}
+
+.gui-action-btn.is-danger:hover {
+  background: var(--danger, #ef4444);
+  border-color: transparent;
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.gui-action-btn.is-copied {
+  border-color: var(--ok-border, rgba(16, 185, 129, 0.42));
+  color: var(--ok-text, #059669);
+  background: var(--ok-dim, rgba(16, 185, 129, 0.12));
+}
+
+.gui-action-btn:active {
+  transform: translateY(0) scale(0.975);
+}
+
+/* Responsive Narrow Stack */
+@media (max-width: 640px) {
+  .gui-metrics-grid[data-cols="3"],
+  .gui-metrics-grid[data-cols="4"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .gui-cmp-grid,
+  .gui-cmp-grid[data-cols="3"],
+  .gui-kv-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gui-step-pulse {
+    animation: none;
+  }
+  .gui-metric-tile:hover,
+  .gui-cmp-card:hover,
+  .gui-action-btn:hover {
+    transform: none;
+  }
+}

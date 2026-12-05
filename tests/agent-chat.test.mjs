@@ -24,6 +24,7 @@ import {
   allocateSubagentSeq,
   assembleRoomContext,
   buildProviderQuotas,
+  computeRoleContexts,
   deriveSpawnedChannelName,
   ensureAgentChatSchema,
   evaluateAssistantChannelSpawn,
@@ -1085,7 +1086,7 @@ test('Agent Chat REST API: auth, config, roles, rooms, inFlight(interrupt_merge/
     assert.equal(cancelRes.status, 200);
     assert.equal(cancelRes.json.message.status, 'cancelled');
 
-    // 10. Delete temporary room (cannot delete last remaining room)
+    // 10. Delete temporary room AND default #channel (only resident main assistant is protected with 409)
     const delRoom = await sendHttp(port, {
       method: 'DELETE',
       path: `/api/agent-chat/rooms/${roomId}`,
@@ -1094,12 +1095,20 @@ test('Agent Chat REST API: auth, config, roles, rooms, inFlight(interrupt_merge/
     assert.equal(delRoom.status, 200);
     assert.equal(delRoom.json.deletedId, roomId);
 
-    const delLast = await sendHttp(port, {
+    const delLastChannel = await sendHttp(port, {
       method: 'DELETE',
       path: `/api/agent-chat/rooms/${DEFAULT_ROOM_ID}`,
       headers: authHeaders,
     });
-    assert.equal(delLast.status, 409);
+    assert.equal(delLastChannel.status, 200);
+    assert.equal(delLastChannel.json.artifactsPreserved, true);
+
+    const delAssistant = await sendHttp(port, {
+      method: 'DELETE',
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}`,
+      headers: authHeaders,
+    });
+    assert.equal(delAssistant.status, 409);
   } finally {
     await app.stop();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -2128,7 +2137,7 @@ test('Main Assistant & #Channel E2E: bootstrap resident room, PATCH/PUT #rename 
     assert.equal(boot.json.rooms[0].origin, 'system');
     assert.equal(boot.json.rooms[0].pinned, true);
 
-    // Resident main assistant cannot be deleted (409), and last remaining #channel cannot be deleted (409)
+    // Resident main assistant cannot be deleted (409), while default #channel CAN be disbanded (200)
     const delAssistant = await sendHttp(port, {
       method: 'DELETE',
       path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}`,
@@ -2142,7 +2151,8 @@ test('Main Assistant & #Channel E2E: bootstrap resident room, PATCH/PUT #rename 
       path: `/api/agent-chat/rooms/${DEFAULT_ROOM_ID}`,
       headers: authHeaders,
     });
-    assert.equal(delOnlyChannel.status, 409);
+    assert.equal(delOnlyChannel.status, 200);
+    assert.equal(delOnlyChannel.json.artifactsPreserved, true);
 
     // 2) POST / PATCH / PUT #channel strips leading '#' & supports archived + sorting
     const createdCh = await sendHttp(port, {
@@ -2558,5 +2568,368 @@ test('Production unconfigured guard, direct Model Gateway /v1/chat/completions, 
   } finally {
     await appDemo.stop();
     fs.rmSync(dirDemo, { recursive: true, force: true });
+  }
+});
+
+// =============================================================================
+// 11. Per-role Context Stats, Real Role Compaction & Prompt Cache Hit Rate
+// =============================================================================
+
+test('assembleRoomContext + computeRoleContexts: roleContextRow cut point, Layer 2 summary injection & cacheHitRate', () => {
+  const baseMs = Date.parse('2026-12-05T07:00:00.000Z');
+  const messages = [
+    {
+      id: 'm1',
+      senderType: 'user',
+      content: '@developer 请帮我深度排查 Node.js 内存泄漏问题并给出完整堆快照分析步骤' + '细节'.repeat(80),
+      createdAt: new Date(baseMs).toISOString(),
+    },
+    {
+      id: 'm2',
+      senderType: 'agent',
+      roleId: 'developer',
+      senderName: '开发员',
+      status: 'completed',
+      content: '已完成开发员深度分析：定位到缓存 Map 未做 LRU 清理导致持续增长' + '详情'.repeat(90),
+      traces: [{ id: 'tr-dev-1', tool: 'heap_profile', output: 'HEAP_TRACE_' + 'A'.repeat(260) }],
+      usage: { inputTokens: 1000, cachedTokens: 600, outputTokens: 200, totalTokens: 1200 },
+      createdAt: new Date(baseMs + 1000).toISOString(),
+    },
+    {
+      id: 'm3',
+      senderType: 'user',
+      content: '@operator 检查下 PVE 节点内存',
+      createdAt: new Date(baseMs + 2000).toISOString(),
+    },
+    {
+      id: 'm4',
+      senderType: 'agent',
+      roleId: 'operator',
+      senderName: '运维员',
+      status: 'completed',
+      content: 'PVE 内存占用 62%，正常。',
+      usage: { inputTokens: 500, cachedTokens: 150, outputTokens: 50, totalTokens: 550 },
+      createdAt: new Date(baseMs + 3000).toISOString(),
+    },
+    {
+      id: 'm5',
+      senderType: 'user',
+      content: '@developer 继续给出最小修复补丁',
+      createdAt: new Date(baseMs + 4000).toISOString(),
+    },
+  ];
+
+  const room = {
+    id: 'room-ctx-unit',
+    name: '上下文单测房',
+    defaultRoleId: 'developer',
+    memberRoleIds: ['chief', 'developer', 'operator'],
+    contextBudgetTokens: 12000,
+  };
+
+  // Before compaction: developer has highest usedTokens, cacheHitRate = (600+150)/(1000+500) = 50%
+  const statsBefore = computeRoleContexts({ room, messages, roles: BUILTIN_DSH_ROLES });
+  assert.equal(statsBefore.inputTokens, 1500);
+  assert.equal(statsBefore.cachedTokens, 750);
+  assert.equal(statsBefore.cacheHitRate, 50);
+  assert.equal(statsBefore.roleContexts[0].roleId, 'developer');
+  assert.equal(statsBefore.roleContexts[0].cacheHitRate, 60);
+  const opCtx = statsBefore.roleContexts.find((r) => r.roleId === 'operator');
+  assert.equal(opCtx.cacheHitRate, 30);
+  assert.ok(statsBefore.roleContexts[0].usedTokens > opCtx.usedTokens);
+
+  // assembleRoomContext with roleContextRow compacted after m2 excludes m1/m2 and injects Layer 2 frozen summary
+  const withoutCompact = assembleRoomContext({
+    room,
+    messages,
+    roles: BUILTIN_DSH_ROLES,
+    targetRoleId: 'developer',
+    nowMs: baseMs + 5000,
+  });
+  const withCompact = assembleRoomContext({
+    room,
+    messages,
+    roles: BUILTIN_DSH_ROLES,
+    targetRoleId: 'developer',
+    roleContextRow: {
+      compacted_after_msg_id: 'm2',
+      summary_text: '已定位 Node.js 内存泄漏源自未设上限的缓存 Map，待补充 LRU 淘汰补丁。',
+    },
+    nowMs: baseMs + 5000,
+  });
+  assert.equal(withCompact.promptContext.includes('HEAP_TRACE_'), false);
+  assert.ok(withCompact.promptContext.includes('[角色冻结摘要]'));
+  assert.ok(withCompact.promptContext.includes('缓存 Map'));
+  assert.ok(withCompact.contextStats.usedTokens < withoutCompact.contextStats.usedTokens);
+});
+
+test('HTTP API: GET messages returns sorted roleContexts & POST /compact supports single-role and all-roles compaction', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'homenet-role-compact-'));
+  const app = createTestApp(dir, { DEMO_MODE: 'true' });
+  const { port } = await app.start();
+  try {
+    const cookie = await loginSession(port);
+    const authHeaders = { Cookie: cookie };
+
+    // Create a clean multi-role channel
+    const createRes = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/rooms',
+      headers: authHeaders,
+      body: {
+        name: '上下文压缩联调室',
+        memberRoleIds: ['chief', 'developer', 'operator', 'reviewer'],
+        defaultRoleId: 'developer',
+      },
+    });
+    assert.equal(createRes.status, 201);
+    const roomId = createRes.json.room.id;
+
+    // Seed long developer turn + medium operator turn directly with real usage/traces for deterministic assertions
+    const t0 = Date.parse('2026-12-05T07:10:00.000Z');
+    const insertMsg = app.db.db.prepare(`
+      INSERT INTO agent_chat_messages (
+        id, room_id, sender_type, sender_id, sender_name, role_id, subagent_seq,
+        content, status, reply_to_msg_id, reply_quote_json, route_mode, route_reason,
+        dsh_task_id, dsh_team, review_mode, traces_json, approval_json, review_card_json,
+        usage_json, meta_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, 'completed', '', 'null', 'mention', 'test', '', 0, '', ?, 'null', 'null', ?, '{}', ?, ?)
+    `);
+
+    insertMsg.run(
+      'msg-dev-u1',
+      roomId,
+      'user',
+      'admin',
+      'admin',
+      '',
+      '@developer 请重构 SQLite 索引与连接池逻辑，并给出完整压测与回归脚本。' + '需求补充内容'.repeat(60),
+      '[]',
+      'null',
+      new Date(t0).toISOString(),
+      new Date(t0).toISOString()
+    );
+    insertMsg.run(
+      'msg-dev-a1',
+      roomId,
+      'agent',
+      'developer',
+      '开发员',
+      'developer',
+      '已完成 SQLite 连接池重构与索引优化，写入延迟从 42ms 降至 8ms。' + '实现细节说明'.repeat(80),
+      JSON.stringify([
+        { id: 'tr-1', tool: 'code_edit', output: 'DIFF_SUMMARY_' + 'B'.repeat(420) },
+      ]),
+      JSON.stringify({ inputTokens: 2000, cachedTokens: 1200, outputTokens: 350, totalTokens: 2350 }),
+      new Date(t0 + 1000).toISOString(),
+      new Date(t0 + 1000).toISOString()
+    );
+    insertMsg.run(
+      'msg-op-u1',
+      roomId,
+      'user',
+      'admin',
+      'admin',
+      '',
+      '@operator 巡检一下 PVE 宿主机磁盘健康与反向代理证书到期时间。' + '巡检项'.repeat(25),
+      '[]',
+      'null',
+      new Date(t0 + 2000).toISOString(),
+      new Date(t0 + 2000).toISOString()
+    );
+    insertMsg.run(
+      'msg-op-a1',
+      roomId,
+      'agent',
+      'operator',
+      '运维员',
+      'operator',
+      'PVE 磁盘 SMART 全部健康，证书剩余 68 天有效。' + '巡检结果明细'.repeat(30),
+      JSON.stringify([
+        { id: 'tr-2', tool: 'pve_check', output: 'PVE_SMART_OK_' + 'C'.repeat(160) },
+      ]),
+      JSON.stringify({ inputTokens: 1000, cachedTokens: 300, outputTokens: 120, totalTokens: 1120 }),
+      new Date(t0 + 3000).toISOString(),
+      new Date(t0 + 3000).toISOString()
+    );
+
+    // 1) GET messages returns contextStats.roleContexts sorted by usedTokens descending + cache metrics
+    const getRes = await sendHttp(port, {
+      path: `/api/agent-chat/rooms/${roomId}/messages`,
+      headers: authHeaders,
+    });
+    assert.equal(getRes.status, 200);
+    const stats0 = getRes.json.contextStats;
+    assert.ok(Array.isArray(stats0.roleContexts) && stats0.roleContexts.length >= 4);
+    assert.equal(stats0.inputTokens, 3000);
+    assert.equal(stats0.cachedTokens, 1500);
+    assert.equal(stats0.cacheHitRate, 50);
+
+    for (let i = 1; i < stats0.roleContexts.length; i++) {
+      assert.ok(
+        stats0.roleContexts[i - 1].usedTokens >= stats0.roleContexts[i].usedTokens,
+        'roleContexts must be sorted by usedTokens descending'
+      );
+    }
+    const devBefore = stats0.roleContexts.find((r) => r.roleId === 'developer');
+    const opBefore = stats0.roleContexts.find((r) => r.roleId === 'operator');
+    assert.equal(stats0.roleContexts[0].roleId, 'developer');
+    assert.equal(devBefore.canCompact, true);
+    assert.equal(devBefore.compactCount, 0);
+    assert.equal(devBefore.cacheHitRate, 60);
+    assert.equal(opBefore.canCompact, true);
+    assert.equal(opBefore.compactCount, 0);
+    assert.equal(opBefore.cacheHitRate, 30);
+
+    // 2) POST /compact { roleId: 'developer' } compacts ONLY developer
+    const compactDevRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${roomId}/compact`,
+      headers: authHeaders,
+      body: { roleId: 'developer' },
+    });
+    assert.equal(compactDevRes.status, 200);
+    assert.equal(compactDevRes.json.ok, true);
+    assert.equal(compactDevRes.json.scope, 'role');
+    assert.equal(compactDevRes.json.targetRoleId, 'developer');
+    assert.ok(compactDevRes.json.savedTokens > 0);
+    assert.equal(compactDevRes.json.compactedRoles.length, 1);
+    assert.equal(compactDevRes.json.compactedRoles[0].roleId, 'developer');
+
+    const devAfterSingle = compactDevRes.json.contextStats.roleContexts.find((r) => r.roleId === 'developer');
+    const opAfterSingle = compactDevRes.json.contextStats.roleContexts.find((r) => r.roleId === 'operator');
+    assert.ok(devAfterSingle.usedTokens < devBefore.usedTokens, 'developer usedTokens should drop significantly');
+    assert.equal(devAfterSingle.compactCount, 1);
+    assert.equal(devAfterSingle.activeMessageCount, 0);
+    assert.equal(devAfterSingle.canCompact, false);
+    assert.ok(devAfterSingle.savedTokensTotal > 0);
+    assert.ok(devAfterSingle.summaryExcerpt.length > 0 && devAfterSingle.summaryExcerpt.length <= 100);
+    assert.ok(devAfterSingle.lastCompactedAt.length > 0);
+    // Operator must remain untouched
+    assert.equal(opAfterSingle.usedTokens, opBefore.usedTokens);
+    assert.equal(opAfterSingle.compactCount, 0);
+    assert.equal(opAfterSingle.canCompact, true);
+
+    // 3) POST /compact without roleId compacts ALL remaining compactable roles (operator)
+    const compactAllRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${roomId}/compact`,
+      headers: authHeaders,
+      body: {},
+    });
+    assert.equal(compactAllRes.status, 200);
+    assert.equal(compactAllRes.json.ok, true);
+    assert.equal(compactAllRes.json.scope, 'all');
+    assert.equal(compactAllRes.json.targetRoleId, '');
+    assert.ok(compactAllRes.json.savedTokens >= 0);
+    assert.ok(compactAllRes.json.compactedRoles.some((r) => r.roleId === 'operator'));
+
+    const opAfterAll = compactAllRes.json.contextStats.roleContexts.find((r) => r.roleId === 'operator');
+    const devAfterAll = compactAllRes.json.contextStats.roleContexts.find((r) => r.roleId === 'developer');
+    assert.equal(opAfterAll.compactCount, 1);
+    assert.equal(opAfterAll.canCompact, false);
+    assert.ok(opAfterAll.usedTokens < opBefore.usedTokens);
+    // Developer already had canCompact=false so it wasn't redundantly re-compacted
+    assert.equal(devAfterAll.compactCount, 1);
+  } finally {
+    await app.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// =============================================================================
+// 12. 1v1 Role Direct Message (DM): POST /api/agent-chat/dm
+// =============================================================================
+
+test('POST /api/agent-chat/dm: idempotent creation, chief reuse, strict 1v1 routing & unrestricted DM deletion', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'homenet-dm-'));
+  const app = createTestApp(dir, { DEMO_MODE: 'true' });
+  const { port } = await app.start();
+  try {
+    const cookie = await loginSession(port);
+    const authHeaders = { Cookie: cookie };
+
+    // 1) chief reuses resident assistant room without creating a duplicate
+    const chiefDm = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/dm',
+      headers: authHeaders,
+      body: { roleId: 'chief' },
+    });
+    assert.equal(chiefDm.status, 200);
+    assert.equal(chiefDm.json.ok, true);
+    assert.equal(chiefDm.json.created, false);
+    assert.equal(chiefDm.json.room.id, ASSISTANT_ROOM_ID);
+    assert.equal(chiefDm.json.room.kind, 'assistant');
+
+    // 2) Creating DM with developer -> 201 with deterministic room-dm-developer
+    const devDm1 = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/dm',
+      headers: authHeaders,
+      body: { roleId: 'developer' },
+    });
+    assert.equal(devDm1.status, 201);
+    assert.equal(devDm1.json.ok, true);
+    assert.equal(devDm1.json.created, true);
+    assert.equal(devDm1.json.room.id, 'room-dm-developer');
+    assert.equal(devDm1.json.room.kind, 'dm');
+    assert.equal(devDm1.json.room.origin, 'direct');
+    assert.equal(devDm1.json.room.defaultRoleId, 'developer');
+    assert.deepEqual(devDm1.json.room.memberRoleIds, ['developer']);
+    assert.equal(devDm1.json.room.autoEgmReview, false);
+    assert.equal(devDm1.json.room.teamMode, false);
+
+    // 3) Archive and re-open same DM -> idempotent 200, created=false, auto-unarchived
+    const archiveRes = await sendHttp(port, {
+      method: 'PATCH',
+      path: '/api/agent-chat/rooms/room-dm-developer',
+      headers: authHeaders,
+      body: { archived: true },
+    });
+    assert.equal(archiveRes.status, 200);
+    assert.equal(archiveRes.json.room.archived, true);
+
+    const devDm2 = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/dm',
+      headers: authHeaders,
+      body: { roleId: 'developer' },
+    });
+    assert.equal(devDm2.status, 200);
+    assert.equal(devDm2.json.created, false);
+    assert.equal(devDm2.json.room.id, 'room-dm-developer');
+    assert.equal(devDm2.json.room.archived, false);
+
+    // 4) Sending a message in DM room forces 100% routing to defaultRoleId even with @operator / ops keywords
+    const sendDm = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/rooms/room-dm-developer/messages',
+      headers: authHeaders,
+      body: {
+        content: '@operator 帮我巡检一下 PVE 容器和 WAF 防火墙，多角色会诊并建群排查',
+        teamMode: true,
+      },
+    });
+    assert.equal(sendDm.status, 201);
+    assert.equal(sendDm.json.spawnedChannel, null);
+    assert.deepEqual(sendDm.json.routing.targetRoleIds, ['developer']);
+    assert.equal(sendDm.json.routing.primaryRoleId, 'developer');
+    assert.equal(sendDm.json.routing.routeMode, 'direct_dm');
+    assert.equal(sendDm.json.agentMessages.length, 1);
+    assert.equal(sendDm.json.agentMessages[0].roleId, 'developer');
+
+    // 5) Deleting DM room succeeds even when only 1 normal #channel room exists
+    const delDm = await sendHttp(port, {
+      method: 'DELETE',
+      path: '/api/agent-chat/rooms/room-dm-developer',
+      headers: authHeaders,
+    });
+    assert.equal(delDm.status, 200);
+    assert.equal(delDm.json.ok, true);
+    assert.equal(delDm.json.deletedId, 'room-dm-developer');
+  } finally {
+    await app.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

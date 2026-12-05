@@ -68,14 +68,18 @@ function severityBadge(sev, statusCode) {
   return badgeHtml('提示', 'info');
 }
 
+const LOG_SVG_SHIELD = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
+const LOG_SVG_STAR = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+const LOG_SVG_CLOCK = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
+
 function retentionBadgeHtml(item, retentionDays) {
   if (item.retentionTier === 'permanent') {
-    return `<span class="logs-ret-pill perm" title="攻击/WAF 事件受留存铁律保护，永不自动清理">🛡️ 永久</span>`;
+    return `<span class="logs-ret-pill perm" title="攻击/WAF 事件受留存铁律保护，永不自动清理">${LOG_SVG_SHIELD}<span>永久</span></span>`;
   }
   if (item.pinned) {
-    return `<span class="logs-ret-pill pinned" title="已手动标星，清理过期日志时永久保留">⭐ 标星永久</span>`;
+    return `<span class="logs-ret-pill pinned" title="已手动标星，清理过期日志时永久保留">${LOG_SVG_STAR}<span>标星永久</span></span>`;
   }
-  return `<span class="logs-ret-pill std" title="超过 ${esc(retentionDays)} 天后自动滚动清理">⏱ ${esc(retentionDays)}天</span>`;
+  return `<span class="logs-ret-pill std" title="超过 ${esc(retentionDays)} 天后自动滚动清理">${LOG_SVG_CLOCK}<span>${esc(retentionDays)}天</span></span>`;
 }
 
 function formatDuration(ms) {
@@ -181,7 +185,6 @@ export async function renderView(containerEl, ctx = {}) {
             <span class="icon-tile tone-danger" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
             </span>
-            <span class="badge badge-danger">🛡️ 永久存档</span>
           </div>
           <div>
             <div class="muted" style="font-size:12px;">网络攻击与拦截</div>
@@ -197,14 +200,10 @@ export async function renderView(containerEl, ctx = {}) {
             <span class="icon-tile tone-warn" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
             </span>
-            <span class="badge badge-warn">4xx / 5xx</span>
           </div>
           <div>
             <div class="muted" style="font-size:12px;">反代网络异常</div>
             <div class="kpi-value mono tabular" id="kpiValProxy" style="margin-top:4px;">0</div>
-          </div>
-          <div class="bento-kpi-foot">
-            <span class="muted">全站反代报错与服务响应超时</span>
           </div>
         </button>
 
@@ -213,14 +212,10 @@ export async function renderView(containerEl, ctx = {}) {
             <span class="icon-tile tone-indigo" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
             </span>
-            <span class="badge badge-indigo">节点 / 风控</span>
           </div>
           <div>
             <div class="muted" style="font-size:12px;">节点与订阅风控</div>
             <div class="kpi-value mono tabular" id="kpiValInfra" style="margin-top:4px;">0</div>
-          </div>
-          <div class="bento-kpi-foot">
-            <span class="muted">VPS 掉线 / 超额熔断 / 设备超限</span>
           </div>
         </button>
 
@@ -229,14 +224,10 @@ export async function renderView(containerEl, ctx = {}) {
             <span class="icon-tile tone-teal" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
             </span>
-            <span class="badge badge-teal">安全告警</span>
           </div>
           <div>
             <div class="muted" style="font-size:12px;">登录失败与系统告警</div>
             <div class="kpi-value mono tabular" id="kpiValAuth" style="margin-top:4px;">0</div>
-          </div>
-          <div class="bento-kpi-foot">
-            <span class="muted">认证失败 / 证书续签告警</span>
           </div>
         </button>
       </section>
@@ -249,7 +240,6 @@ export async function renderView(containerEl, ctx = {}) {
               <div class="section-title" style="font-size:14.5px;margin:0;">Top 5 异常主机</div>
               <span class="badge badge-neutral mono" id="insightWindowBadge">近 24 小时</span>
             </div>
-            <span class="muted" style="font-size:11.5px;">点击主机精确筛选</span>
           </div>
           <div class="logs-host-bars" id="logsTopHostsHost">
             <div class="muted" style="font-size:12.5px;padding:8px 0;">加载中…</div>
@@ -262,7 +252,6 @@ export async function renderView(containerEl, ctx = {}) {
               <div class="section-title" style="font-size:14.5px;margin:0;">HTTP 状态码分布</div>
               <span class="badge badge-neutral mono" id="insightCodesBadge">0 类</span>
             </div>
-            <span class="muted" style="font-size:11.5px;">点击状态码快速过滤</span>
           </div>
           <div class="logs-status-pills" id="logsStatusPillsHost">
             <div class="muted" style="font-size:12.5px;padding:8px 0;">加载中…</div>
@@ -292,8 +281,8 @@ export async function renderView(containerEl, ctx = {}) {
             <div class="logs-filter-right" id="logsEventsOnlyControls">
               <div class="filter-pills" id="logsRetPills">
                 <button type="button" class="pill active" data-ret="all">全部留存</button>
-                <button type="button" class="pill" data-ret="permanent">🛡️ 仅永久攻击</button>
-                <button type="button" class="pill" data-ret="standard" id="pillRetStd">⏱ 7天滚动</button>
+                <button type="button" class="pill" data-ret="permanent">${LOG_SVG_SHIELD}<span>仅永久攻击</span></button>
+                <button type="button" class="pill" data-ret="standard" id="pillRetStd">${LOG_SVG_CLOCK}<span>7天滚动</span></button>
               </div>
 
               <div class="logs-level-control" id="logsLevelControl">
@@ -614,11 +603,11 @@ export async function renderView(containerEl, ctx = {}) {
               !isPerm
                 ? `
               <button type="button" class="btn ${item.pinned ? 'btn-tonal' : 'btn-primary'}" id="drawerPinToggleBtn">
-                ${item.pinned ? '取消标星永久保留' : '⭐ 标星永久保留'}
+                ${item.pinned ? '取消标星永久保留' : `${LOG_SVG_STAR}<span>标星永久保留</span>`}
               </button>
             `
                 : `
-              <span class="muted" style="font-size:12px;">🛡️ 该事件属于永久安全取证档案，无需手动标星</span>
+              <span class="muted" style="font-size:12px;display:inline-flex;align-items:center;gap:5px;">${LOG_SVG_SHIELD}<span>该事件属于永久安全取证档案，无需手动标星</span></span>
             `
             }
             <button type="button" class="btn btn-tonal" id="drawerCopyJsonBtn">复制结构化 JSON</button>
@@ -667,7 +656,7 @@ export async function renderView(containerEl, ctx = {}) {
     }
 
     const stdPill = containerEl.querySelector('#pillRetStd');
-    if (stdPill) stdPill.textContent = `⏱ ${days}天滚动`;
+    if (stdPill) stdPill.innerHTML = `${LOG_SVG_CLOCK}<span>${esc(days)}天滚动</span>`;
 
     const setVal = (sel, v) => {
       const el = containerEl.querySelector(sel);
@@ -705,7 +694,7 @@ export async function renderView(containerEl, ctx = {}) {
                 <div class="logs-host-bar-meta">
                   <span class="mono truncate logs-host-name">${esc(hostStr)}</span>
                   <span class="mono logs-host-count">
-                    ${isAttack ? `<span class="text-danger">🛡️ ${Number(h.attackCount || 0)}</span> · ` : ''}${Number(h.count || 0)} 次
+                    ${isAttack ? `<span class="text-danger" style="display:inline-flex;align-items:center;gap:3px;">${LOG_SVG_SHIELD}${Number(h.attackCount || 0)}</span> · ` : ''}${Number(h.count || 0)} 次
                   </span>
                 </div>
                 <div class="logs-host-track">
@@ -876,7 +865,7 @@ export async function renderView(containerEl, ctx = {}) {
                   </button>
                 `
                     : `
-                  <span class="logs-perm-lock" title="攻击事件永久存档">🛡️</span>
+                  <span class="logs-perm-lock" title="攻击事件永久存档">${LOG_SVG_SHIELD}</span>
                 `
                 }
               </div>
@@ -1011,7 +1000,6 @@ export async function renderView(containerEl, ctx = {}) {
 
     openDrawer({
       title: '手动清理普通异常',
-      subtitle: '两步确认：先预览命中的可清理条数，再执行清理',
       width: 500,
       contentHtml: `<div id="logsClearDrawerBody"></div>`,
       onMount(bodyEl, { close }) {
@@ -1045,8 +1033,9 @@ export async function renderView(containerEl, ctx = {}) {
                 </div>
               </div>
 
-              <div style="padding:11px 13px;border-radius:13px;background:var(--ok-dim);border:1px solid var(--ok-border);font-size:12px;color:var(--ok-text);line-height:1.5;">
-                🛡️ 安全留存铁律：WAF / 暴破等永久攻击存档、手动标星（⭐）记录以及操作审计日志均会被自动跳过并完整保留。
+              <div style="padding:11px 13px;border-radius:13px;background:var(--ok-dim);border:1px solid var(--ok-border);font-size:12px;color:var(--ok-text);line-height:1.5;display:flex;align-items:flex-start;gap:7px;">
+                <span style="margin-top:2px;">${LOG_SVG_SHIELD}</span>
+                <span>安全留存铁律：WAF / 暴破等永久攻击存档、手动标星记录以及操作审计日志均会被自动跳过并完整保留。</span>
               </div>
             </div>
           `;

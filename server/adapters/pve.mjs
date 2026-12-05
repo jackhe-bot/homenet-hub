@@ -1272,6 +1272,25 @@ export class PveAdapter {
     };
   }
 
+  _applyDemoGuestTelemetry(baseVm, guest) {
+    if (guest.status !== 'running' || !(Number(guest.maxmem) > 0)) {
+      return applyGuestTelemetry(baseVm, null);
+    }
+    const maxmem = Number(guest.maxmem);
+    const usedBytes = Math.min(maxmem, Math.max(0, Number(guest.mem || 0)));
+    const availableBytes = Math.max(0, maxmem - usedBytes);
+    const checkedAt = new Date().toISOString();
+    return applyGuestTelemetry(baseVm, {
+      checkedAt,
+      hostMemoryBytes: usedBytes,
+      memory: {
+        totalBytes: maxmem,
+        availableBytes,
+        source: guest.type === 'lxc' ? 'pve-lxc' : 'virtio-balloon-available',
+      },
+    });
+  }
+
   _buildDemoOverview() {
     const protectedSet = new Set(this._getDemoProtectedVmids());
     const ipHints = this._getDemoIpHints();
@@ -1297,27 +1316,32 @@ export class PveAdapter {
       cpuModel: n.cpuModel,
     };
 
-    const vms = this._demoGuests.map((g) => ({
-      hostId: 'demo',
-      hostName: 'PVE Demo Cluster',
-      node: g.node,
-      type: g.type,
-      vmid: g.vmid,
-      name: g.name,
-      status: g.status,
-      protected: protectedSet.has(g.vmid),
-      ipHint: ipHints[String(g.vmid)] || g.ipHint || '',
-      cpuPct: g.status === 'running' ? round1(g.cpu * 100) : 0,
-      memPct: g.maxmem > 0 && g.status === 'running' ? round1((g.mem / g.maxmem) * 100) : 0,
-      uptimeSec: g.status === 'running' ? g.uptime : 0,
-      maxmem: g.maxmem,
-      mem: g.status === 'running' ? g.mem : 0,
-      maxdisk: g.maxdisk,
-      cpus: g.cpus,
-      tags: g.tags || '',
-      snapshotCount: Array.isArray(g.snapshots) ? g.snapshots.length : 0,
-      hasPciPassthrough: Object.keys(g.config || {}).some((k) => /^hostpci\d+$/.test(k)),
-    }));
+    const vms = this._demoGuests.map((g) =>
+      this._applyDemoGuestTelemetry(
+        {
+          hostId: 'demo',
+          hostName: 'PVE Demo Cluster',
+          node: g.node,
+          type: g.type,
+          vmid: g.vmid,
+          name: g.name,
+          status: g.status,
+          protected: protectedSet.has(g.vmid),
+          ipHint: ipHints[String(g.vmid)] || g.ipHint || '',
+          cpuPct: g.status === 'running' ? round1(g.cpu * 100) : 0,
+          memPct: g.maxmem > 0 && g.status === 'running' ? round1((g.mem / g.maxmem) * 100) : 0,
+          uptimeSec: g.status === 'running' ? g.uptime : 0,
+          maxmem: g.maxmem,
+          mem: g.status === 'running' ? g.mem : 0,
+          maxdisk: g.maxdisk,
+          cpus: g.cpus,
+          tags: g.tags || '',
+          snapshotCount: Array.isArray(g.snapshots) ? g.snapshots.length : 0,
+          hasPciPassthrough: Object.keys(g.config || {}).some((k) => /^hostpci\d+$/.test(k)),
+        },
+        g
+      )
+    );
 
     const storages = this._demoStorages.map((s) => ({ ...s }));
     const tasks = this._demoTasks.slice(0, 15).map((t) => ({ ...t }));
@@ -1820,29 +1844,32 @@ export class PveAdapter {
       if (hint && !ips.some((i) => i.ip === hint)) {
         ips.push({ interface: 'hint', type: hint.includes(':') ? 'ipv6' : 'ipv4', ip: hint, prefix: 0 });
       }
-      return {
-        hostId: host.id,
-        hostName: host.name,
-        node: guest.node,
-        type: guest.type,
-        vmid: guest.vmid,
-        name: guest.name,
-        status: guest.status,
-        protected: protectedSet.has(vmid),
-        ipHint: hint,
-        ips,
-        cpus: guest.cpus,
-        cpuPct: guest.status === 'running' ? round1(guest.cpu * 100) : 0,
-        mem: guest.status === 'running' ? guest.mem : 0,
-        maxmem: guest.maxmem,
-        memPct: guest.maxmem > 0 && guest.status === 'running' ? round1((guest.mem / guest.maxmem) * 100) : 0,
-        maxdisk: guest.maxdisk,
-        uptimeSec: guest.status === 'running' ? guest.uptime : 0,
-        tags: guest.tags || '',
-        ...parsedCfg,
-        snapshots: normalizeSnapshots(guest.snapshots),
-        capabilities: { ...this._demoCapabilities },
-      };
+      return this._applyDemoGuestTelemetry(
+        {
+          hostId: host.id,
+          hostName: host.name,
+          node: guest.node,
+          type: guest.type,
+          vmid: guest.vmid,
+          name: guest.name,
+          status: guest.status,
+          protected: protectedSet.has(vmid),
+          ipHint: hint,
+          ips,
+          cpus: guest.cpus,
+          cpuPct: guest.status === 'running' ? round1(guest.cpu * 100) : 0,
+          mem: guest.status === 'running' ? guest.mem : 0,
+          maxmem: guest.maxmem,
+          memPct: guest.maxmem > 0 && guest.status === 'running' ? round1((guest.mem / guest.maxmem) * 100) : 0,
+          maxdisk: guest.maxdisk,
+          uptimeSec: guest.status === 'running' ? guest.uptime : 0,
+          tags: guest.tags || '',
+          ...parsedCfg,
+          snapshots: normalizeSnapshots(guest.snapshots),
+          capabilities: { ...this._demoCapabilities },
+        },
+        guest
+      );
     }
 
     const basePath = `/api2/json/nodes/${encodeURIComponent(node)}/${type}/${vmid}`;

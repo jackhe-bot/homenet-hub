@@ -56,13 +56,13 @@ export function routingPanelHtml() {
       <form id="mr-preview-form" class="mr-preview-form">
         <label for="mr-target">输入 IP 或完整域名进行实时路由诊断</label>
         <div class="mr-input-action">
-          <input id="mr-target" placeholder="gitlab.sailyond.com 或 10.0.3.222" required maxlength="253" />
+          <input id="mr-target" placeholder="git.example.com 或 10.0.3.222" required maxlength="253" />
           <button class="btn btn-primary" type="submit">预览选路</button>
         </div>
       </form>
       <div class="mr-examples">
         <span>快捷诊断</span>
-        ${['10.0.3.222', 'gitlab.sailyond.com', '1.1.1.1']
+        ${['10.0.3.222', 'git.example.com', '1.1.1.1']
           .map((v) => `<button type="button" class="btn btn-ghost btn-sm mono" data-mr-example="${esc(v)}">${esc(v)}</button>`)
           .join('')}
       </div>
@@ -211,7 +211,7 @@ export async function mountRoutingPanel(root, node, onSaved) {
         </div>
         <div class="mr-rule-fields">
           <label>规则名称<input data-mr-field="label" value="${esc(r.label)}" maxlength="60" placeholder="例如：公司内网" /></label>
-          <label>生效域名（含子域名）<input data-mr-field="domains" value="${esc((r.domains || []).join(', '))}" placeholder="例如：sailyond.com" maxlength="3100" /></label>
+          <label>生效域名（含子域名）<input data-mr-field="domains" value="${esc((r.domains || []).join(', '))}" placeholder="例如：example.com" maxlength="3100" /></label>
         </div>
         <div class="mr-domain-policy">
           <label>此域名使用的 DNS 服务器<input data-mr-field="nameservers" value="${esc((r.nameservers || ['1.1.1.1', '1.0.0.1']).join(', '))}" placeholder="1.1.1.1, 1.0.0.1" maxlength="200" /></label>

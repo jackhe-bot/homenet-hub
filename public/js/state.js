@@ -2,13 +2,14 @@
  * HomeNet Hub — Lightweight Reactive Store (Chat | Work Dual-Mode + Channels Sync)
  */
 
-import { apiGet } from './api.js?v=20261205v3';
+import { apiGet } from './api.js?v=20261205v6';
 
 export const ASSISTANT_ROOM_ID = 'room-assistant-main';
 
 export const AI_SPACE_VIEWS = new Set([
   'agent-chat',
   'agent-schedules',
+  'agent-artifacts',
   'agent-usage',
   'agent-settings',
 ]);
@@ -28,6 +29,9 @@ const VIEW_ALIASES = {
   mcp: 'agent-settings',
   dsh: 'agent-settings',
   'agent-roles': 'agent-settings',
+  artifacts: 'agent-artifacts',
+  vault: 'agent-artifacts',
+  skills: 'agent-settings',
   chatroom: 'agent-chat',
   agents: 'agent-chat',
   chat: 'agent-chat',
@@ -49,6 +53,7 @@ const VALID_VIEWS = new Set([
   // Chat 大模块 (AI 协同工作空间)
   'agent-chat',
   'agent-schedules',
+  'agent-artifacts',
   'agent-usage',
   'agent-settings',
 ]);
@@ -68,8 +73,12 @@ export function isAssistantRoom(room) {
   return Boolean(room && (room.id === ASSISTANT_ROOM_ID || room.kind === 'assistant'));
 }
 
+export function isDmRoom(room) {
+  return Boolean(room && !isAssistantRoom(room) && (room.kind === 'dm' || String(room.id || '').startsWith('room-dm-')));
+}
+
 export function isSpawnedChannel(room) {
-  return Boolean(room && !isAssistantRoom(room) && room.origin === 'assistant_spawn');
+  return Boolean(room && !isAssistantRoom(room) && !isDmRoom(room) && room.origin === 'assistant_spawn');
 }
 
 export function buildSpaceStateForView(targetView, prevState = {}) {

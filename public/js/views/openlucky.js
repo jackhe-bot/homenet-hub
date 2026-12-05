@@ -23,6 +23,14 @@ import {
   bindSegmentedIndicators,
   bindPopoverMenus,
 } from '../components.js';
+
+const OL_SVG_SHIELD = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
+const OL_SVG_KEY = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>';
+const OL_SVG_GLOBE = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
+const OL_SVG_LOCK = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+const OL_SVG_SAVE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>';
+const OL_SVG_ALERT = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+const OL_SVG_HOME = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>';
 import { animateCountUps, staggerReveal } from '../effects.js';
 import {
   OPENLUCKY_PREFILL_KEY,
@@ -1658,7 +1666,7 @@ export async function renderView(containerEl, ctx = {}) {
             <span class="muted" style="font-size:12px;">条 WAF 防护 · ${esc(wafMeta.shortMode)}</span>
           </div>
           <div class="muted" style="font-size:11.5px;margin-top:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span>🛡 公网 <strong class="mono" style="color:var(--ok-text);">${m.wafWanCount}</strong></span>
+            <span style="display:inline-flex;align-items:center;gap:4px;">${OL_SVG_SHIELD}<span>公网 <strong class="mono" style="color:var(--ok-text);">${m.wafWanCount}</strong></span></span>
             <span>· 内网 <strong class="mono" style="color:var(--accent-text);">${m.wafLanCount}</strong></span>
             <span>· 防伪造鉴权 <strong class="mono" style="color:var(--text-secondary);">${m.sanitizeCount}</strong></span>
           </div>
@@ -1783,7 +1791,7 @@ export async function renderView(containerEl, ctx = {}) {
     const label = shortCertLabel(cert?.name) || state.certFilter;
     return `
       <button type="button" class="chip active" id="btn-clear-cert-filter" style="border-color:var(--accent-border);background:var(--accent-dim);color:var(--accent);" title="点击清除证书反查筛选">
-        <span>🔒 证书：${esc(label)}</span>
+        <span style="display:inline-flex;align-items:center;gap:4px;">${OL_SVG_LOCK}<span>证书：${esc(label)}</span></span>
         <span style="margin-left:4px;font-weight:700;">×</span>
       </button>
     `;
@@ -2255,12 +2263,12 @@ export async function renderView(containerEl, ctx = {}) {
     const sec = getRuleSecurity(rule);
     if (gwRoute && gwRoute.authMode === 'gateway' && gwRoute.enabled) {
       const tip = `经 HomeNet 面板登录代理保护 · 真实内网：${gwRoute.upstreamUrl || '—'}${gwRoute.useLanAutologin ? ' · 已串接自动填密' : ''}`;
-      return `<span class="ol-micro-badge ol-badge-gateway" title="${esc(tip)}">🛡️ 面板登录代理</span>`;
+      return `<span class="ol-micro-badge ol-badge-gateway" title="${esc(tip)}">${OL_SVG_SHIELD}<span>面板登录代理</span></span>`;
     }
     if ((gwRoute && gwRoute.authMode === 'oidc') || sec.sso) {
-      return `<span class="ol-micro-badge accent" title="应用原生 SSO / OIDC 身份认证">🔑 应用原生 SSO</span>`;
+      return `<span class="ol-micro-badge accent" title="应用原生 SSO / OIDC 身份认证">${OL_SVG_KEY}<span>应用原生 SSO</span></span>`;
     }
-    return `<span class="ol-micro-badge neutral" title="直通模式，不经过面板登录校验">🌐 直通</span>`;
+    return `<span class="ol-micro-badge neutral" title="直通模式，不经过面板登录校验">${OL_SVG_GLOBE}<span>直通</span></span>`;
   }
 
   function renderWafToggleBtnHtml(rule, { compact = false } = {}) {
@@ -2475,7 +2483,7 @@ export async function renderView(containerEl, ctx = {}) {
             ? `<div class="ol-cell-sec">
                 ${renderWafToggleBtnHtml(rule)}
                 ${renderAuthProtectionBadgeHtml(rule, gwRoute)}
-                ${sec.sanitize ? '<span class="ol-micro-badge neutral" title="清除公网请求携带的内网免登录凭据，防止伪装成内网访问">🛡 防伪造鉴权</span>' : ''}
+                ${sec.sanitize ? `<span class="ol-micro-badge neutral" title="清除公网请求携带的内网免登录凭据，防止伪装成内网访问">${OL_SVG_SHIELD}<span>防伪造鉴权</span></span>` : ''}
               </div>`
             : `<div class="ol-cell-sec">
                 ${renderWafToggleBtnHtml(rule)}
@@ -3358,7 +3366,7 @@ export async function renderView(containerEl, ctx = {}) {
                             data-toggle-waf-rule="${esc(r.id)}" data-waf-next="1"
                             ${busy ? 'disabled' : ''}
                             title="一键将此规则接入 WAF 防护">
-                            ${busy ? '切换中…' : '🛡 接入 WAF'}
+                            ${busy ? '切换中…' : `${OL_SVG_SHIELD}<span>接入 WAF</span>`}
                           </button>
                         `;
                       } else {
@@ -3420,16 +3428,13 @@ export async function renderView(containerEl, ctx = {}) {
                   </span>
                   ${
                     waf.syncEnabled
-                      ? badgeHtml('双向零中断同步', 'accent')
+                      ? ''
                       : wafMeta.isDemo
                         ? badgeHtml('Demo 模拟同步', 'warn')
                         : badgeHtml('只读路由表', 'neutral')
                   }
                 </div>
-                <div class="muted" style="font-size:12.5px;">
-                  仅公网规则支持独立开关 WAF 防护，内网保持直连：开启时先同步 WAF 路由再切换 OpenLucky 目标，关闭时先切回直连再移除 WAF 路由，全程写前自动快照零中断。
-                </div>
-                ${waf.message ? `<div class="text-danger" style="font-size:12px;">⚠ ${esc(waf.message)}</div>` : ''}
+                ${waf.message ? `<div class="text-danger" style="font-size:12px;display:inline-flex;align-items:center;gap:5px;">${OL_SVG_ALERT}<span>${esc(waf.message)}</span></div>` : ''}
               </div>
             </div>
 
@@ -3577,12 +3582,6 @@ export async function renderView(containerEl, ctx = {}) {
     return `
       <div style="display:flex;flex-direction:column;gap:14px;">
         ${policyCardHtml}
-
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-          <div class="muted" style="font-size:12.5px;">
-            绿色 &gt;30 天 · 琥珀 15–30 天 · 红色 &lt;15 天；每张证书均支持独立切换自动续订（写前自动快照）
-          </div>
-        </div>
 
         <div class="bento-grid-2">
           ${certs
@@ -3778,10 +3777,10 @@ export async function renderView(containerEl, ctx = {}) {
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
             <div>
               <div style="font-size:15px;font-weight:650;color:var(--text-primary);">写前自动备份快照时间线</div>
-              <div class="muted" style="font-size:12px;margin-top:2px;">自动滚动保留最近 30 份 OpenLucky 全量配置快照（当前已留存 ${backups.length} 份）</div>
+              <div class="muted" style="font-size:12px;margin-top:2px;">已留存 ${backups.length} / 30 份</div>
             </div>
             <button type="button" class="btn btn-primary btn-sm" id="btn-manual-backup-stage" ${state.backingUp ? 'disabled' : ''}>
-              ${state.backingUp ? '正在备份…' : '💾 立即备份'}
+              ${state.backingUp ? '正在备份…' : `${OL_SVG_SAVE}<span>立即备份</span>`}
             </button>
           </div>
           <div class="bento-card" style="padding:0;overflow:hidden;">
@@ -4933,7 +4932,7 @@ export async function renderView(containerEl, ctx = {}) {
 
     const existingGw = initialDomain ? state.gatewayByDomain.get(normalizeDomainHost(initialDomain)) || null : null;
     const gwUpstreamUrl = state.gatewayMeta.gatewayUpstreamUrl || '';
-    const gwCookieDomain = state.gatewayMeta.cookieDomain || '.jackhe.cn';
+    const gwCookieDomain = state.gatewayMeta.cookieDomain || '.example.com';
     const lanAutologinConfigured = Boolean(state.gatewayMeta.lanAutologinConfigured);
 
     const initAuthMode =
@@ -5039,7 +5038,7 @@ export async function renderView(containerEl, ctx = {}) {
         <div class="ol-drawer-waf-bar ${isOn ? 'is-on' : ''}">
           <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;font-weight:650;color:var(--text-primary);">
-              <span>${isOn ? '🛡 WAF 防护已开启' : '🛡 WAF 防护未开启（当前直连）'}</span>
+              <span style="display:inline-flex;align-items:center;gap:5px;">${OL_SVG_SHIELD}<span>${isOn ? 'WAF 防护已开启' : 'WAF 防护未开启（当前直连）'}</span></span>
               ${isOn ? badgeHtml('经 WAF 转发', 'ok') : badgeHtml('直连模式', 'neutral')}
             </div>
             <div class="muted mono truncate" style="font-size:11px;" title="${esc(isOn && realUp ? `WAF 入口：${rule.target} → 真实后端：${realUp}` : rule.target || '')}">
@@ -5088,7 +5087,7 @@ export async function renderView(containerEl, ctx = {}) {
 
           <div style="display:flex;flex-direction:column;gap:7px;">
             <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:var(--text-secondary);cursor:pointer;">
-              <span>🛡 自动清洗内网鉴权头（防止公网伪造）</span>
+              <span style="display:inline-flex;align-items:center;gap:5px;">${OL_SVG_SHIELD}<span>自动清洗内网鉴权头（防止公网伪造）</span></span>
               <span class="switch">
                 <input type="checkbox" name="sanitizeLanAuthHeader" ${defSec.sanitize ? 'checked' : ''} />
                 <span class="switch-thumb"></span>
@@ -5097,7 +5096,7 @@ export async function renderView(containerEl, ctx = {}) {
             ${
               !existingDef
                 ? `<label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:9px;border:1px solid var(--border);background:var(--bg-canvas);font-size:12px;cursor:pointer;">
-                    <span>🛡 WAF 标记</span>
+                    <span style="display:inline-flex;align-items:center;gap:5px;">${OL_SVG_SHIELD}<span>WAF 标记</span></span>
                     <span class="switch">
                       <input type="checkbox" name="waf" ${defSec.waf ? 'checked' : ''} />
                       <span class="switch-thumb"></span>
@@ -5247,9 +5246,9 @@ export async function renderView(containerEl, ctx = {}) {
             <span class="muted" id="ol-auth-mode-caption" style="font-size:11px;"></span>
           </div>
           <div class="ios-segmented ol-auth-seg" id="ol-auth-mode-seg" role="tablist" aria-label="访问与登录保护模式">
-            <button type="button" class="ios-seg-btn ${initAuthMode === 'direct' ? 'active' : ''}" data-auth-mode="direct">🌐 直通</button>
-            <button type="button" class="ios-seg-btn ${initAuthMode === 'gateway' ? 'active' : ''}" data-auth-mode="gateway">🛡️ 面板后端登录代理</button>
-            <button type="button" class="ios-seg-btn ${initAuthMode === 'oidc' ? 'active' : ''}" data-auth-mode="oidc">🔑 应用原生 SSO</button>
+            <button type="button" class="ios-seg-btn ${initAuthMode === 'direct' ? 'active' : ''}" data-auth-mode="direct">${OL_SVG_GLOBE}<span>直通</span></button>
+            <button type="button" class="ios-seg-btn ${initAuthMode === 'gateway' ? 'active' : ''}" data-auth-mode="gateway">${OL_SVG_SHIELD}<span>面板后端登录代理</span></button>
+            <button type="button" class="ios-seg-btn ${initAuthMode === 'oidc' ? 'active' : ''}" data-auth-mode="oidc">${OL_SVG_KEY}<span>应用原生 SSO</span></button>
           </div>
 
           <div id="ol-gateway-config-box" style="display:${initAuthMode === 'gateway' ? 'flex' : 'none'};flex-direction:column;gap:10px;margin-top:4px;">
@@ -5257,7 +5256,7 @@ export async function renderView(containerEl, ctx = {}) {
               ${
                 gwUpstreamUrl
                   ? `<span>将自动把 OpenLucky 上游指向面板网关（<code class="mono">${esc(gwUpstreamUrl)}</code>），真实内网地址由面板保管并校验 <code class="mono">${esc(gwCookieDomain)}</code> 登录态。</span>`
-                  : `<span>⚠️ 后端尚未配置 <code class="mono">GATEWAY_UPSTREAM_URL</code>，保存时仅记录面板路由元数据，暂不会自动改写 OpenLucky 上游地址。</span>`
+                  : `<span style="display:inline-flex;align-items:flex-start;gap:5px;">${OL_SVG_ALERT}<span>后端尚未配置 <code class="mono">GATEWAY_UPSTREAM_URL</code>，保存时仅记录面板路由元数据，暂不会自动改写 OpenLucky 上游地址。</span></span>`
               }
             </div>
             ${
@@ -5415,13 +5414,7 @@ export async function renderView(containerEl, ctx = {}) {
           </div>
         </div>
 
-        <!-- 6. Pre-write Snapshot Protection Banner -->
-        <div style="padding:10px 13px;border-radius:12px;background:linear-gradient(90deg,rgba(16,185,129,0.10),rgba(34,211,238,0.08));border:1px solid rgba(16,185,129,0.28);font-size:12px;color:var(--text-secondary);display:flex;align-items:center;gap:8px;">
-          <span>🔒</span>
-          <span><strong style="color:var(--text-primary);">写前自动导出全量快照保护</strong> · 智能 Diff 仅提交实际变更的监听端</span>
-        </div>
-
-        <!-- 7. Drawer Footer -->
+        <!-- 6. Drawer Footer -->
         <div class="drawer-foot" style="margin:4px -20px -18px;justify-content:space-between;">
           <div>
             ${
@@ -5452,13 +5445,7 @@ export async function renderView(containerEl, ctx = {}) {
           ? '新增内网反代规则 (home)'
           : '新增反向代理路由';
 
-    const drawerSub = isEdit
-      ? focusSide === 'default'
-        ? `${pair.domain} · 聚焦公网 default，可同步管理或补建内网 home`
-        : focusSide === 'home'
-          ? `${pair.domain} · 聚焦内网 home，可同步管理或补建公网 default`
-          : `${pair.domain} · 同抽屉同步管理公网 default 与内网 home`
-      : '可视化配置公网/内网路由、泛域名证书与安全清洗策略';
+    const drawerSub = isEdit ? pair.domain : '';
 
     openDrawer({
       title: drawerTitle,
@@ -5768,15 +5755,15 @@ export async function renderView(containerEl, ctx = {}) {
           const defExists = Boolean(existingDef) || defOn;
           const homeExists = Boolean(existingHome) || homeOn;
 
-          const defBadges = [`🔒 ${certShort}`];
-          if (form.querySelector('[name="sanitizeLanAuthHeader"]')?.checked) defBadges.push('🛡防伪造鉴权');
-          if (existingDef?.viaWaf || form.querySelector('[name="waf"]')?.checked) defBadges.push('🛡WAF');
-          if (currentAuthMode === 'gateway') defBadges.push('🛡️面板登录代理');
-          else if (currentAuthMode === 'oidc') defBadges.push('🔑原生SSO');
+          const defBadges = [`TLS ${certShort}`];
+          if (form.querySelector('[name="sanitizeLanAuthHeader"]')?.checked) defBadges.push('防伪造鉴权');
+          if (existingDef?.viaWaf || form.querySelector('[name="waf"]')?.checked) defBadges.push('WAF');
+          if (currentAuthMode === 'gateway') defBadges.push('面板登录代理');
+          else if (currentAuthMode === 'oidc') defBadges.push('原生 SSO');
 
-          const homeBadges = [`🔒 ${certShort}`];
-          if (existingHome?.viaWaf) homeBadges.push('🛡WAF');
-          else if (currentAuthMode === 'gateway' && sameTargetChk?.checked) homeBadges.push('🛡️面板登录代理');
+          const homeBadges = [`TLS ${certShort}`];
+          if (existingHome?.viaWaf) homeBadges.push('WAF');
+          else if (currentAuthMode === 'gateway' && sameTargetChk?.checked) homeBadges.push('面板登录代理');
           else homeBadges.push('内网直连');
 
           const previewDefTarget =
@@ -5806,8 +5793,8 @@ export async function renderView(containerEl, ctx = {}) {
 
           previewEl.innerHTML = `
             <div style="font-size:10.5px;font-family:var(--font-mono);letter-spacing:0.06em;color:var(--text-muted);text-transform:uppercase;">实时流量路径预览</div>
-            ${renderLane('🌐', '公网', defOn, defExists, defBadges.join(' · '), previewDefTarget)}
-            ${renderLane('🏠', '内网', homeOn, homeExists, homeBadges.join(' · '), previewHomeTarget)}
+            ${renderLane(OL_SVG_GLOBE, '公网', defOn, defExists, defBadges.join(' · '), previewDefTarget)}
+            ${renderLane(OL_SVG_HOME, '内网', homeOn, homeExists, homeBadges.join(' · '), previewHomeTarget)}
           `;
           updateAdvSummary();
         }

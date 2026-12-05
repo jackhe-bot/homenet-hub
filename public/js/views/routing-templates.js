@@ -150,9 +150,7 @@ export function createRoutingTemplateManager({ state, refresh }) {
           <div style="display:flex;flex-direction:column;gap:4px;min-width:220px;">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <h3 style="margin:0;font-size:16px;font-weight:700;letter-spacing:-0.015em;">分流规则与模板工作台</h3>
-              ${badgeHtml('Master-Detail', 'accent')}
             </div>
-            <p class="muted" style="margin:0;font-size:12.5px;">先维护可复用规则分组，再勾选组合为订阅分流模板；左侧切换条目，右侧即时预览规则结构。</p>
           </div>
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
             <div class="seg-control" id="rt-mode-seg">
@@ -360,7 +358,7 @@ export function createRoutingTemplateManager({ state, refresh }) {
       ${
         boundGroups.length
           ? `<div style="display:flex;flex-direction:column;gap:8px;">
-              <div style="font-size:12.5px;font-weight:650;">已组合的规则分组（点击跳转查看）</div>
+              <div style="font-size:12.5px;font-weight:650;">已组合的规则分组</div>
               <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;">
                 ${boundGroups
                   .map((g) => {
@@ -565,7 +563,7 @@ export function createRoutingTemplateManager({ state, refresh }) {
       subtitle:
         editing && item.inUseCount
           ? `${item.inUseCount} 个关联订阅将在下次更新时使用修改后的模板。`
-          : '直连例外优先，内网基础规则始终保留。',
+          : '',
       contentHtml: `<form id="rt-template-form" class="rt-editor">
         <div class="form-grid">
           <div class="field">
@@ -862,7 +860,7 @@ export function createRoutingTemplateManager({ state, refresh }) {
       subtitle:
         editing && item.templateCount
           ? `此分组被 ${item.templateCount} 个模板使用，保存后将在关联订阅下次更新时生效。`
-          : '域名和网段可重复用于多个模板；GitHub 来源保存前会校验；手动规则支持拖拽排序、快捷策略切换与批量编辑。',
+          : '',
       contentHtml: `<form id="rt-group-form" class="rt-editor">
         <div class="rg-compact-meta">
           <div class="field">
@@ -888,7 +886,7 @@ export function createRoutingTemplateManager({ state, refresh }) {
               id: 'rg-domains',
               name: 'directDomains',
               title: '直连域名',
-              placeholder: '输入域名后回车，或直接粘贴多行（如 sailyond.com）',
+              placeholder: '输入域名后回车，或直接粘贴多行（如 example.com）',
               hint: '自动匹配子域名（DOMAIN-SUFFIX），DNS 跟随系统 / VPN。',
               emptyText: '尚未添加直连域名，上方输入回车或粘贴多行即可添加。',
               values: item.directDomains || [],

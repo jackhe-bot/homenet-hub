@@ -1049,10 +1049,55 @@ export async function renderView(containerEl, ctx = {}) {
     };
   }
 
+  function normalizeGuestMemory(vm) {
+    if (!vm || typeof vm !== 'object') return vm;
+    const m = vm.memoryUsage;
+    if (m?.status === 'reported') return vm;
+    if (m?.status === 'unavailable') return vm;
+    if (String(vm.status || '').toLowerCase() !== 'running') return vm;
+
+    const finite = (v) => {
+      if (v === null || v === undefined || v === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    };
+    const maxMem = finite(m?.allocatedBytes) ?? finite(vm.maxmem);
+    if (maxMem === null || maxMem <= 0) return vm;
+
+    const rawMem = finite(vm.mem);
+    const ratio = finite(vm.memRatio);
+    const directPct = finite(vm.memUsagePct) ?? finite(vm.memPct) ?? finite(vm.memPercent) ?? (ratio !== null ? (ratio <= 1 ? ratio * 100 : ratio) : null);
+
+    let usedBytes = null;
+    let usedPct = null;
+    if (rawMem !== null && rawMem >= 0) {
+      usedBytes = rawMem;
+      usedPct = directPct !== null ? Math.min(100, Math.max(0, directPct)) : Math.min(100, Math.max(0, (rawMem / maxMem) * 100));
+    } else if (directPct !== null) {
+      usedPct = Math.min(100, Math.max(0, directPct));
+      usedBytes = Math.round((usedPct / 100) * maxMem);
+    }
+
+    if (usedBytes === null) return vm;
+    return {
+      ...vm,
+      memoryUsage: {
+        ...(m && typeof m === 'object' ? m : {}),
+        status: 'reported',
+        usedBytes,
+        totalBytes: maxMem,
+        allocatedBytes: maxMem,
+        currentBytes: maxMem,
+        availableBytes: Math.max(0, maxMem - usedBytes),
+        usedPct,
+      },
+    };
+  }
+
   function getVms() {
     const list = Array.isArray(state.data?.vms) ? state.data.vms : [];
     const protSet = new Set((state.data?.protectedVmids || []).map((x) => Number(x)));
-    return list.map((vm) => ({
+    return list.map((vm) => normalizeGuestMemory({
       ...vm,
       protected: Boolean(vm.protected || protSet.has(Number(vm.vmid))),
     }));
@@ -1402,10 +1447,6 @@ export async function renderView(containerEl, ctx = {}) {
             <span class="badge ${failedTasks > 0 ? 'badge-danger' : 'badge-neutral'} mono" id="pve-tab-cnt-tasks" style="padding:0 6px;font-size:10.5px;">${failedTasks > 0 ? `${tasks.length} · ${failedTasks}异常` : tasks.length}</span>
           </button>
         </div>
-        <span class="muted mono" style="font-size:11px;display:inline-flex;align-items:center;gap:6px;">
-          <span class="pulse-dot ok"></span>
-          <span>${esc(primaryNode?.node || 'PVE')} · 前台 5s 实时遥测</span>
-        </span>
       </div>
     `;
 
@@ -2064,12 +2105,11 @@ export async function renderView(containerEl, ctx = {}) {
                     <div class="pve-vm-identity">
                       <div class="pve-vm-name-row">
                         <span class="pve-vm-name truncate">${esc(vm.name || `VM ${vm.vmid}`)}</span>
-                        <span class="pve-vmid-tag mono">#${esc(vm.vmid)}</span>
+                        <span class="hn-hash-label is-id is-sm pve-vmid-tag"><span class="hn-hash-mark">#</span>${esc(vm.vmid)}</span>
                       </div>
                       <div class="pve-vm-sub-row">
                         <span class="pve-vm-type-tag ${isQemu ? 'is-qemu' : 'is-lxc'}">${isQemu ? 'QEMU' : 'LXC'}</span>
-                        <span class="pve-vm-dot-sep" aria-hidden="true">·</span>
-                        <span class="pve-vm-node-tag mono">${esc(vm.node)}</span>
+                        <span class="hn-hash-label is-node is-sm pve-vm-node-tag">${esc(vm.node)}</span>
                         ${
                           vm.protected
                             ? `<span class="pve-protection-status" role="img" aria-label="已启用核心保护" data-rich-tip-title="核心保护" data-rich-tip="高危操作前需准确输入实例名称二次验证。">${ICONS.shield}</span>`
@@ -2122,7 +2162,7 @@ export async function renderView(containerEl, ctx = {}) {
                     tags.length
                       ? `
                         <div class="pve-vm-tags-row">
-                          ${tags.slice(0, 3).map((t) => `<span class="badge badge-neutral" style="padding:1px 7px;font-size:10.5px;">${esc(t)}</span>`).join('')}
+                          ${tags.slice(0, 3).map((t) => `<span class="hn-hash-label is-tag is-sm"><span class="hn-hash-mark">#</span>${esc(t)}</span>`).join('')}
                           ${tags.length > 3 ? `<span class="muted mono" style="font-size:10.5px;">+${tags.length - 3}</span>` : ''}
                         </div>
                       `
@@ -2198,14 +2238,14 @@ export async function renderView(containerEl, ctx = {}) {
                     <tr data-row-id="${esc(key)}">
                       <td>
                         <div class="pve-vm-clickable" data-pve-open-detail="${esc(key)}" style="display:flex;align-items:center;gap:9px;min-width:160px;">
-                          <span class="pve-vmid-tag mono">#${esc(vm.vmid)}</span>
+                          <span class="hn-hash-label is-id pve-vmid-tag"><span class="hn-hash-mark">#</span>${esc(vm.vmid)}</span>
                           <div style="min-width:0;">
                             <div style="font-weight:650;color:var(--text-primary);display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                               <span>${esc(vm.name || `VM ${vm.vmid}`)}</span>
                               <span class="badge ${isQemu ? 'badge-accent' : 'badge-teal'}" style="padding:1px 6px;font-size:10px;">${isQemu ? 'QEMU' : 'LXC'}</span>
                               ${vm.protected ? `<span class="pve-protection-status" role="img" aria-label="已启用核心保护" data-rich-tip-title="核心保护" data-rich-tip="高危操作前需准确输入实例名称二次验证。">${ICONS.shield}</span>` : ''}
                             </div>
-                            <div class="muted mono pve-table-identity-meta" style="font-size:11px;">${esc(vm.node)} · ${esc(isRunning ? fmtUptime(uptimeVal) : '—')}</div>
+                            <div class="muted mono pve-table-identity-meta" style="font-size:11px;display:flex;align-items:center;gap:6px;margin-top:2px;"><span class="hn-hash-label is-node is-sm">${esc(vm.node)}</span><span>${esc(isRunning ? fmtUptime(uptimeVal) : '—')}</span></div>
                           </div>
                         </div>
                       </td>
@@ -2584,7 +2624,10 @@ export async function renderView(containerEl, ctx = {}) {
             <div class="vnc-toolbar-left">
               <span class="pulse-dot warn ping" id="pveVncDot"></span>
               <span class="vnc-title truncate">${esc(vm.name || `VM ${vm.vmid}`)}</span>
-              <span class="badge badge-neutral mono">#${esc(vm.vmid)} · ${esc(String(vm.type || 'qemu').toUpperCase())}</span>
+              <span class="hn-hash-group">
+                <span class="hn-hash-label is-id"><span class="hn-hash-mark">#</span>${esc(vm.vmid)}</span>
+                <span class="hn-hash-label is-node">${esc(String(vm.type || 'qemu').toUpperCase())}</span>
+              </span>
               <span class="badge badge-accent mono" id="pveVncStatusPill">正在请求会话…</span>
               <span class="badge badge-neutral mono" id="pveVncResPill" style="display:none;"></span>
             </div>
@@ -2810,7 +2853,11 @@ export async function renderView(containerEl, ctx = {}) {
             <div class="vnc-toolbar-left">
               <span class="pulse-dot warn ping" id="pveTermDot"></span>
               <span class="vnc-title truncate">${esc(displayTitle)}</span>
-              <span class="badge badge-neutral mono">${type === 'lxc' ? `LXC #${esc(vmid)}` : `NODE ${esc(targetNode)}`}</span>
+              ${
+                type === 'lxc'
+                  ? `<span class="hn-hash-group"><span class="hn-hash-label is-node">LXC</span><span class="hn-hash-label is-id"><span class="hn-hash-mark">#</span>${esc(vmid)}</span></span>`
+                  : `<span class="hn-hash-label is-node">${esc(targetNode)}</span>`
+              }
               <span class="badge badge-accent mono" id="pveTermStatusPill">正在建立会话…</span>
               <span class="badge badge-neutral mono" id="pveTermSizePill" style="display:none;"></span>
             </div>
@@ -3483,7 +3530,7 @@ export async function renderView(containerEl, ctx = {}) {
         ipList.push({ ip: hintIp, iface: 'hint' });
       }
       return {
-        guest: d.guest || d || vm,
+        guest: normalizeGuestMemory(d.guest || d || vm),
         disks,
         networks,
         pciDevices,
@@ -3825,7 +3872,7 @@ export async function renderView(containerEl, ctx = {}) {
             <form id="pveGuestConfigForm" class="tonal-panel" style="display:flex;flex-direction:column;gap:14px;">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
                 <span style="font-size:14px;font-weight:700;">计算与基础参数</span>
-                ${!canCfg ? badgeHtml('只读 · 缺少 VM.Config.* 权限', 'warn') : badgeHtml('可实时调整', 'ok')}
+                ${!canCfg ? badgeHtml('只读 · 缺少 VM.Config.* 权限', 'warn') : ''}
               </div>
 
               <div class="form-grid">
@@ -4309,7 +4356,6 @@ export async function renderView(containerEl, ctx = {}) {
           <form id="pveDrawerBackupForm" class="tonal-panel" style="display:flex;flex-direction:column;gap:12px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
               <span style="font-size:14px;font-weight:700;">一键立即备份本机</span>
-              <span class="badge badge-teal mono">vzdump</span>
             </div>
             <div class="form-grid">
               <div class="field field-full">
@@ -4362,7 +4408,6 @@ export async function renderView(containerEl, ctx = {}) {
           <form id="pveDrawerCloneForm" class="tonal-panel" style="display:flex;flex-direction:column;gap:12px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
               <span style="font-size:14px;font-weight:700;">一键克隆新机器</span>
-              <span class="badge badge-indigo mono">Clone</span>
             </div>
             <div class="form-grid">
               <div class="field">
@@ -4406,7 +4451,7 @@ export async function renderView(containerEl, ctx = {}) {
                   <span>高危区 · 永久销毁机器</span>
                 </div>
                 <div style="font-size:12px;color:var(--text-secondary);margin-top:4px;line-height:1.55;">
-                  销毁将永久移除 #${esc(vm.vmid)} (${esc(vm.name)}) 的全部虚拟磁盘与配置，操作不可逆。
+                  销毁将永久移除 <span class="hn-hash-label is-id is-sm"><span class="hn-hash-mark">#</span>${esc(vm.vmid)}</span> (${esc(vm.name)}) 的全部虚拟磁盘与配置，操作不可逆。
                   ${currentlyRunning ? '当前处于运行状态，<strong>请先关机后再销毁</strong>。' : ''}
                 </div>
               </div>
@@ -4468,7 +4513,7 @@ export async function renderView(containerEl, ctx = {}) {
         const bakBox = stage.querySelector('#pveDrawerVmBackups');
         if (!bakBox || !document.body.contains(bakBox)) return;
         if (!baks.length) {
-          bakBox.innerHTML = `<div class="mesh-inset-row"><span class="muted">暂未在在线存储中发现 #${esc(vm.vmid)} 的历史备份包</span></div>`;
+          bakBox.innerHTML = `<div class="mesh-inset-row"><span class="muted">暂未在在线存储中发现 <span class="hn-hash-label is-id is-sm"><span class="hn-hash-mark">#</span>${esc(vm.vmid)}</span> 的历史备份包</span></div>`;
           return;
         }
         bakBox.innerHTML = baks
@@ -4711,7 +4756,6 @@ export async function renderView(containerEl, ctx = {}) {
                 <span>存储池与外置盘</span>
                 <span class="badge badge-teal mono">${storages.length} 个存储池</span>
               </div>
-              <div class="section-sub">统一管理本地盘、SMB/NFS 外置 NAS 与 PBS 备份库，支持扫描共享、浏览镜像与远程拉取 ISO</div>
             </div>
             <div class="section-actions">
               <button type="button" class="btn btn-primary btn-sm" id="btnPveAddStorage">
@@ -5197,7 +5241,6 @@ export async function renderView(containerEl, ctx = {}) {
 
     const bodyEl = openDrawer({
       title: '添加外置存储',
-      subtitle: '挂载 NAS (SMB/NFS)、Proxmox Backup Server 或宿主机本地目录',
       width: 600,
       contentHtml: `<div id="pveAddStorageRoot"></div>`,
     });
@@ -5610,7 +5653,6 @@ export async function renderView(containerEl, ctx = {}) {
 
     openModal({
       title: `从 URL 拉取镜像到 ${st.storage}`,
-      subtitle: '由 PVE 宿主机直接高速下载，不经过浏览器中转',
       width: 500,
       contentHtml: `
         <form id="pveDownloadUrlForm" style="display:flex;flex-direction:column;gap:14px;">
@@ -5806,7 +5848,6 @@ export async function renderView(containerEl, ctx = {}) {
                 <span>定时备份计划</span>
                 <span class="badge badge-indigo mono">${jobs.length} 条计划</span>
               </div>
-              <div class="section-sub">自动按周期备份重要虚拟机到外置 NAS 或 PBS，支持一键启停与保留份数策略</div>
             </div>
             <div class="section-actions">
               <button type="button" class="btn btn-primary btn-sm" id="btnPveQuickBackupNow">
@@ -5831,13 +5872,14 @@ export async function renderView(containerEl, ctx = {}) {
                       .map((job) => {
                         const enabled = job.enabled !== false && Number(job.enabled ?? 1) !== 0;
                         const isAll = Boolean(job.all) || String(job.vmid || '') === '' && job.all !== false;
-                        const scopeLabel = isAll
-                          ? '全部机器'
-                          : String(job.vmid || '')
+                        const scopeHtml = isAll
+                          ? `<span class="mono" style="font-weight:600;">全部机器</span>`
+                          : `<span class="hn-hash-group" style="justify-content:flex-end;">${String(job.vmid || '')
                               .split(',')
+                              .map((x) => x.trim())
                               .filter(Boolean)
-                              .map((x) => `#${x.trim()}`)
-                              .join(', ');
+                              .map((x) => `<span class="hn-hash-label is-id is-sm"><span class="hn-hash-mark">#</span>${esc(x)}</span>`)
+                              .join('') || '<span class="mono" style="font-weight:600;">全部机器</span>'}</span>`;
                         const keepLast = parseKeepLastFromJob(job);
                         const nextRun = job['next-run'] || job.nextRun || '';
                         return `
@@ -5857,9 +5899,9 @@ export async function renderView(containerEl, ctx = {}) {
                             </div>
 
                             <div class="tonal-panel" style="padding:10px 12px;display:flex;flex-direction:column;gap:5px;font-size:12px;">
-                              <div style="display:flex;justify-content:space-between;gap:8px;">
+                              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
                                 <span class="muted">备份范围</span>
-                                <span class="mono" style="font-weight:600;text-align:right;">${esc(scopeLabel || '全部机器')}</span>
+                                ${scopeHtml}
                               </div>
                               <div style="display:flex;justify-content:space-between;gap:8px;">
                                 <span class="muted">目标存储</span>
@@ -5909,7 +5951,7 @@ export async function renderView(containerEl, ctx = {}) {
                   .slice(0, 8)
                   .map(
                     (vid) =>
-                      `<button type="button" class="pill mono ${state.backupVmidFilter === String(vid) ? 'active' : ''}" data-bak-vmid="${vid}">#${vid}</button>`
+                      `<button type="button" class="pill mono ${state.backupVmidFilter === String(vid) ? 'active' : ''}" data-bak-vmid="${vid}"><span class="hn-hash-mark">#</span>${vid}</button>`
                   )
                   .join('')}
               </div>
@@ -5941,7 +5983,7 @@ export async function renderView(containerEl, ctx = {}) {
                               <tr data-row-id="${esc(b.volid || `bak-${idx}`)}">
                                 <td>
                                   <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                                    ${b.vmid !== null ? `<span class="pve-vmid-tag mono">#${esc(b.vmid)}</span>` : ''}
+                                    ${b.vmid !== null ? `<span class="hn-hash-label is-id is-sm pve-vmid-tag"><span class="hn-hash-mark">#</span>${esc(b.vmid)}</span>` : ''}
                                     <span class="badge ${b.guestType === 'lxc' ? 'badge-teal' : 'badge-accent'}" style="padding:1px 6px;font-size:10px;">${b.guestType === 'lxc' ? 'LXC' : 'QEMU'}</span>
                                     ${matchedVm ? `<span style="font-weight:600;font-size:12.5px;">${esc(matchedVm.name)}</span>` : ''}
                                   </div>
@@ -6093,7 +6135,6 @@ export async function renderView(containerEl, ctx = {}) {
 
     openModal({
       title: '立即备份虚拟机 / 容器',
-      subtitle: '触发一次 vzdump 实时备份并跟踪日志输出',
       width: 490,
       contentHtml: `
         <form id="pveQuickBakForm" style="display:flex;flex-direction:column;gap:14px;">
@@ -6201,7 +6242,6 @@ export async function renderView(containerEl, ctx = {}) {
 
     openDrawer({
       title: isEdit ? '编辑定时备份计划' : '新建定时备份计划',
-      subtitle: '配置 Proxmox VE 集群自动 vzdump 调度与保留策略',
       width: 580,
       contentHtml: `
         <form id="pveBackupJobForm" style="display:flex;flex-direction:column;gap:16px;">
@@ -6284,7 +6324,7 @@ export async function renderView(containerEl, ctx = {}) {
                   (v) => `
                     <label class="pve-check-pill">
                       <input type="checkbox" name="jobVmid" value="${esc(v.vmid)}" ${initVmidSet.has(String(v.vmid)) ? 'checked' : ''} />
-                      <span class="mono">#${esc(v.vmid)}</span>
+                      <span class="hn-hash-label is-id is-sm"><span class="hn-hash-mark">#</span>${esc(v.vmid)}</span>
                       <span class="truncate">${esc(v.name)}</span>
                     </label>
                   `
@@ -6425,7 +6465,7 @@ export async function renderView(containerEl, ctx = {}) {
                   ${existingVm?.protected ? '核心保护节点覆盖拦截' : '高危操作 · 覆盖原虚拟机'}
                 </div>
                 <div class="pve-lock-banner-desc">
-                  覆盖模式将直接清空并替换 #${esc(origVmid)}${existingVm ? ` (${esc(existingVm.name)})` : ''} 的当前磁盘与配置。
+                  覆盖模式将直接清空并替换 <span class="hn-hash-label is-id is-sm"><span class="hn-hash-mark">#</span>${esc(origVmid)}</span>${existingVm ? ` (${esc(existingVm.name)})` : ''} 的当前磁盘与配置。
                 </div>
               </div>
             </div>
@@ -6689,7 +6729,6 @@ export async function renderView(containerEl, ctx = {}) {
                 <span>宿主机性能趋势 (RRD)</span>
                 <span class="badge badge-accent mono">${rrd.length} 采样点 · 近 ${esc(tfLabel)}</span>
               </div>
-              <div class="section-sub">移动鼠标至曲线上方查看精确水位，支持切换 1 小时至 30 天时间窗口</div>
             </div>
             <div class="ios-segmented" id="pve-host-rrd-tf" role="tablist" aria-label="宿主机性能时间窗口">
               ${Object.entries(TIMEFRAME_LABELS)
@@ -6728,7 +6767,6 @@ export async function renderView(containerEl, ctx = {}) {
                 <span>物理硬盘与 S.M.A.R.T 健康状态</span>
                 <span class="badge badge-teal mono">${disks.length} 块磁盘</span>
               </div>
-              <div class="section-sub">只读硬件健康监测与磨损度预警（安全锁定，不提供擦除或格式化入口）</div>
             </div>
           </div>
 
@@ -6804,7 +6842,6 @@ export async function renderView(containerEl, ctx = {}) {
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
               <div>
                 <div style="font-weight:700;font-size:14.5px;">核心服务状态</div>
-                <div class="muted" style="font-size:11.5px;margin-top:2px;">PVE 守护进程运行监控与安全重启</div>
               </div>
               <span class="badge badge-ok mono">${services.filter((s) => String(s.state || s.status).toLowerCase() === 'running').length}/${services.length} 运行中</span>
             </div>
@@ -6989,7 +7026,6 @@ export async function renderView(containerEl, ctx = {}) {
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="muted mono" style="font-size:11.5px;">点击任意任务查看实时日志流</span>
             <button type="button" class="btn btn-tonal btn-sm" id="btnPveTasksRefresh">
               ${ICONS.refresh}<span>刷新任务</span>
             </button>
@@ -7033,9 +7069,9 @@ export async function renderView(containerEl, ctx = {}) {
                               <div class="muted mono" style="font-size:11px;">${esc(typeCode)}</div>
                             </td>
                             <td>
-                              <div class="mono" style="font-size:12px;">
-                                ${t.id ? `<span class="pve-vmid-tag">#${esc(t.id)}</span>` : '<span class="muted">宿主机</span>'}
-                                <span class="muted" style="margin-left:5px;">${esc(t.node || '')}</span>
+                              <div class="hn-hash-group">
+                                ${t.id ? `<span class="hn-hash-label is-id is-sm pve-vmid-tag"><span class="hn-hash-mark">#</span>${esc(t.id)}</span>` : '<span class="hn-hash-label is-node is-sm">宿主机</span>'}
+                                ${t.node ? `<span class="hn-hash-label is-node is-sm">${esc(t.node)}</span>` : ''}
                               </div>
                             </td>
                             <td class="mono" style="font-size:12px;color:var(--text-secondary);">${esc(t.user || '—')}</td>
@@ -7145,7 +7181,6 @@ export async function renderView(containerEl, ctx = {}) {
 
     const bodyEl = openDrawer({
       title: 'PVE 节点连接配置',
-      subtitle: '添加、编辑或测试多台 Proxmox VE 管理节点（独立证书策略与保护锁）',
       width: 630,
       contentHtml: `<div id="pve-host-drawer-root"></div>`,
     });
@@ -7210,7 +7245,7 @@ export async function renderView(containerEl, ctx = {}) {
                               h.protectedVmids.length
                                 ? `<div class="chip-row" style="margin-top:6px;">
                                      <span class="muted" style="font-size:11px;">核心保护锁：</span>
-                                     ${h.protectedVmids.map((id) => `<span class="badge badge-danger mono" style="padding:1px 7px;font-size:10.5px;">#${esc(id)}</span>`).join('')}
+                                     ${h.protectedVmids.map((id) => `<span class="hn-hash-label is-danger is-sm"><span class="hn-hash-mark">#</span>${esc(id)}</span>`).join('')}
                                    </div>`
                                 : ''
                             }
@@ -7234,9 +7269,6 @@ export async function renderView(containerEl, ctx = {}) {
               <div>
                 <div style="font-size:14.5px;font-weight:700;color:var(--text-primary);">
                   ${isEditMode ? `编辑 PVE 主机 · ${esc(curEdit.name)}` : '新增 PVE 主机'}
-                </div>
-                <div class="muted" style="font-size:11.5px;margin-top:2px;">
-                  ${isEditMode ? '修改连接参数后可先测试权限再保存' : '支持添加多台独立或集群 PVE 节点'}
                 </div>
               </div>
               ${

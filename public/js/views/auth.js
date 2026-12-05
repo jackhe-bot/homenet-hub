@@ -91,16 +91,11 @@ export function renderAuthView(rootEl, { state, onAuthenticated, toggleTheme }) 
           </div>
           <div>
             <div class="auth-brand-title">HOMENET HUB</div>
-            <div class="auth-brand-sub">PERSONAL NETWORK CONTROL PLANE</div>
           </div>
         </div>
 
         <h1 class="auth-heading">${setupRequired ? '首次初始化管理员账号' : '欢迎回来'}</h1>
-        <p class="auth-desc">
-          ${setupRequired
-            ? '检测到当前实例尚未初始化管理员凭证。创建后即可统一管理代理节点、私有组网与反代证书。'
-            : '验证管理员身份，进入 HomeNet Hub 统一网络控制台。'}
-        </p>
+        ${setupRequired ? '<p class="auth-desc">首次使用请先创建管理员账号。</p>' : ''}
 
         ${nextHintHtml}
 
@@ -175,8 +170,7 @@ export function renderAuthView(rootEl, { state, onAuthenticated, toggleTheme }) 
         </form>
 
         <div class="auth-footer">
-          <span class="mono">v${esc(state.app?.version || '1.0.0')} · ${state.app?.demoMode ? 'DEMO MODE' : 'SECURE COOKIE'}</span>
-          <span class="mono">${oidc.enabled ? 'OIDC READY' : 'LOCAL AUTH'}</span>
+          <span class="mono">v${esc(state.app?.version || '1.0.0')}${state.app?.demoMode ? ' · DEMO MODE' : ''}</span>
         </div>
       </section>
     </div>

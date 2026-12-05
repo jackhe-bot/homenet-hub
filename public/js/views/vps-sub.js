@@ -139,7 +139,7 @@ function renderSubDevicePill(sub) {
     border = 'var(--accent-border)';
     color = 'var(--accent-text)';
   }
-  const text = max > 0 ? `📱 ${active} / ${max} 设备` : `📱 ${active} 在线 · 不限设备`;
+  const text = max > 0 ? `${active} / ${max} 设备` : `${active} 在线 · 不限设备`;
   const title = max > 0
     ? isFull
       ? `活跃设备已达上限 (${active}/${max}) · 点击管理在线设备或踢出下线`
@@ -152,36 +152,45 @@ function renderSubDevicePill(sub) {
       title="${esc(title)}"
       class="mono"
       style="display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;font-size:11.5px;font-weight:600;border:1px solid ${border};background:${bg};color:${color};cursor:pointer;white-space:nowrap;transition:transform 140ms var(--spring-snappy),border-color 140ms ease,opacity 140ms ease;"
-    >${esc(text)}</button>
+    >${VS_SVG_PHONE}<span>${esc(text)}</span></button>
   `;
 }
+
+const VS_SVG_ZAP = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
+const VS_SVG_CHART = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>';
+const VS_SVG_PHONE = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>';
+const VS_SVG_KEY = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>';
+const VS_SVG_ALERT = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+const VS_SVG_GLOBE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
+const VS_SVG_BOX = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>';
+const VS_SVG_SPARK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>';
 
 function getClientAppMeta(device) {
   const app = String(device?.clientApp || '').trim();
   const ua = String(device?.userAgent || '').trim();
   const hay = `${app} ${ua}`.toLowerCase();
   if (hay.includes('clash verge') || hay.includes('clash-verge')) {
-    return { label: app || 'Clash Verge', tone: 'accent', icon: '⚡' };
+    return { label: app || 'Clash Verge', tone: 'accent', icon: VS_SVG_ZAP };
   }
   if (hay.includes('mihomo') || hay.includes('clash.meta') || hay.includes('clash-meta')) {
-    return { label: app || 'Mihomo', tone: 'indigo', icon: '🔷' };
+    return { label: app || 'Mihomo', tone: 'indigo', icon: VS_SVG_BOX };
   }
   if (hay.includes('shadowrocket')) {
-    return { label: app || 'Shadowrocket', tone: 'teal', icon: '🚀' };
+    return { label: app || 'Shadowrocket', tone: 'teal', icon: VS_SVG_ZAP };
   }
   if (hay.includes('stash')) {
-    return { label: app || 'Stash', tone: 'accent', icon: '📦' };
+    return { label: app || 'Stash', tone: 'accent', icon: VS_SVG_BOX };
   }
   if (hay.includes('surge') || hay.includes('quantumult') || hay.includes('loon')) {
-    return { label: app || 'iOS Proxy', tone: 'indigo', icon: '🛰️' };
+    return { label: app || 'iOS Proxy', tone: 'indigo', icon: VS_SVG_GLOBE };
   }
   if (hay.includes('sing-box') || hay.includes('hiddify') || hay.includes('v2ray') || hay.includes('flclash')) {
-    return { label: app || 'Proxy Client', tone: 'ok', icon: '🌐' };
+    return { label: app || 'Proxy Client', tone: 'ok', icon: VS_SVG_GLOBE };
   }
   if (hay.includes('clash')) {
-    return { label: app || 'Clash', tone: 'accent', icon: '⚡' };
+    return { label: app || 'Clash', tone: 'accent', icon: VS_SVG_ZAP };
   }
-  return { label: app || '订阅客户端', tone: 'neutral', icon: '📱' };
+  return { label: app || '订阅客户端', tone: 'neutral', icon: VS_SVG_PHONE };
 }
 
 function formatDeviceWindowLabel(hours) {
@@ -259,7 +268,7 @@ function renderAdapterSourceBadge(adapterType) {
   if (raw === '3x-ui') return badgeHtml('来源: 3x-ui', 'accent');
   if (raw === 'xray-stats') return badgeHtml('来源: xray-stats', 'indigo');
   if (raw === 'webhook') return badgeHtml('来源: webhook', 'teal');
-  if (raw === 'manual' || !raw) return badgeHtml('来源: manual', 'neutral');
+  if (raw === 'manual' || !raw) return badgeHtml('手动添加', 'neutral');
   return badgeHtml(`来源: ${raw}`, 'neutral');
 }
 
@@ -737,7 +746,7 @@ export async function renderView(containerEl, ctx = {}) {
                   ${ICONS.list} <span>紧凑列表</span>
                 </button>
               </div>
-              <button type="button" class="btn btn-tonal btn-sm" id="btn-probe-all">⚡ 全节点测速</button>
+              <button type="button" class="btn btn-tonal btn-sm" id="btn-probe-all">${VS_SVG_ZAP}<span>全节点测速</span></button>
               <button type="button" class="btn btn-primary btn-sm" id="btn-add-node">+ 添加 VPS 节点</button>
             </div>
           </div>
@@ -951,7 +960,7 @@ export async function renderView(containerEl, ctx = {}) {
         </div>
         <div class="kpi-value">
           <span data-countup="${agg.nodesOnline}">${agg.nodesOnline}</span>
-          <span class="kpi-unit">/ ${agg.nodesTotal} NODES</span>
+          <span class="kpi-unit">/ ${agg.nodesTotal} 节点</span>
         </div>
         <div class="bento-kpi-foot">
           <span>实时平均延迟</span>
@@ -971,7 +980,7 @@ export async function renderView(containerEl, ctx = {}) {
         </div>
         <div class="kpi-value">
           <span data-countup="${agg.activeSubs}">${agg.activeSubs}</span>
-          <span class="kpi-unit">/ ${agg.subsTotal} SUBS</span>
+          <span class="kpi-unit">/ ${agg.subsTotal} 订阅</span>
         </div>
         <div class="bento-kpi-foot">
           <span>超额自动拦截</span>
@@ -982,12 +991,11 @@ export async function renderView(containerEl, ctx = {}) {
       <div class="bento-card bento-kpi ${revCls}">
         <div class="bento-kpi-top">
           <span class="kpi-label">累计下发拉取</span>
-          ${badgeHtml('Clash Verge', 'accent')}
         </div>
         <div class="bento-kpi-mid">
           <div class="kpi-value">
             <span data-countup="${agg.totalPulls}">${agg.totalPulls}</span>
-            <span class="kpi-unit">PULLS</span>
+            <span class="kpi-unit">次拉取</span>
           </div>
           ${sparklineSvg(agg.sparkPoints.length ? agg.sparkPoints : [0, 0, 0, 0], { width: 84, height: 32, tone: 'accent' })}
         </div>
@@ -1008,7 +1016,7 @@ export async function renderView(containerEl, ctx = {}) {
     const probeAllBtn = containerEl.querySelector('#btn-probe-all');
     if (probeAllBtn) {
       probeAllBtn.disabled = state.probingAll;
-      probeAllBtn.innerHTML = state.probingAll ? `${ICONS.spinner} 测速中…` : '⚡ 全节点测速';
+      probeAllBtn.innerHTML = state.probingAll ? `${ICONS.spinner}<span>测速中…</span>` : `${VS_SVG_ZAP}<span>全节点测速</span>`;
     }
 
     const nodeCounts = {
@@ -1105,7 +1113,7 @@ export async function renderView(containerEl, ctx = {}) {
             <div class="muted" style="font-size:11.5px;margin-top:6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               ${renderAdapterSourceBadge(n.adapterType)}
               <span>每月 ${Number(n.resetDay || 1)} 日重置</span>
-              ${n.autoCircuitBreak ? '<span class="badge badge-ok" style="font-size:10.5px;">⚡ 自动熔断</span>' : ''}
+              ${n.autoCircuitBreak ? `<span class="badge badge-ok" style="font-size:10.5px;">${VS_SVG_ZAP}<span>自动熔断</span></span>` : ''}
             </div>
           </div>
         </div>
@@ -1117,7 +1125,7 @@ export async function renderView(containerEl, ctx = {}) {
                 data-edit-node-quota="${esc(n.id)}"
                 style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:9px 13px;border-radius:13px;border:1px solid var(--warn-border);background:var(--warn-dim);color:var(--warn-text);font-size:12.5px;font-weight:600;cursor:pointer;"
               >
-                <span>⚠ 配额待核实 · 去校准</span>
+                <span style="display:inline-flex;align-items:center;gap:5px;">${VS_SVG_ALERT}<span>配额待核实 · 去校准</span></span>
                 <span>→</span>
               </button>`
             : ''
@@ -1168,9 +1176,9 @@ export async function renderView(containerEl, ctx = {}) {
 
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <button type="button" class="btn btn-tonal btn-sm" data-probe-node="${esc(n.id)}" ${isProbing ? 'disabled' : ''}>
-              ${isProbing ? ICONS.spinner : '⚡'} 测速
+              ${isProbing ? ICONS.spinner : VS_SVG_ZAP}<span>测速</span>
             </button>
-            <button type="button" class="btn btn-ghost btn-sm" data-traffic-node="${esc(n.id)}">📊 记流量</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-traffic-node="${esc(n.id)}">${VS_SVG_CHART}<span>记流量</span></button>
             <button type="button" class="btn btn-ghost btn-sm" data-edit-node="${esc(n.id)}">编辑</button>
 
             <div class="popover-wrap">
@@ -1229,7 +1237,7 @@ export async function renderView(containerEl, ctx = {}) {
                 ${renderAdapterSourceBadge(n.adapterType)}
                 ${
                   n.quotaVerified === false
-                    ? `<button type="button" class="badge badge-warn" data-edit-node-quota="${esc(n.id)}" style="cursor:pointer;">⚠ 待核实 · 去校准</button>`
+                    ? `<button type="button" class="badge badge-warn" data-edit-node-quota="${esc(n.id)}" style="cursor:pointer;">${VS_SVG_ALERT}<span>待核实 · 去校准</span></button>`
                     : ''
                 }
               </div>
@@ -1401,7 +1409,7 @@ export async function renderView(containerEl, ctx = {}) {
                 ${safeUrl(shareUrl) ? `<a class="popover-item" href="${esc(safeUrl(shareUrl))}" target="_blank" rel="noopener noreferrer">打开独立分享页 ↗</a>` : ''}
                 <button type="button" class="popover-item" data-consume-sub="${esc(sub.id)}">+ 流量记账</button>
                 <button type="button" class="popover-item" data-reset-sub="${esc(sub.id)}">↺ 重置流量</button>
-                <button type="button" class="popover-item" data-rotate-sub="${esc(sub.id)}">🔑 轮换 Token</button>
+                <button type="button" class="popover-item" data-rotate-sub="${esc(sub.id)}">${VS_SVG_KEY}<span>轮换 Token</span></button>
                 <button type="button" class="popover-item" data-toggle-sub-status="${esc(sub.id)}">${eff === 'paused' ? '▶ 恢复订阅' : '⏸ 暂停订阅'}</button>
                 <div class="popover-sep"></div>
                 <button type="button" class="popover-item danger" data-delete-sub="${esc(sub.id)}">删除订阅</button>
@@ -1774,14 +1782,12 @@ export async function renderView(containerEl, ctx = {}) {
       <form id="vps-node-form" style="display:flex;flex-direction:column;gap:18px;">
         <details class="details-fold" ${isEdit ? '' : 'open'} style="border-style:dashed;border-color:var(--accent-border);">
           <summary style="color:var(--accent-text);">
-            <span>✨ 一键解析导入（vless:// · trojan:// · hysteria2:// · Clash YAML）</span>
-            <span class="badge badge-accent">自动回填</span>
+            <span style="display:inline-flex;align-items:center;gap:6px;">${VS_SVG_SPARK}<span>一键解析导入（vless:// · trojan:// · hysteria2:// · Clash YAML）</span></span>
           </summary>
           <div class="field">
             <textarea id="parse-import-input" rows="3" class="mono" style="font-size:11.5px;"
               placeholder="示例：vless://00000000-0000-4000-8000-000000000000@us.example.com:20000?security=reality&sni=www.amazon.com&fp=chrome#America"></textarea>
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;">
-              <span class="hint">自动识别协议、域名、端口、TLS/Reality/WS 参数及节点凭据</span>
+            <div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;">
               <button type="button" class="btn btn-primary btn-sm" id="btn-parse-import">解析并回填表单</button>
             </div>
           </div>
@@ -2021,7 +2027,7 @@ export async function renderView(containerEl, ctx = {}) {
 
     openDrawer({
       title: isEdit ? `编辑 VPS 节点 · ${n.name}` : '添加 VPS 节点',
-      subtitle: isEdit ? `${n.domain || ''} · ID ${n.id}` : '支持解析分享链接 / Clash YAML 快速导入或手动完善资产与协议参数',
+      subtitle: isEdit ? `${n.domain || ''} · ID ${n.id}` : '',
       width: 640,
       contentHtml,
       onMount(drawerEl) {
@@ -2224,7 +2230,6 @@ export async function renderView(containerEl, ctx = {}) {
 
     openModal({
       title: `流量记账与校准 · ${node.name}`,
-      subtitle: '支持手动追加消耗、按面板真实值校准或清零本月统计',
       width: 480,
       contentHtml,
       onMount(modalEl) {
@@ -2321,7 +2326,6 @@ export async function renderView(containerEl, ctx = {}) {
         ${state.ruleTemplates.map((item) => `<option value="${esc(item.id)}" ${item.id === selectedId ? 'selected' : ''}>${esc(item.name)}${item.id === state.defaultTemplateId ? '（新订阅默认）' : ''}</option>`).join('')}
       </select>
       <div class="rt-preview" id="${prefix}-preview" aria-live="polite" style="border-radius:14px;background:var(--ios-surface-low, var(--bg-tonal));border:1px solid var(--ios-divider, var(--border-subtle));">${templateSummary(state.ruleTemplates.find((item) => item.id === selectedId))}</div>
-      <span class="hint">可在「规则与模板」页维护分组和组合；更新订阅时会沿用所选模板。</span>
     </div>`;
   }
 
@@ -2415,7 +2419,6 @@ export async function renderView(containerEl, ctx = {}) {
 
     openModal({
       title: '新建 Clash Verge 订阅',
-      subtitle: '生成独立 /sub/:token 与 /share/:token 分享链接',
       width: 580,
       contentHtml,
       onMount(modalEl) {
@@ -2546,7 +2549,6 @@ export async function renderView(containerEl, ctx = {}) {
             <input name="downloadMb" type="number" min="0" step="1" value="1024" />
           </div>
         </div>
-        <div class="muted" style="font-size:11.5px;">可用于手动流量记账，或验证达到配额上限后的自动熔断拦截效果。</div>
         <div class="modal-foot" style="margin:6px -20px -18px;">
           <button type="button" class="btn btn-tonal" id="btn-cancel-consume">取消</button>
           <button type="submit" class="btn btn-primary" id="btn-submit-consume">确认记账</button>
@@ -2629,7 +2631,7 @@ export async function renderView(containerEl, ctx = {}) {
             <div class="mono text-secondary" style="font-size:11.5px;word-break:break-all;margin-bottom:10px;">${esc(subUrl)}</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button type="button" class="btn btn-primary btn-sm" id="btn-drawer-copy-sub">复制订阅链接</button>
-              <a class="btn btn-tonal btn-sm" href="${esc(safeUrl(clashUri, { allowClash: true }) || '#')}">⚡ 一键导入 Clash</a>
+              <a class="btn btn-tonal btn-sm" href="${esc(safeUrl(clashUri, { allowClash: true }) || '#')}">${VS_SVG_ZAP}<span>一键导入 Clash</span></a>
               ${safeUrl(shareUrl) ? `<a class="btn btn-ghost btn-sm" href="${esc(safeUrl(shareUrl))}" target="_blank" rel="noopener noreferrer">独立分享页 ↗</a>` : ''}
             </div>
           </div>
@@ -2688,7 +2690,7 @@ export async function renderView(containerEl, ctx = {}) {
                 ${effStatus === 'paused' ? '▶ 恢复启用订阅' : '⏸ 暂停订阅'}
               </button>
               <button type="button" class="btn btn-tonal btn-sm" id="btn-sub-reset-drawer">↺ 重置已用流量</button>
-              <button type="button" class="btn btn-tonal btn-sm" id="btn-sub-rotate-token">🔑 轮换订阅 Token</button>
+              <button type="button" class="btn btn-tonal btn-sm" id="btn-sub-rotate-token">${VS_SVG_KEY}<span>轮换订阅 Token</span></button>
               <button type="button" class="btn btn-danger btn-sm" id="btn-sub-delete-drawer">删除订阅</button>
             </div>
           </div>
@@ -2791,8 +2793,8 @@ export async function renderView(containerEl, ctx = {}) {
                           }"
                         >
                           <div style="display:flex;align-items:flex-start;gap:11px;min-width:0;flex:1;">
-                            <div class="icon-tile sm tone-${cm.tone === 'accent' ? 'blue' : cm.tone}" style="font-size:14px;">
-                              ${esc(cm.icon)}
+                            <div class="icon-tile sm tone-${cm.tone === 'accent' ? 'blue' : cm.tone}">
+                              ${cm.icon}
                             </div>
                             <div style="min-width:0;flex:1;display:flex;flex-direction:column;gap:4px;">
                               <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
@@ -2891,11 +2893,6 @@ export async function renderView(containerEl, ctx = {}) {
                 </div>
 
                 ${devicesListHtml}
-
-                <div class="tonal-panel" style="display:flex;align-items:flex-start;gap:9px;padding:11px 14px;font-size:12px;color:var(--text-secondary);line-height:1.55;">
-                  <span style="color:var(--accent);flex-shrink:0;margin-top:1px;">${ICONS.info}</span>
-                  <span>订阅拉取端将对所有节点即时执行设备数门控；绑定 3x-ui 适配器节点时还会自动同步 <code class="mono" style="font-size:11.5px;color:var(--accent-text);">limitIp</code> 实现数据面并发限制。</span>
-                </div>
               </div>
             `;
 
@@ -3016,8 +3013,9 @@ export async function renderView(containerEl, ctx = {}) {
             wrap.innerHTML = `
               ${
                 blocked
-                  ? `<div style="padding:11px 14px;border-radius:14px;margin-bottom:12px;background:var(--danger-dim);border:1px solid var(--danger-border);color:var(--danger-text);font-size:12.5px;">
-                      ⚠ 当前订阅处于拦截状态：<strong>${esc(reason || '已超额或已停用')}</strong>（客户端拉取将按全局策略返回 403 或提示占位配置）
+                  ? `<div style="padding:11px 14px;border-radius:14px;margin-bottom:12px;background:var(--danger-dim);border:1px solid var(--danger-border);color:var(--danger-text);font-size:12.5px;display:flex;align-items:flex-start;gap:7px;">
+                      <span style="margin-top:2px;">${VS_SVG_ALERT}</span>
+                      <span>当前订阅处于拦截状态：<strong>${esc(reason || '已超额或已停用')}</strong>（客户端拉取将按全局策略返回 403 或提示占位配置）</span>
                     </div>`
                   : ''
               }
@@ -3039,7 +3037,7 @@ export async function renderView(containerEl, ctx = {}) {
               <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
                 <button type="button" class="btn btn-primary btn-sm" id="btn-copy-yaml">复制完整 YAML</button>
                 <button type="button" class="btn btn-tonal btn-sm" id="btn-download-yaml">下载 .yaml 文件</button>
-                <a class="btn btn-tonal btn-sm" href="${esc(safeUrl(clashUri, { allowClash: true }) || '#')}">⚡ Clash Verge 一键导入</a>
+                <a class="btn btn-tonal btn-sm" href="${esc(safeUrl(clashUri, { allowClash: true }) || '#')}">${VS_SVG_ZAP}<span>Clash Verge 一键导入</span></a>
                 <button type="button" class="btn btn-ghost btn-sm" id="btn-reload-yaml">↻ 刷新预览</button>
               </div>
 

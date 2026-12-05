@@ -19,25 +19,25 @@ const SECTIONS = [
   {
     id: 'general',
     label: '常规与外观',
-    desc: '主题外观、外部面板地址、后台巡检与运行环境',
+    desc: '',
     icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
   },
   {
     id: 'subscription',
     label: '订阅与安全',
-    desc: 'Clash 订阅响应头、设备活跃窗口与超额自动熔断策略',
+    desc: '',
     icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>`,
   },
   {
     id: 'account',
     label: '账号与集成',
-    desc: '管理员登录密码、OIDC 单点登录与 Webhook 用量上报',
+    desc: '',
     icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12a4 4 0 1 0-4-4 4 4 0 0 0 4 4z"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>`,
   },
   {
     id: 'audit',
     label: '审计与导出',
-    desc: '脱敏配置 JSON 备份与全站管理操作审计记录',
+    desc: '',
     icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>`,
   },
 ];
@@ -221,6 +221,23 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'g
     const openluckyInt = integrations.openlucky || {};
     const version = system.version || authState.app?.version || '1.0.0';
 
+    const renderIntegrationStatus = (info) => {
+      const mode = String(info?.mode || 'demo').trim().toLowerCase();
+      const status = String(info?.status || mode || 'unknown').trim().toLowerCase();
+      if (mode === 'demo' || status === 'demo') {
+        return badgeHtml('演示模式', 'indigo');
+      }
+      const statusLabel = status === 'ok' || status === 'online' || status === 'connected'
+        ? '已连接'
+        : status === 'error' || status === 'offline'
+          ? '连接异常'
+          : status === 'unconfigured'
+            ? '未配置'
+            : info?.status || '未知';
+      const showMode = mode && mode !== status && mode !== 'live';
+      return `${showMode ? `<span class="codex-inline-meta mono">${esc(mode.toUpperCase())}</span>` : ''}${badgeHtml(statusLabel, statusTone(status))}`;
+    };
+
     return `
       <section class="codex-settings-section">
         <h3 class="codex-settings-section-title">外观</h3>
@@ -228,7 +245,6 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'g
           <div class="codex-settings-row">
             <div class="codex-settings-row-info">
               <div class="codex-settings-row-title">主题外观</div>
-              <div class="codex-settings-row-desc">切换浅色 Porcelain 或深色 Graphite，与顶栏明暗开关实时同步</div>
             </div>
             <div class="codex-settings-row-ctrl">
               <div class="codex-seg-toggle" role="group" aria-label="选择主题外观">
@@ -247,7 +263,6 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'g
             <div class="codex-settings-row">
               <div class="codex-settings-row-info">
                 <label class="codex-settings-row-title" for="csOpenluckyUrl">OpenLucky 公开地址</label>
-                <div class="codex-settings-row-desc">用于快捷跳转与网关控制台外链地址</div>
               </div>
               <div class="codex-settings-row-ctrl">
                 <input class="codex-input codex-input-url" id="csOpenluckyUrl" data-draft-key="openluckyPublicUrl" type="url" placeholder="https://lucky.example.com" value="${esc(draft.openluckyPublicUrl)}" />
@@ -257,7 +272,6 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'g
             <div class="codex-settings-row">
               <div class="codex-settings-row-info">
                 <label class="codex-settings-row-title" for="csHeadplaneUrl">Headplane 公开地址</label>
-                <div class="codex-settings-row-desc">可选，用于组网模块快捷跳转至 Headplane 面板</div>
               </div>
               <div class="codex-settings-row-ctrl">
                 <input class="codex-input codex-input-url" id="csHeadplaneUrl" data-draft-key="headplanePublicUrl" type="url" placeholder="https://headplane.example.com" value="${esc(draft.headplanePublicUrl)}" />
@@ -292,7 +306,7 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'g
           </div>
 
           <div class="codex-settings-savebar">
-            <span class="muted">保存后立即同步至后台调度器</span>
+            <span></span>
             <button type="submit" class="btn btn-primary btn-sm" id="btnSaveGeneral" ${saving ? 'disabled' : ''}>${saving ? '保存中…' : '保存更改'}</button>
           </div>
         </form>
@@ -317,8 +331,7 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'g
               <div class="codex-settings-row-desc mono truncate">${esc(headscaleInt.controlUrl || headscaleInt.url || '未配置实连地址')}</div>
             </div>
             <div class="codex-settings-row-ctrl">
-              <span class="codex-inline-meta mono">${esc((headscaleInt.mode || 'demo').toUpperCase())}</span>
-              ${badgeHtml(headscaleInt.status || 'unknown', statusTone(headscaleInt.status))}
+              ${renderIntegrationStatus(headscaleInt)}
             </div>
           </div>
 
@@ -328,8 +341,7 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'g
               <div class="codex-settings-row-desc mono truncate">${esc(openluckyInt.url || openluckyInt.publicUrl || (openluckyInt.mode === 'demo' ? '内置演示沙盒 (Demo)' : '未配置实连地址'))}</div>
             </div>
             <div class="codex-settings-row-ctrl">
-              <span class="codex-inline-meta mono">${esc((openluckyInt.mode || 'demo').toUpperCase())}</span>
-              ${badgeHtml(openluckyInt.status || 'unknown', statusTone(openluckyInt.status))}
+              ${renderIntegrationStatus(openluckyInt)}
             </div>
           </div>
         </div>
@@ -419,7 +431,7 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'g
           </div>
 
           <div class="codex-settings-savebar">
-            <span class="muted">保存后立即生效并同步至订阅下发</span>
+            <span></span>
             <button type="submit" class="btn btn-primary btn-sm" id="btnSaveSub" ${saving ? 'disabled' : ''}>${saving ? '保存中…' : '保存策略'}</button>
           </div>
         </section>
@@ -613,7 +625,6 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'g
           <div class="codex-settings-row">
             <div class="codex-settings-row-info">
               <div class="codex-settings-row-title">导出脱敏配置 JSON</div>
-              <div class="codex-settings-row-desc">自动剔除密钥与密码字段，适合归档备份与迁移核对</div>
             </div>
             <div class="codex-settings-row-ctrl">
               <button type="button" class="btn btn-tonal btn-sm" id="btnExportConfig">导出 JSON</button>
@@ -623,7 +634,6 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'g
           <div class="codex-settings-row">
             <div class="codex-settings-row-info">
               <div class="codex-settings-row-title">全站异常与审计中心</div>
-              <div class="codex-settings-row-desc">前往「异常与日志」独立视图查看 WAF 拦截、反代异常与完整审计</div>
             </div>
             <div class="codex-settings-row-ctrl">
               <button type="button" class="btn btn-ghost btn-sm" id="btnGoAuditLogs">前往日志中心 →</button>
@@ -930,7 +940,10 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'g
     const titleEl = hostEl.querySelector('#csActiveTitle');
     const descEl = hostEl.querySelector('#csActiveDesc');
     if (titleEl) titleEl.textContent = section.label;
-    if (descEl) descEl.textContent = section.desc;
+    if (descEl) {
+      descEl.textContent = section.desc || '';
+      descEl.hidden = !section.desc;
+    }
 
     const footEl = hostEl.querySelector('#csNavFoot');
     if (footEl && settingsData?.system) {
@@ -997,7 +1010,7 @@ function mountSettingsPanel(hostEl, ctx = {}, { isModal = false, initialTab = 'g
           <header class="codex-settings-header">
             <div class="codex-settings-header-text">
               <h2 class="codex-settings-title" id="csActiveTitle">${esc(section.label)}</h2>
-              <p class="codex-settings-sub" id="csActiveDesc">${esc(section.desc)}</p>
+              <p class="codex-settings-sub" id="csActiveDesc" ${section.desc ? '' : 'hidden'}>${esc(section.desc)}</p>
             </div>
             ${
               isModal

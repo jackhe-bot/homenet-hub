@@ -3070,20 +3070,21 @@ textarea:focus-visible {
 }
 
 /* ============================================================================
- * Top-Center Apple Dynamic Capsule Toast
+ * Top-Right macOS Floating Capsule Toast (Never obscures centered topbar)
  * ============================================================================ */
 .toast-stack {
   position: fixed;
-  top: 18px;
-  left: 50%;
-  transform: translateX(-50%);
+  top: 72px;
+  right: 20px;
+  left: auto;
+  transform: none;
   z-index: 140;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-end;
   gap: 8px;
   width: max-content;
-  max-width: min(440px, calc(100vw - 24px));
+  max-width: min(440px, calc(100vw - 32px));
   pointer-events: none;
 }
 
@@ -7569,11 +7570,12 @@ textarea:focus-visible {
  .audit-main-title { gap:5px; }.audit-main-title strong { font-size:11px; }
  .audit-main-detail { font-size:11px; }
 }
-/* The entire rule table shares one minimum width, including group headers. */
+/* The entire rule table shares a compact minimum width that fits 1440px cleanly. */
 @media(min-width:921px) {
+ .ol-table-card[data-table-side] .ol-table-body { overflow-x:auto; }
  .ol-table-card[data-table-side] .ol-table-body > .ol-table-cols,
  .ol-table-card[data-table-side] .ol-table-body > .ol-subsec,
- .ol-table-card[data-table-side] .ol-table-body .ol-row { min-width:1040px; }
+ .ol-table-card[data-table-side] .ol-table-body .ol-row { min-width:960px; }
 }
 /* WAF status is a fixed-size shield; toggles never change the address layout. */
 .ol-waf-pill,.ol-waf-pill.compact { width:28px; height:28px; padding:0; gap:0; border:0; background:transparent; box-shadow:none; border-radius:8px; }
@@ -7585,10 +7587,10 @@ textarea:focus-visible {
 .ol-cell-domain { min-width:0; white-space:nowrap; gap:6px; }
 .ol-cell-service .ol-service-name-row { flex-wrap:nowrap; }
 @media(min-width:921px) {
- .ol-rule-grid-wan,.ol-rule-grid-lan { grid-template-columns:24px minmax(140px,1fr) minmax(170px,1.15fr) minmax(140px,.95fr) 92px minmax(76px,.55fr) minmax(112px,.7fr) 72px 40px 76px; gap:8px; }
+ .ol-rule-grid-wan,.ol-rule-grid-lan { grid-template-columns:20px minmax(112px,1.05fr) minmax(130px,1.15fr) minmax(114px,.95fr) minmax(120px,.85fr) 56px minmax(58px,.48fr) minmax(82px,.62fr) 62px 38px 66px; gap:6px; }
  .ol-table-card[data-table-side] .ol-table-body > .ol-table-cols,
  .ol-table-card[data-table-side] .ol-table-body > .ol-subsec,
- .ol-table-card[data-table-side] .ol-table-body .ol-row { min-width:1142px; }
+ .ol-table-card[data-table-side] .ol-table-body .ol-row { min-width:960px; }
 }
 @media(max-width:920px) {
  .ol-row .ol-cell-domain { order:5; flex:1 1 100%; padding-left:32px; }
@@ -7696,17 +7698,18 @@ textarea:focus-visible {
 .ol-waf-pill.ol-access-indicator.is-on { color:var(--ok-text); border-color:var(--ok-border); background:var(--ok-dim); }
 .ol-waf-pill.ol-access-indicator.is-off { color:var(--text-muted); }
 .ol-waf-pill.ol-access-indicator svg { width:16px; height:16px; fill:none; stroke-width:1.8; }
-.ol-row .ol-cell-sec { flex-wrap:nowrap; white-space:nowrap; min-width:176px; }
+.ol-row .ol-cell-sec { flex-wrap:nowrap; white-space:nowrap; min-width:0; gap:4px; overflow:hidden; }
 .ol-row .ol-cell-sec > * { flex-shrink:0; }
 @media(min-width:921px) {
- .ol-rule-grid-wan,.ol-rule-grid-lan { grid-template-columns:24px minmax(140px,1fr) minmax(170px,1.15fr) minmax(140px,.95fr) 176px 72px minmax(76px,.55fr) minmax(112px,.7fr) 72px 40px 76px; }
- .ol-paired-grid { grid-template-columns:24px minmax(188px,1.38fr) minmax(205px,1.28fr) minmax(195px,1.2fr) 72px minmax(120px,.74fr) 86px; }
+ .ol-rule-grid-wan,.ol-rule-grid-lan { grid-template-columns:20px minmax(112px,1.05fr) minmax(130px,1.15fr) minmax(114px,.95fr) minmax(120px,.85fr) 56px minmax(58px,.48fr) minmax(82px,.62fr) 62px 38px 66px; gap:6px; }
+ .ol-paired-grid { grid-template-columns:22px minmax(150px,1.32fr) minmax(160px,1.2fr) minmax(155px,1.15fr) 64px minmax(96px,.7fr) 78px; gap:8px; }
+ .ol-table-card[data-table-side] .ol-table-body { overflow-x:auto; }
  .ol-table-card[data-table-side] .ol-table-body > .ol-table-cols,
  .ol-table-card[data-table-side] .ol-table-body > .ol-subsec,
- .ol-table-card[data-table-side] .ol-table-body .ol-row { min-width:1306px; }
+ .ol-table-card[data-table-side] .ol-table-body .ol-row { min-width:960px; }
 }
 @media(min-width:921px) and (max-width:1180px) {
- .ol-paired-grid { grid-template-columns:24px minmax(168px,1.3fr) minmax(175px,1.2fr) minmax(168px,1.14fr) 72px minmax(104px,.68fr) 80px; }
+ .ol-paired-grid { grid-template-columns:22px minmax(140px,1.28fr) minmax(150px,1.18fr) minmax(146px,1.12fr) 60px minmax(88px,.66fr) 74px; }
 }
 @media(max-width:920px) { .ol-row .ol-cell-access { order:8; } }
 /* Consistent icon switches for public WAF and independent access controls. */
@@ -7821,7 +7824,9 @@ textarea:focus-visible {
   flex-wrap: wrap;
   white-space: normal;
   gap: 4px;
-  min-width: 176px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .ol-drawer-section-box {
