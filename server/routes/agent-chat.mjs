@@ -6785,22 +6785,27 @@ async function executePendingLocalAction(copilotCtx, pendingAction, { actor = 'a
   };
 }
 
-function extractDshAnswerText(taskObj) {
+export function extractDshAnswerText(taskObj) {
   if (!taskObj || typeof taskObj !== 'object') return '';
   const res = taskObj.result;
   if (typeof res === 'string') return res;
   if (res && typeof res === 'object') {
     if (typeof res.answer === 'string' && res.answer.trim()) return res.answer;
     if (typeof res.summary === 'string' && res.summary.trim()) return res.summary;
+    if (typeof res.final_report === 'string' && res.final_report.trim()) return res.final_report;
+    if (typeof res.content === 'string' && res.content.trim()) return res.content;
     if (typeof res.text === 'string' && res.text.trim()) return res.text;
     if (typeof res.output === 'string' && res.output.trim()) return res.output;
     if (typeof res.message === 'string' && res.message.trim()) return res.message;
+    if (typeof res.result === 'string' && res.result.trim()) return res.result;
     if (res.result && typeof res.result === 'object') {
       if (typeof res.result.answer === 'string' && res.result.answer.trim()) return res.result.answer;
       if (typeof res.result.summary === 'string' && res.result.summary.trim()) return res.result.summary;
       if (typeof res.result.final_report === 'string' && res.result.final_report.trim()) return res.result.final_report;
+      if (typeof res.result.content === 'string' && res.result.content.trim()) return res.result.content;
       if (typeof res.result.text === 'string' && res.result.text.trim()) return res.result.text;
       if (typeof res.result.output === 'string' && res.result.output.trim()) return res.result.output;
+      if (typeof res.result.result === 'string' && res.result.result.trim()) return res.result.result;
     }
     if (typeof res.error === 'string' && res.error.trim()) return `执行失败：${res.error.trim()}`;
   }
@@ -6814,7 +6819,8 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages) {
     (m) =>
       m.senderType === 'agent' &&
       m.dshTaskId &&
-      !TERMINAL_STATUSES.has(m.status)
+      (!TERMINAL_STATUSES.has(m.status) ||
+        (m.status === 'completed' && isPlaceholderAgentContent(m.content)))
   );
   if (livePending.length === 0) return;
 

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { loadConfig } from '../server/config.mjs';
 import { createApp } from '../server/index.mjs';
 import { DshAdapter } from '../server/adapters/dsh.mjs';
-import { ASSISTANT_ROOM_ID } from '../server/routes/agent-chat.mjs';
+import { ASSISTANT_ROOM_ID, extractDshAnswerText } from '../server/routes/agent-chat.mjs';
 import { getAgentChatSseClientCount } from '../server/lib/agent-chat-events.mjs';
 
 function sendHttp(port, { method = 'GET', path: reqPath = '/', headers = {}, body = null } = {}) {
@@ -153,6 +153,20 @@ function openSseClient(port, cookieHeader) {
     req.end();
   });
 }
+
+test('extractDshAnswerText extracts nested string task.result.result from real DSH 12 ACP responses', () => {
+  assert.equal(
+    extractDshAnswerText({
+      status: 'completed',
+      result: {
+        executor: 'google',
+        status: 'completed',
+        result: '你好！我是开发员，专注于工程代码编写。',
+      },
+    }),
+    '你好！我是开发员，专注于工程代码编写。'
+  );
+});
 
 test('SSE /api/agent-chat/events enforces auth, streams ready + message + room + todo events, and closes cleanly on stop()', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kuro-sse-test-'));
