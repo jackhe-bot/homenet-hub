@@ -6141,11 +6141,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const statusPill =
       m.status === 'running' || m.status === 'queued'
         ? `<span class="ac-pill blue"><span class="ac-pulse"></span>${m.status === 'queued' ? '排队中' : '执行中'}</span>`
-        : m.status === 'failed'
+        : m.status === 'failed' || m.status === 'error'
           ? `<span class="ac-pill danger">失败</span>`
-          : m.status === 'cancelled'
-            ? `<span class="ac-pill">已中止</span>`
-            : '';
+          : m.status === 'expired'
+            ? `<span class="ac-pill warn">已过期</span>`
+            : m.status === 'cancelled'
+              ? `<span class="ac-pill">已中止</span>`
+              : '';
 
     const excerpt = String(m.content || '').replace(/\s+/g, ' ').slice(0, 80);
 
@@ -6161,7 +6163,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const rawDisplayContent = legacySnap ? legacySnap.cleanedContent : m.content;
     const isErrorWithPlaceholder =
       !isUser &&
-      m.status === 'error' &&
+      ['error', 'failed', 'expired'].includes(m.status) &&
       (!String(rawDisplayContent || '').trim() || /正在思考与执行|正在排队|正在执行/.test(String(rawDisplayContent || '')));
     const errorFallbackText = isErrorWithPlaceholder
       ? String(m.error || m.meta?.error || m.errorMessage || '').trim() ||
@@ -6271,7 +6273,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${subTag}
             ${
               !isUser && !isAiUnconfigured && effectiveModel
-                ? `<span class="ac-msg-model" title="${esc(effectiveModel)}">${esc(shortModelName(effectiveModel))}${effectiveThought ? ` · ${esc(effectiveThought)}` : ''}</span>`
+                ? (() => {
+                    const shortM = shortModelName(effectiveModel);
+                    const catItem = models.find((x) => x && x.id === effectiveModel) || null;
+                    const effList = resolveModelEfforts(effectiveModel, catItem);
+                    const effLbl = formatThoughtShort(effectiveThought);
+                    const showEff = Boolean(effLbl) && effList.length > 0 && !modelNameHasEffortSuffix(shortM);
+                    return `<span class="ac-msg-model" title="${esc(effectiveModel)}">${esc(shortM)}${showEff ? ` · ${esc(effLbl)}` : ''}</span>`;
+                  })()
                 : ''
             }
             ${!isUser && !isAiUnconfigured && m.autoModelSelected ? `<span class="ac-pill indigo" title="${esc(m.tierReason || '助理根据复杂度动态选型')}">✦ 自动选型</span>` : ''}
@@ -6326,7 +6335,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               data-reply-time="${esc(fmtClock(m.createdAt))}"
               data-reply-role="${esc(m.roleId || '')}"
             >↩ 引用回复</button>
-            ${!isUser && role && !isChiefInAssistant ? `<button type="button" class="ac-act-btn" data-insert-at="@${esc(role.name)}">@${esc(role.name)}</button>` : ''}
+            ${!isUser && role && !inAssistant && !isDmRoom(curRoom) ? `<button type="button" class="ac-act-btn" data-insert-at="@${esc(role.name)}">@${esc(role.name)}</button>` : ''}
             ${
               !isUser && (m.status === 'running' || m.status === 'queued')
                 ? `
@@ -6353,6 +6362,60 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     `;
   }
 
+  const VALID_EFFORT_KEYS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
+
+  function formatThoughtShort(level) {
+    const k = String(level || '').trim().toLowerCase();
+    if (k === 'minimal') return '极低';
+    if (k === 'low') return '低';
+    if (k === 'medium') return '中';
+    if (k === 'high') return '高';
+    if (k === 'xhigh') return '极高';
+    return '';
+  }
+
+  function formatThoughtLabel(level) {
+    const k = String(level || '').trim().toLowerCase();
+    if (!k || k === 'auto') return '自动';
+    return formatThoughtShort(k) || k;
+  }
+
+  function modelNameHasEffortSuffix(shortName) {
+    return /-(?:minimal|low|medium|high|xhigh)$/i.test(String(shortName || '').trim());
+  }
+
+  function resolveModelEfforts(modelId, catalogItem = null) {
+    if (Array.isArray(catalogItem?.efforts)) {
+      const seen = new Set();
+      const out = [];
+      for (const raw of catalogItem.efforts) {
+        const k = String(raw || '').trim().toLowerCase();
+        if (VALID_EFFORT_KEYS.includes(k) && !seen.has(k)) {
+          seen.add(k);
+          out.push(k);
+        }
+      }
+      return out;
+    }
+    const idStr = String(modelId || catalogItem?.id || '').trim().toLowerCase();
+    if (!idStr) return ['low', 'medium', 'high'];
+    const suffixMatch = idStr.match(/-(minimal|low|medium|high|xhigh)$/);
+    if (suffixMatch) return [suffixMatch[1]];
+    if (/deepseek-chat|deepseek-v3|gpt-4o|gpt-4\.1|gpt-4-turbo|gemini-2\.0-flash|gemini-1\.5|qwen-turbo|qwen-plus|glm-4-flash|kimi-k2(?!-thinking)/.test(idStr)) {
+      return [];
+    }
+    if (/deepseek-reasoner|deepseek-r1/.test(idStr)) {
+      return ['high'];
+    }
+    if (/gpt-5|codex|\bo3\b|\bo4\b|o3-|o4-/.test(idStr)) {
+      return ['low', 'medium', 'high', 'xhigh'];
+    }
+    if (/claude|antigravity|gemini-2\.5|gemini-3|gemini-4|thinking|reasoner/.test(idStr)) {
+      return ['low', 'medium', 'high'];
+    }
+    return ['low', 'medium', 'high'];
+  }
+
   function resolveRoleDisplayModel(roleObj) {
     const rawDirect = String(
       roleObj?.effectiveModel || roleObj?.resolvedModel || roleObj?.defaultModel || roleObj?.model || ''
@@ -6362,17 +6425,45 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       ? String(config?.defaultAcpModel || 'antigravity/gemini-4-neon').trim()
       : rawDirect;
     const short = shortModelName(raw);
+    const catItem = models.find((x) => x && x.id === raw) || null;
+    const efforts = resolveModelEfforts(raw, catItem);
+    const rawThought = String(roleObj?.thoughtLevel || roleObj?.effort || 'auto').trim().toLowerCase();
+    const thoughtLevel = VALID_EFFORT_KEYS.includes(rawThought) ? rawThought : 'auto';
+    const thoughtShort = formatThoughtShort(thoughtLevel);
+    const showThought =
+      Boolean(thoughtShort) &&
+      efforts.length > 0 &&
+      !modelNameHasEffortSuffix(short);
     return {
       raw,
       short,
       isAuto: Boolean(roleObj?.autoModel),
+      thoughtLevel,
+      thoughtShort,
+      showThought,
+      efforts,
     };
+  }
+
+  function renderRoleModelPillInnerHtml(info) {
+    return `
+      <span class="mono ac-stage-model-name">${esc(info.short)}</span>
+      ${info.showThought ? `<span class="ac-thought-tag">${esc(info.thoughtShort)}</span>` : ''}
+      ${info.isAuto ? '<span class="ac-auto-tag">自动</span>' : ''}
+      <span class="ac-caret" aria-hidden="true">▾</span>
+    `;
   }
 
   function renderRoleModelPillHtml(roleObj, { compact = false } = {}) {
     const rid = roleObj?.id || 'chief';
     const rName = roleObj?.name || (rid === 'chief' ? '小黑' : rid);
     const info = resolveRoleDisplayModel(roleObj);
+    const tipExtra = [
+      info.showThought ? `思考强度：${info.thoughtShort}` : '',
+      info.isAuto ? '智能自动选型' : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
     return `
       <button
         type="button"
@@ -6380,13 +6471,30 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         data-open-model-picker="${esc(rid)}"
         aria-haspopup="menu"
         aria-expanded="false"
-        title="${esc(`当前模型：${info.raw}${info.isAuto ? '（智能自动选型）' : ''} — 点击切换「${rName}」模型`)}"
+        title="${esc(`当前模型：${info.raw}${tipExtra ? `（${tipExtra}）` : ''} — 点击切换「${rName}」模型与思考强度`)}"
       >
-        <span class="mono ac-stage-model-name">${esc(info.short)}</span>
-        ${info.isAuto ? '<span class="ac-auto-tag">自动</span>' : ''}
-        <span class="ac-caret" aria-hidden="true">▾</span>
+        ${renderRoleModelPillInnerHtml(info)}
       </button>
     `;
+  }
+
+  function syncRoleModelPillsInPlace(roleId) {
+    const roleObj = roles.find((r) => r.id === roleId) || { id: roleId, name: roleId === 'chief' ? '小黑' : roleId };
+    const rName = roleObj?.name || roleId;
+    const nextInfo = resolveRoleDisplayModel(roleObj);
+    const tipExtra = [
+      nextInfo.showThought ? `思考强度：${nextInfo.thoughtShort}` : '',
+      nextInfo.isAuto ? '智能自动选型' : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    hostEl.querySelectorAll(`[data-open-model-picker="${CSS.escape(roleId)}"]`).forEach((pill) => {
+      pill.innerHTML = renderRoleModelPillInnerHtml(nextInfo);
+      pill.setAttribute(
+        'title',
+        `当前模型：${nextInfo.raw}${tipExtra ? `（${tipExtra}）` : ''} — 点击切换「${rName}」模型与思考强度`
+      );
+    });
   }
 
   function resolveModelProviderMetaShared(m) {
@@ -6443,28 +6551,62 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (el && el.parentNode) el.remove();
   }
 
-  async function handleQuickSwitchRoleModel(roleId, { modelId = '', autoModel = false } = {}) {
+  async function patchRoleQuickSettings(roleId, body) {
+    const roleObj = roles.find((r) => r.id === roleId);
+    const path = `/api/agent-chat/roles/${encodeURIComponent(roleId)}`;
+    try {
+      return await apiPatch(path, body);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 405) {
+        return await apiPut(path, {
+          ...(roleObj || {}),
+          ...body,
+        });
+      }
+      throw err;
+    }
+  }
+
+  async function handleQuickSwitchRoleThought(roleId, thoughtLevel) {
+    if (!roleId) return;
+    const normLevel = VALID_EFFORT_KEYS.includes(String(thoughtLevel || '').toLowerCase())
+      ? String(thoughtLevel).toLowerCase()
+      : 'auto';
+    const roleObj = roles.find((r) => r.id === roleId);
+    const roleName = roleObj?.name || (roleId === 'chief' ? '小黑' : roleId);
+    try {
+      const res = await patchRoleQuickSettings(roleId, { thoughtLevel: normLevel });
+      if (destroyed) return;
+      const serverRole = res?.role || null;
+      roles = roles.map((r) => {
+        if (r.id !== roleId) return r;
+        return {
+          ...r,
+          ...(serverRole || {}),
+          thoughtLevel: serverRole?.thoughtLevel || normLevel,
+          effort: serverRole?.effort || serverRole?.thoughtLevel || normLevel,
+        };
+      });
+      syncRoleModelPillsInPlace(roleId);
+      broadcastChannelsSync('agent-chat');
+      if (pageMode === 'chat' && rightTab === 'members') {
+        updateRightInspectorInPlace({ animate: false });
+      }
+      toast(`已将「${roleName}」思考强度设为 ${formatThoughtLabel(normLevel)}`, 'ok');
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '切换思考强度失败', 'danger');
+    }
+  }
+
+  async function handleQuickSwitchRoleModel(roleId, { modelId = '', autoModel = false, thoughtLevel = undefined } = {}) {
     if (!roleId) return;
     const roleObj = roles.find((r) => r.id === roleId);
     const roleName = roleObj?.name || (roleId === 'chief' ? '小黑' : roleId);
     const body = autoModel
-      ? { autoModel: true }
-      : { defaultModel: modelId, autoModel: false };
-    const path = `/api/agent-chat/roles/${encodeURIComponent(roleId)}`;
+      ? { autoModel: true, ...(thoughtLevel !== undefined ? { thoughtLevel } : {}) }
+      : { defaultModel: modelId, autoModel: false, ...(thoughtLevel !== undefined ? { thoughtLevel } : {}) };
     try {
-      let res = null;
-      try {
-        res = await apiPatch(path, body);
-      } catch (err) {
-        if (err?.status === 404 || err?.status === 405) {
-          res = await apiPut(path, {
-            ...(roleObj || {}),
-            ...body,
-          });
-        } else {
-          throw err;
-        }
-      }
+      const res = await patchRoleQuickSettings(roleId, body);
       if (destroyed) return;
       const serverRole = res?.role || null;
       roles = roles.map((r) => {
@@ -6479,21 +6621,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           effectiveModel: autoModel
             ? (serverRole?.effectiveModel || serverRole?.resolvedModel || r.effectiveModel || config?.defaultAcpModel || '')
             : (serverRole?.effectiveModel || modelId),
+          ...(thoughtLevel !== undefined
+            ? { thoughtLevel: serverRole?.thoughtLevel || thoughtLevel }
+            : {}),
         };
       });
-      const updatedRole = roles.find((r) => r.id === roleId) || { id: roleId, name: roleName, defaultModel: modelId, autoModel };
-      const nextInfo = resolveRoleDisplayModel(updatedRole);
-      hostEl.querySelectorAll(`[data-open-model-picker="${CSS.escape(roleId)}"]`).forEach((pill) => {
-        pill.innerHTML = `
-          <span class="mono ac-stage-model-name">${esc(nextInfo.short)}</span>
-          ${nextInfo.isAuto ? '<span class="ac-auto-tag">自动</span>' : ''}
-          <span class="ac-caret" aria-hidden="true">▾</span>
-        `;
-        pill.setAttribute(
-          'title',
-          `当前模型：${nextInfo.raw}${nextInfo.isAuto ? '（智能自动选型）' : ''} — 点击切换「${roleName}」模型`
-        );
-      });
+      syncRoleModelPillsInPlace(roleId);
       broadcastChannelsSync('agent-chat');
       if (pageMode === 'chat' && rightTab === 'members') {
         updateRightInspectorInPlace({ animate: false });
@@ -6517,8 +6650,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
     closeModelPickerPopover();
 
-    const roleObj = roles.find((r) => r.id === roleId) || { id: roleId, name: roleId === 'chief' ? '小黑' : roleId };
-    const curInfo = resolveRoleDisplayModel(roleObj);
+    const getRole = () =>
+      roles.find((r) => r.id === roleId) || { id: roleId, name: roleId === 'chief' ? '小黑' : roleId };
+    const roleName = getRole().name || roleId;
+
     const disabledSet = new Set(
       (Array.isArray(config?.disabledModelIds) ? config.disabledModelIds : []).map((x) => String(x || '').trim())
     );
@@ -6550,21 +6685,156 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       return a.meta.label.localeCompare(b.meta.label);
     });
 
+    // Two-level accordion state: ALL providers collapsed by default!
+    let expandedProviderKey = '';
+
     const pop = document.createElement('div');
     pop.id = 'acModelPickerPopover';
     pop.className = 'ac-role-assign-pop ac-model-picker-pop';
     pop.setAttribute('role', 'menu');
-    pop.setAttribute('aria-label', `切换 ${roleObj.name || roleId} 使用的模型`);
+    pop.setAttribute('aria-label', `切换 ${roleName} 模型与思考强度`);
+
+    const renderThoughtSectionInner = () => {
+      const curInfo = resolveRoleDisplayModel(getRole());
+      const effs = curInfo.isAuto ? ['low', 'medium', 'high'] : curInfo.efforts;
+      if (!effs.length) {
+        return `
+          <div class="ac-mp-thought-head">
+            <span class="ac-mp-thought-lbl">思考强度</span>
+            <span class="ac-mp-thought-hint">该模型无独立思考强度档位</span>
+          </div>
+        `;
+      }
+      if (effs.length === 1) {
+        const only = effs[0];
+        return `
+          <div class="ac-mp-thought-head">
+            <span class="ac-mp-thought-lbl">思考强度</span>
+            <span class="ac-pill indigo mono" style="font-size:10.5px;">固定思考档位：${esc(formatThoughtShort(only))} (${esc(only)})</span>
+          </div>
+        `;
+      }
+      const segOpts = [
+        { key: 'auto', label: '自动' },
+        ...effs.map((k) => ({ key: k, label: formatThoughtShort(k) || k })),
+      ];
+      const activeKey = segOpts.some((o) => o.key === curInfo.thoughtLevel) ? curInfo.thoughtLevel : 'auto';
+      return `
+        <div class="ac-mp-thought-head">
+          <span class="ac-mp-thought-lbl">思考强度</span>
+          <span class="mono ac-mp-thought-sub">${esc(curInfo.isAuto ? '自动选型' : curInfo.short)}</span>
+        </div>
+        <div class="ac-seg ac-mp-thought-seg" role="radiogroup" aria-label="思考强度">
+          ${segOpts
+            .map(
+              (o) => `
+            <button
+              type="button"
+              class="ac-seg-btn ${o.key === activeKey ? 'active' : ''}"
+              data-mp-thought="${esc(o.key)}"
+              aria-pressed="${String(o.key === activeKey)}"
+            >${esc(o.label)}</button>
+          `
+            )
+            .join('')}
+        </div>
+      `;
+    };
+
+    const repositionPop = () => {
+      const rect = anchorBtn.getBoundingClientRect();
+      const popRect = pop.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const gap = 6;
+      let top = rect.bottom + gap;
+      let flipUp = false;
+      if (top + popRect.height > vh - 12 && rect.top - gap - popRect.height >= 12) {
+        top = rect.top - gap - popRect.height;
+        flipUp = true;
+      }
+      if (top + popRect.height > vh - 12) {
+        top = Math.max(12, vh - popRect.height - 12);
+      }
+      let left = rect.left;
+      if (left + popRect.width > vw - 12) {
+        left = Math.max(12, rect.right - popRect.width);
+      }
+      pop.style.top = `${Math.max(12, Math.round(top))}px`;
+      pop.style.left = `${Math.max(12, Math.round(left))}px`;
+      pop.classList.toggle('is-flip-up', flipUp);
+    };
+
+    const bindThoughtEvents = () => {
+      const sec = pop.querySelector('#acMpThoughtSection');
+      if (!sec) return;
+      sec.querySelectorAll('[data-mp-thought]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const lvl = btn.getAttribute('data-mp-thought') || 'auto';
+          sec.querySelectorAll('[data-mp-thought]').forEach((b) => {
+            const on = b === btn;
+            b.classList.toggle('active', on);
+            b.setAttribute('aria-pressed', String(on));
+          });
+          await handleQuickSwitchRoleThought(roleId, lvl);
+        });
+      });
+    };
+
+    const refreshThoughtSectionInPlace = () => {
+      const sec = pop.querySelector('#acMpThoughtSection');
+      if (!sec) return;
+      sec.innerHTML = renderThoughtSectionInner();
+      sec.classList.remove('is-refresh');
+      void sec.offsetWidth;
+      sec.classList.add('is-refresh');
+      bindThoughtEvents();
+      requestAnimationFrame(repositionPop);
+    };
+
+    const refreshSelectionBadgesInPlace = () => {
+      const curInfo = resolveRoleDisplayModel(getRole());
+      const curProvKey = !curInfo.isAuto ? resolveModelProviderMetaShared(curInfo.raw).key : '';
+      const autoBtn = pop.querySelector('[data-mp-auto]');
+      if (autoBtn) {
+        autoBtn.classList.toggle('is-bound', curInfo.isAuto);
+        const chk = autoBtn.querySelector('.ac-rap-check');
+        if (curInfo.isAuto && !chk) {
+          autoBtn.insertAdjacentHTML('beforeend', '<span class="ac-rap-check" aria-hidden="true">✓</span>');
+        } else if (!curInfo.isAuto && chk) {
+          chk.remove();
+        }
+      }
+      pop.querySelectorAll('[data-mp-prov-group]').forEach((grpEl) => {
+        const pk = grpEl.getAttribute('data-mp-prov-group') || '';
+        const badge = grpEl.querySelector('.ac-mp-prov-cur');
+        if (badge) badge.style.display = pk === curProvKey ? '' : 'none';
+      });
+      pop.querySelectorAll('[data-mp-model]').forEach((mBtn) => {
+        const mid = mBtn.getAttribute('data-mp-model') || '';
+        const sel = !curInfo.isAuto && curInfo.raw === mid;
+        mBtn.classList.toggle('is-bound', sel);
+        const chk = mBtn.querySelector('.ac-rap-check');
+        if (sel && !chk) {
+          mBtn.insertAdjacentHTML('beforeend', '<span class="ac-rap-check" aria-hidden="true">✓</span>');
+        } else if (!sel && chk) {
+          chk.remove();
+        }
+      });
+    };
+
+    const curInfoInit = resolveRoleDisplayModel(getRole());
+    const curProvKeyInit = !curInfoInit.isAuto ? resolveModelProviderMetaShared(curInfoInit.raw).key : '';
 
     pop.innerHTML = `
       <div class="ac-rap-head">
-        <span>切换「${esc(roleObj.name || roleId)}」模型</span>
-        <span class="mono ac-rap-model">${enabledModels.length} 可用</span>
+        <span>切换「${esc(roleName)}」模型</span>
+        <button type="button" class="ac-btn subtle sm ac-mp-done-btn" id="acMpDoneBtn">完成</button>
       </div>
-      <div class="ac-rap-list ac-mp-list">
+      <div class="ac-mp-auto-wrap">
         <button
           type="button"
-          class="ac-rap-item ac-mp-auto-item ${curInfo.isAuto ? 'is-bound' : ''}"
+          class="ac-rap-item ac-mp-auto-item ${curInfoInit.isAuto ? 'is-bound' : ''}"
           role="menuitem"
           data-mp-auto="1"
         >
@@ -6573,74 +6843,111 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             <span class="ac-rap-name">智能自动选型</span>
             <span class="ac-rap-cur">按任务复杂度自动匹配最佳模型</span>
           </span>
-          ${curInfo.isAuto ? '<span class="ac-rap-check" aria-hidden="true">✓</span>' : ''}
+          ${curInfoInit.isAuto ? '<span class="ac-rap-check" aria-hidden="true">✓</span>' : ''}
         </button>
+      </div>
+      <div class="ac-rap-list ac-mp-list">
         ${
           groups.length
             ? groups
-                .map(
-                  (grp) => `
-                <div class="ac-mp-group-lbl">
-                  <i class="ac-prov-dot" style="background:${esc(grp.meta.color)};"></i>
-                  <span>${esc(grp.meta.label)}</span>
-                </div>
-                ${grp.items
-                  .map((m) => {
-                    const isSelected = !curInfo.isAuto && curInfo.raw === m.id;
-                    return `
+                .map((grp) => {
+                  const isCurProv = grp.meta.key === curProvKeyInit;
+                  return `
+                    <div class="ac-mp-prov-group" data-mp-prov-group="${esc(grp.meta.key)}">
                       <button
                         type="button"
-                        class="ac-rap-item ${isSelected ? 'is-bound' : ''}"
-                        role="menuitem"
-                        data-mp-model="${esc(m.id)}"
+                        class="ac-mp-prov-row"
+                        data-mp-toggle-prov="${esc(grp.meta.key)}"
+                        aria-expanded="false"
                       >
-                        <span class="ac-rap-info">
-                          <span class="ac-rap-name mono">${esc(m.pm.shortName)}</span>
-                        </span>
-                        ${isSelected ? '<span class="ac-rap-check" aria-hidden="true">✓</span>' : ''}
+                        <i class="ac-prov-dot" style="background:${esc(grp.meta.color)};"></i>
+                        <span class="ac-mp-prov-name">${esc(grp.meta.label)}</span>
+                        <span class="ac-mp-prov-cnt mono">${grp.items.length}</span>
+                        <span class="ac-pill indigo ac-mp-prov-cur" style="height:17px;padding:0 5px;font-size:9.5px;${isCurProv ? '' : 'display:none;'}">当前</span>
+                        <span class="ac-mp-chevron" aria-hidden="true">›</span>
                       </button>
-                    `;
-                  })
-                  .join('')}
-              `
-                )
+                      <div class="ac-mp-prov-collapse">
+                        <div class="ac-mp-prov-models">
+                          ${grp.items
+                            .map((m) => {
+                              const isSelected = !curInfoInit.isAuto && curInfoInit.raw === m.id;
+                              return `
+                                <button
+                                  type="button"
+                                  class="ac-rap-item ac-mp-model-item ${isSelected ? 'is-bound' : ''}"
+                                  role="menuitem"
+                                  data-mp-model="${esc(m.id)}"
+                                >
+                                  <span class="ac-rap-info">
+                                    <span class="ac-rap-name mono">${esc(m.pm.shortName)}</span>
+                                  </span>
+                                  ${isSelected ? '<span class="ac-rap-check" aria-hidden="true">✓</span>' : ''}
+                                </button>
+                              `;
+                            })
+                            .join('')}
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                })
                 .join('')
             : `<div class="ac-rap-empty">暂无已启用的可用模型</div>`
         }
+      </div>
+      <div class="ac-mp-thought-sec" id="acMpThoughtSection">
+        ${renderThoughtSectionInner()}
       </div>
     `;
 
     document.body.appendChild(pop);
     anchorBtn.setAttribute('aria-expanded', 'true');
+    repositionPop();
+    bindThoughtEvents();
 
-    const rect = anchorBtn.getBoundingClientRect();
-    const popRect = pop.getBoundingClientRect();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const gap = 6;
-    let top = rect.bottom + gap;
-    let flipUp = false;
-    if (top + popRect.height > vh - 12 && rect.top - gap - popRect.height >= 12) {
-      top = rect.top - gap - popRect.height;
-      flipUp = true;
-    }
-    let left = rect.left;
-    if (left + popRect.width > vw - 12) {
-      left = Math.max(12, rect.right - popRect.width);
-    }
-    pop.style.top = `${Math.max(12, Math.round(top))}px`;
-    pop.style.left = `${Math.max(12, Math.round(left))}px`;
-    if (flipUp) pop.classList.add('is-flip-up');
+    pop.querySelector('#acMpDoneBtn')?.addEventListener('click', () => closeModelPickerPopover());
 
-    pop.querySelector('[data-mp-auto]')?.addEventListener('click', () => {
-      closeModelPickerPopover();
-      handleQuickSwitchRoleModel(roleId, { autoModel: true });
+    pop.querySelectorAll('[data-mp-toggle-prov]').forEach((pBtn) => {
+      pBtn.addEventListener('click', () => {
+        const pk = pBtn.getAttribute('data-mp-toggle-prov') || '';
+        expandedProviderKey = expandedProviderKey === pk ? '' : pk;
+        pop.querySelectorAll('[data-mp-prov-group]').forEach((grpEl) => {
+          const isOpen = grpEl.getAttribute('data-mp-prov-group') === expandedProviderKey;
+          grpEl.classList.toggle('is-expanded', isOpen);
+          grpEl.querySelector('[data-mp-toggle-prov]')?.setAttribute('aria-expanded', String(isOpen));
+        });
+        setTimeout(repositionPop, 180);
+      });
     });
+
+    pop.querySelector('[data-mp-auto]')?.addEventListener('click', async () => {
+      await handleQuickSwitchRoleModel(roleId, { autoModel: true });
+      refreshSelectionBadgesInPlace();
+      refreshThoughtSectionInPlace();
+    });
+
     pop.querySelectorAll('[data-mp-model]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const mid = btn.getAttribute('data-mp-model') || '';
-        closeModelPickerPopover();
-        if (mid) handleQuickSwitchRoleModel(roleId, { modelId: mid, autoModel: false });
+        if (!mid) return;
+        const catItem = enabledModels.find((x) => x.id === mid) || null;
+        const newEffs = resolveModelEfforts(mid, catItem);
+        const curThought = resolveRoleDisplayModel(getRole()).thoughtLevel;
+        let nextThought;
+        if (newEffs.length === 0) {
+          nextThought = 'auto';
+        } else if (newEffs.length === 1) {
+          nextThought = newEffs[0];
+        } else if (curThought !== 'auto' && !newEffs.includes(curThought)) {
+          nextThought = 'auto';
+        }
+        await handleQuickSwitchRoleModel(roleId, {
+          modelId: mid,
+          autoModel: false,
+          ...(nextThought !== undefined ? { thoughtLevel: nextThought } : {}),
+        });
+        refreshSelectionBadgesInPlace();
+        refreshThoughtSectionInPlace();
       });
     });
 
@@ -7404,7 +7711,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               <div class="ac-rrd-foot">
                 <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
                   ${!inDm ? `<button type="button" class="ac-btn primary sm" data-insert-at="@${esc(r.name)}">@ 点名发言</button>` : ''}
-                  ${!(inDm && r.id === dmRoleId) ? `<button type="button" class="ac-btn ${inDm ? 'primary' : 'subtle'} sm" data-start-dm-role="${esc(r.id)}">${AC_ICONS.messageSquare}<span>私聊</span></button>` : ''}
                 </div>
                 <button type="button" class="ac-btn subtle sm" data-goto-role-settings="${esc(r.id)}">去角色管理编辑 ↗</button>
               </div>
@@ -7447,11 +7753,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                       : ''
                   }
                 </div>
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-                  ${renderRoleModelPillHtml(r, { compact: true })}
-                  <div style="display:flex;align-items:center;gap:5px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;">
+                  <div style="min-width:0;flex:1;overflow:hidden;">${renderRoleModelPillHtml(r, { compact: true })}</div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
                     ${!inDm ? `<button type="button" class="ac-btn subtle sm" data-insert-at="@${esc(r.name)}">@ 点名</button>` : ''}
-                    ${!(inDm && r.id === dmRoleId) ? `<button type="button" class="ac-btn subtle sm" data-start-dm-role="${esc(r.id)}" title="与 ${esc(r.name)} 发起 1v1 私聊">${AC_ICONS.messageSquare}<span>私聊</span></button>` : ''}
                     <span class="ac-member-detail-cue">详情 ›</span>
                   </div>
                 </div>
@@ -9780,7 +10085,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             </div>
           </div>
           <div class="ac-re-head-actions">
-            <button type="button" class="ac-btn subtle sm" data-start-dm-role="${esc(roleObj.id)}" title="与 ${esc(draft.name || roleObj.name)} 发起独立 1v1 私聊">${AC_ICONS.messageSquare}<span>单独私聊</span></button>
             <button type="button" class="ac-btn subtle sm" data-studio-at="@${esc(draft.name || roleObj.name)}">去聊天室 @测试 ↗</button>
             <button type="button" class="ac-btn primary sm" id="acBtnSaveRoleDetail" ${roleDetailSaving ? 'disabled' : ''}>
               ${roleDetailSaving ? '保存中…' : '保存角色配置'}
