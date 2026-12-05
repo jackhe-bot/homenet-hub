@@ -7277,10 +7277,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   }
 
   function renderRoleModelPillInnerHtml(info) {
+    if (info.isAuto) {
+      return `
+        <span class="ac-stage-model-name">✦ Auto</span>
+        ${info.showThought ? `<span class="ac-thought-tag">${esc(info.thoughtShort)}</span>` : ''}
+        <span class="ac-caret" aria-hidden="true">▾</span>
+      `;
+    }
     return `
       <span class="mono ac-stage-model-name">${esc(info.short)}</span>
       ${info.showThought ? `<span class="ac-thought-tag">${esc(info.thoughtShort)}</span>` : ''}
-      ${info.isAuto ? '<span class="ac-auto-tag">自动</span>' : ''}
       <span class="ac-caret" aria-hidden="true">▾</span>
     `;
   }
@@ -7289,12 +7295,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const rid = roleObj?.id || 'chief';
     const rName = roleObj?.name || (rid === 'chief' ? '小黑' : rid);
     const info = resolveRoleDisplayModel(roleObj);
-    const tipExtra = [
-      info.showThought ? `思考强度：${info.thoughtShort}` : '',
-      info.isAuto ? '智能自动选型' : '',
-    ]
-      .filter(Boolean)
-      .join(' · ');
+    const titleStr = info.isAuto
+      ? `智能自动选型${info.showThought ? `（${info.thoughtShort}）` : ''} — 点击切换「${rName}」模型与思考强度`
+      : `当前模型：${info.raw}${info.showThought ? `（${info.thoughtShort}）` : ''} — 点击切换「${rName}」模型与思考强度`;
     return `
       <button
         type="button"
@@ -7302,7 +7305,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         data-open-model-picker="${esc(rid)}"
         aria-haspopup="menu"
         aria-expanded="false"
-        title="${esc(`当前模型：${info.raw}${tipExtra ? `（${tipExtra}）` : ''} — 点击切换「${rName}」模型与思考强度`)}"
+        title="${esc(titleStr)}"
       >
         ${renderRoleModelPillInnerHtml(info)}
       </button>
@@ -7313,18 +7316,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const roleObj = roles.find((r) => r.id === roleId) || { id: roleId, name: roleId === 'chief' ? '小黑' : roleId };
     const rName = roleObj?.name || roleId;
     const nextInfo = resolveRoleDisplayModel(roleObj);
-    const tipExtra = [
-      nextInfo.showThought ? `思考强度：${nextInfo.thoughtShort}` : '',
-      nextInfo.isAuto ? '智能自动选型' : '',
-    ]
-      .filter(Boolean)
-      .join(' · ');
+    const titleStr = nextInfo.isAuto
+      ? `智能自动选型${nextInfo.showThought ? `（${nextInfo.thoughtShort}）` : ''} — 点击切换「${rName}」模型与思考强度`
+      : `当前模型：${nextInfo.raw}${nextInfo.showThought ? `（${nextInfo.thoughtShort}）` : ''} — 点击切换「${rName}」模型与思考强度`;
     hostEl.querySelectorAll(`[data-open-model-picker="${CSS.escape(roleId)}"]`).forEach((pill) => {
       pill.innerHTML = renderRoleModelPillInnerHtml(nextInfo);
-      pill.setAttribute(
-        'title',
-        `当前模型：${nextInfo.raw}${tipExtra ? `（${tipExtra}）` : ''} — 点击切换「${rName}」模型与思考强度`
-      );
+      pill.setAttribute('title', titleStr);
     });
   }
 
