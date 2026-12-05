@@ -2232,6 +2232,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let settingsTab = 'roles'; // 'roles' | 'skills' | 'engine' | 'mcp'
   let roleSearchQuery = '';
   let engineAdvOpen = false;
+  let engineConnEditOpen = false;
   let focusedRoleId = '';
   let returnRoomId = '';
   let roleDetailDraft = null;
@@ -8329,13 +8330,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           <div class="ac-advanced-fold-body">
             <div class="ac-form-grid">
               <div>
-                <label class="ac-field-label" for="acRmBudget">单次上下文硬预算（Tokens）</label>
-                <input class="ac-input mono" id="acRmBudget" type="number" min="1500" max="32000" value="${esc(String(config?.contextBudgetTokens || 4000))}" />
+                <label class="ac-field-label" for="acRmBudget">单次对话记忆上限（Tokens）</label>
+                <input class="ac-input mono" id="acRmBudget" type="number" min="1500" max="32000" value="${esc(String(config?.contextBudgetTokens || 12000))}" />
               </div>
               <div style="display:flex;flex-direction:row;align-items:flex-end;margin-top:auto;">
                 <label style="display:flex;align-items:center;gap:8px;height:34px;font-size:12px;cursor:pointer;">
-                  <input type="checkbox" id="acRmEgm" ${config?.autoEgmReview !== false ? 'checked' : ''} />
-                  <span>启用 EGM 复核</span>
+                  <input type="checkbox" id="acRmEgm" ${config?.autoEgmReview === true ? 'checked' : ''} />
+                  <span>多角色复杂任务自动复核</span>
                 </label>
               </div>
             </div>
@@ -14230,8 +14231,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const isGwReady = Boolean(aiEngineStatus?.gatewayReady || config?.hasModelGatewayKey);
     const contSec = Number(config?.continuousWindowSec || 180);
     const idleMin = Number(config?.idleSplitMinutes || 30);
-    const budgetTok = Number(config?.contextBudgetTokens || 4000);
-    const egmOn = config?.autoEgmReview !== false;
+    const budgetTok = Number(config?.contextBudgetTokens || 12000);
+    const egmOn = config?.autoEgmReview === true;
+    const fallbackModelShort = shortModelName(config?.defaultAcpModel || 'antigravity/gemini-4-neon');
 
     const dshStatusBadge = isDshLive
       ? `<span class="ac-pill ok">在线 · ${connection.latencyMs ?? 0}ms</span>`
@@ -14241,173 +14243,265 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     const gwStatusBadge = gatewayProbe
       ? gatewayProbe.ok
-        ? `<span class="ac-pill ok">可达 · ${gatewayProbe.latencyMs}ms</span>`
-        : `<span class="ac-pill danger">探测失败</span>`
+        ? `<span class="ac-pill ok">在线 · ${gatewayProbe.latencyMs}ms</span>`
+        : `<span class="ac-pill danger">连接异常</span>`
       : isGwReady
-        ? `<span class="ac-pill blue">已配置密钥</span>`
+        ? `<span class="ac-pill ok">已就绪</span>`
         : `<span class="ac-pill warn">待配置密钥</span>`;
+
+    const contOptions = [
+      { value: 60, label: '1 分钟' },
+      { value: 180, label: '3 分钟（默认）' },
+      { value: 300, label: '5 分钟' },
+      { value: 600, label: '10 分钟' },
+    ];
+    const idleOptions = [
+      { value: 15, label: '15 分钟' },
+      { value: 30, label: '30 分钟（默认）' },
+      { value: 60, label: '1 小时' },
+      { value: 120, label: '2 小时' },
+    ];
+    const budgetOptions = [
+      { value: 6000, label: '精简 · 6k', desc: '约 7 千字，省额快答' },
+      { value: 12000, label: '均衡 · 12k（默认）', desc: '约 1.5 万字，日常推荐' },
+      { value: 24000, label: '长记忆 · 24k', desc: '约 3 万字，长文与代码' },
+    ];
+    const nearestBudget = budgetOptions.reduce((best, opt) =>
+      Math.abs(opt.value - budgetTok) < Math.abs(best.value - budgetTok) ? opt : best
+    ).value;
+
+    const dshUrlVal = config?.dshUrl || 'https://192.168.31.12:4414';
+    const gwUrlVal = config?.modelGatewayUrl || 'https://192.168.31.12:4400';
 
     return `
       <div class="ac-engine-page" id="acEngineConfigPage">
+        <!-- 1. Status Overview Cards (Clean, plain-language role split) -->
         <div class="ac-engine-grid">
-          <!-- Left Card: 12 Host DSH Workbench -->
-          <div class="ac-pane ac-engine-card">
+          <div class="ac-pane ac-engine-card ac-engine-status-card">
             <div class="ac-engine-card-head">
-              <div class="ac-engine-card-title ac-title-with-ico">${AC_ICONS.server}<span>12 号主机 DSH Workbench</span></div>
-              ${dshStatusBadge}
+              <div class="ac-engine-card-title ac-title-with-ico">${AC_ICONS.globe}<span>极速对话通道</span><span class="ac-engine-role-tag">模型网关</span></div>
+              ${gwStatusBadge}
             </div>
-
-            <div class="ac-engine-fields">
-              <div>
-                <label class="ac-field-label" for="acCfgUrl">DSH Workbench 地址</label>
-                <input
-                  type="text"
-                  class="ac-input mono"
-                  id="acCfgUrl"
-                  name="homenet_dsh_endpoint_addr"
-                  autocomplete="off"
-                  spellcheck="false"
-                  data-lpignore="true"
-                  data-1p-ignore="true"
-                  value="${esc(config?.dshUrl || 'https://192.168.31.12:4414')}"
-                  placeholder="https://192.168.31.12:4414"
-                />
-              </div>
-
-              <div>
-                <div class="ac-field-label ac-field-label-split">
-                  <label for="acCfgToken" style="cursor:pointer;">Bearer Token（${config?.hasToken ? `已保存 ${esc(config.tokenMask || '****')}` : '未配置'}）</label>
-                  ${
-                    config?.hasToken
-                      ? `<label class="ac-inline-danger-chk"><input type="checkbox" id="acCfgClearToken" /><span>清除 Token</span></label>`
-                      : ''
-                  }
-                </div>
-                ${renderSecretInputHtml({
-                  id: 'acCfgToken',
-                  name: 'homenet_dsh_bearer_cred',
-                  placeholder: config?.hasToken ? '留空保持不变，输入新值即覆盖' : '粘贴 12 号机 tokens.json 中的 Bearer Token',
-                })}
-              </div>
-
-              <div>
-                <label class="ac-field-label" for="acCfgExecMode">执行接入方式</label>
-                <select class="ac-input" id="acCfgExecMode">
-                  <option value="dsh_role" ${config?.executionMode !== 'dsh_acp' ? 'selected' : ''}>DSH 12 · 原生角色路由（支持 MCP / 飞牛 / 团队协同）</option>
-                  <option value="dsh_acp" ${config?.executionMode === 'dsh_acp' ? 'selected' : ''}>DSH 12 · ACP 执行器（仅只读聊天，不含 MCP 工具）</option>
-                </select>
-              </div>
+            <p class="ac-engine-plain-desc">负责日常问答、代码与网页生成、流式秒回（聚合 Codex / Claude / Gemini 热启动 / DeepSeek 兜底）。</p>
+            <div class="ac-engine-meta-kv">
+              <span><strong>地址</strong><code class="mono">${esc(gwUrlVal)}</code></span>
+              <span><strong>密钥</strong><code class="mono">${config?.hasModelGatewayKey ? esc(config.modelGatewayKeyMask || '已保存') : '未配置'}</code></span>
             </div>
-
             <div class="ac-engine-card-foot">
-              <label class="ac-inline-chk">
-                <input type="checkbox" id="acCfgTls" ${config?.tlsInsecure !== false ? 'checked' : ''} />
-                <span>信任局域网自签名证书</span>
-              </label>
-              <button type="button" class="ac-btn subtle sm" id="acBtnTestConn">${AC_ICONS.zap}<span>测试 DSH 连通性</span></button>
+              <button type="button" class="ac-btn subtle sm" data-open-engine-conn="gateway">修改连接</button>
+              <button type="button" class="ac-btn subtle sm" id="acBtnTestGateway" ${gatewayProbing ? 'disabled' : ''}>
+                ${gatewayProbing ? '探测中…' : `${AC_ICONS.zap}<span>测试连通</span>`}
+              </button>
             </div>
           </div>
 
-          <!-- Right Card: Model Gateway (LiteLLM / OpenAI Compatible) -->
-          <div class="ac-pane ac-engine-card">
+          <div class="ac-pane ac-engine-card ac-engine-status-card">
             <div class="ac-engine-card-head">
-              <div class="ac-engine-card-title ac-title-with-ico">${AC_ICONS.globe}<span>模型网关（LiteLLM / OpenAI 兼容）</span></div>
-              ${gwStatusBadge}
+              <div class="ac-engine-card-title ac-title-with-ico">${AC_ICONS.server}<span>工具与协作引擎</span><span class="ac-engine-role-tag">12 号主机 DSH</span></div>
+              ${dshStatusBadge}
             </div>
-
-            <div class="ac-engine-fields">
-              <div>
-                <label class="ac-field-label" for="acCfgGatewayUrl">模型网关地址</label>
-                <input
-                  type="text"
-                  class="ac-input mono"
-                  id="acCfgGatewayUrl"
-                  name="homenet_cfg_gateway_endpoint"
-                  autocomplete="off"
-                  spellcheck="false"
-                  data-lpignore="true"
-                  data-1p-ignore="true"
-                  value="${esc(config?.modelGatewayUrl || 'https://192.168.31.12:4400')}"
-                  placeholder="https://192.168.31.12:4400"
-                />
-              </div>
-
-              <div>
-                <div class="ac-field-label ac-field-label-split">
-                  <label for="acCfgGatewayKey" style="cursor:pointer;">LiteLLM Master Key / API Key（${config?.hasModelGatewayKey ? `已保存 ${esc(config.modelGatewayKeyMask || '****')}` : '未配置'}）</label>
-                  ${
-                    config?.hasModelGatewayKey
-                      ? `<label class="ac-inline-danger-chk"><input type="checkbox" id="acCfgClearGatewayKey" /><span>清除密钥</span></label>`
-                      : ''
-                  }
-                </div>
-                ${renderSecretInputHtml({
-                  id: 'acCfgGatewayKey',
-                  name: 'homenet_cfg_gateway_cred',
-                  placeholder: config?.hasModelGatewayKey ? '留空保持不变，输入新值即覆盖' : '粘贴 LiteLLM Master Key (sk-...)',
-                })}
-              </div>
-
-              <div>
-                <label class="ac-field-label" for="acCfgAcpModel">默认 ACP / 对话模型</label>
-                <input
-                  type="text"
-                  class="ac-input mono"
-                  id="acCfgAcpModel"
-                  name="homenet_cfg_default_model"
-                  autocomplete="off"
-                  spellcheck="false"
-                  list="acAcpModelsList"
-                  value="${esc(config?.defaultAcpModel || 'antigravity/gemini-4-neon')}"
-                  placeholder="antigravity/gemini-4-neon"
-                />
-                <datalist id="acAcpModelsList">
-                  ${dedupeBaseModels(models.filter((m) => m.available !== false))
-                    .map((m) => `<option value="${esc(m.id)}"></option>`)
-                    .join('')}
-                </datalist>
-              </div>
+            <p class="ac-engine-plain-desc">负责飞牛 NAS、主机运维、MCP 工具调用、多角色频道协作与 OpenCode 免费模型池。</p>
+            <div class="ac-engine-meta-kv">
+              <span><strong>地址</strong><code class="mono">${esc(dshUrlVal)}</code></span>
+              <span><strong>令牌</strong><code class="mono">${config?.hasToken ? esc(config.tokenMask || '已保存') : '未配置'}</code></span>
             </div>
-
-            <div class="ac-engine-card-foot" style="justify-content:flex-end;">
-              <button type="button" class="ac-btn subtle sm" id="acBtnTestGateway" ${gatewayProbing ? 'disabled' : ''}>
-                ${gatewayProbing ? '探测中…' : `${AC_ICONS.zap}<span>测试网关连通性</span>`}
-              </button>
+            <div class="ac-engine-card-foot">
+              <button type="button" class="ac-btn subtle sm" data-open-engine-conn="dsh">修改连接</button>
+              <button type="button" class="ac-btn subtle sm" id="acBtnTestConn">${AC_ICONS.zap}<span>测试连通</span></button>
             </div>
           </div>
         </div>
 
-        <!-- Collapsible Advanced Scheduling & Context Policy (Collapsed by default!) -->
-        <details class="ac-advanced-fold" id="acEngineAdvFold" ${engineAdvOpen ? 'open' : ''}>
-          <summary class="ac-advanced-fold-sum">
-            <span class="ac-title-with-ico">${AC_ICONS.sliders}<span>高级调度与上下文策略</span></span>
-            <span class="mono ac-advanced-fold-meta">直通 ${contSec}s · 画线 ${idleMin}m · 预算 ${budgetTok} tok · EGM ${egmOn ? '开' : '关'}</span>
-          </summary>
-          <div class="ac-advanced-fold-body">
-            <div class="ac-engine-adv-grid">
-              <div>
-                <label class="ac-field-label" for="acCfgContSec">连续回复免唤醒窗口 (秒)</label>
-                <input class="ac-input mono" id="acCfgContSec" type="number" min="15" max="1800" value="${esc(String(contSec))}" />
+        <!-- 2. Redirect Banner to Model Management (Replaces redundant default-model text input) -->
+        <div class="ac-engine-model-banner">
+          <div class="ac-engine-model-banner-txt">
+            <span class="ac-pill indigo">✦ 统一收口</span>
+            <span>自动路由策略、模型开关与兜底模型（当前：<strong class="mono">${esc(fallbackModelShort)}</strong>）已集中到「模型管理」维护。</span>
+          </div>
+          <button type="button" class="ac-btn subtle sm" id="acBtnGoModels">前往模型管理 ↗</button>
+        </div>
+
+        <!-- 3. Plain-Language Conversation & Memory Preferences -->
+        <div class="ac-pane ac-engine-pref-card">
+          <div class="ac-engine-card-head">
+            <div class="ac-engine-card-title ac-title-with-ico">${AC_ICONS.sliders}<span>对话体验与记忆偏好</span></div>
+            <span class="ac-engine-pref-hint">无需理解技术参数，按使用习惯选择即可</span>
+          </div>
+
+          <div class="ac-engine-pref-list">
+            <div class="ac-engine-pref-row">
+              <div class="ac-engine-pref-info">
+                <div class="ac-engine-pref-name">频道追问免 @ 时长</div>
+                <div class="ac-engine-pref-desc">群聊频道里，在此时间内继续说话会自动发给上一位回复的角色，不用重复 @。</div>
               </div>
-              <div>
-                <label class="ac-field-label" for="acCfgIdleMin">后台静默自动画线 (分钟)</label>
-                <input class="ac-input mono" id="acCfgIdleMin" type="number" min="5" max="240" value="${esc(String(idleMin))}" />
-              </div>
-              <div>
-                <label class="ac-field-label" for="acCfgBudget">单次上下文 Token 硬预算</label>
-                <input class="ac-input mono" id="acCfgBudget" type="number" min="1500" max="32000" value="${esc(String(budgetTok))}" />
+              <div class="ac-engine-pref-ctrl">
+                <input type="hidden" id="acCfgContSec" value="${esc(String(contSec))}" />
+                <div class="ac-pref-pills" role="group" aria-label="频道追问免 @ 时长">
+                  ${contOptions
+                    .map(
+                      (o) =>
+                        `<button type="button" class="ac-pref-pill ${contSec === o.value ? 'active' : ''}" data-pref-cont="${o.value}">${esc(o.label)}</button>`
+                    )
+                    .join('')}
+                </div>
               </div>
             </div>
-            <label class="ac-inline-chk" style="margin-top:8px;">
-              <input type="checkbox" id="acCfgEgm" ${egmOn ? 'checked' : ''} />
-              <span>默认开启 EGM 自动审核（复杂协作自动拉起双路独立复核）</span>
-            </label>
+
+            <div class="ac-engine-pref-row">
+              <div class="ac-engine-pref-info">
+                <div class="ac-engine-pref-name">超时自动开新话题</div>
+                <div class="ac-engine-pref-desc">超过设定时间没有发言，系统自动插入一条话题分割线，新问题不再受旧历史干扰。</div>
+              </div>
+              <div class="ac-engine-pref-ctrl">
+                <input type="hidden" id="acCfgIdleMin" value="${esc(String(idleMin))}" />
+                <div class="ac-pref-pills" role="group" aria-label="超时自动开新话题">
+                  ${idleOptions
+                    .map(
+                      (o) =>
+                        `<button type="button" class="ac-pref-pill ${idleMin === o.value ? 'active' : ''}" data-pref-idle="${o.value}">${esc(o.label)}</button>`
+                    )
+                    .join('')}
+                </div>
+              </div>
+            </div>
+
+            <div class="ac-engine-pref-row is-budget">
+              <div class="ac-engine-pref-info">
+                <div class="ac-engine-pref-name">单次对话记忆长度</div>
+                <div class="ac-engine-pref-desc">每次发给 AI 的历史对话上限，超出后会自动压缩较早的聊天内容。</div>
+              </div>
+              <div class="ac-engine-pref-ctrl">
+                <input type="hidden" id="acCfgBudget" value="${esc(String(budgetTok))}" />
+                <div class="ac-pref-tier-grid" role="group" aria-label="单次对话记忆长度">
+                  ${budgetOptions
+                    .map(
+                      (o) => `
+                        <button type="button" class="ac-pref-tier-btn ${nearestBudget === o.value ? 'active' : ''}" data-pref-budget="${o.value}">
+                          <span class="ac-pref-tier-lbl">${esc(o.label)}</span>
+                          <span class="ac-pref-tier-sub">${esc(o.desc)}</span>
+                        </button>
+                      `
+                    )
+                    .join('')}
+                </div>
+              </div>
+            </div>
+
+            <div class="ac-engine-pref-row is-toggle">
+              <div class="ac-engine-pref-info">
+                <div class="ac-engine-pref-name">多角色复杂任务自动复核</div>
+                <div class="ac-engine-pref-desc">开启后，多角色协作频道处理复杂任务时会自动请评审角色把关一轮；平时关闭响应更快、更省额度。</div>
+              </div>
+              <div class="ac-engine-pref-ctrl">
+                <label class="ac-switch ac-engine-switch">
+                  <input type="checkbox" id="acCfgEgm" ${egmOn ? 'checked' : ''} />
+                  <span class="ac-switch-slider"></span>
+                  <span class="ac-engine-switch-lbl">${egmOn ? '已开启' : '已关闭（推荐）'}</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4. Collapsible Low-Level Connection & Credentials Drawer (Collapsed by default!) -->
+        <details class="ac-advanced-fold" id="acEngineConnFold" ${engineConnEditOpen ? 'open' : ''}>
+          <summary class="ac-advanced-fold-sum">
+            <span class="ac-title-with-ico">${AC_ICONS.lock || AC_ICONS.server}<span>修改底层连接地址与密钥</span></span>
+            <span class="ac-advanced-fold-meta">首次配通后一般无需修改 · 展开可更新地址、Token 或证书选项</span>
+          </summary>
+          <div class="ac-advanced-fold-body">
+            <div class="ac-engine-grid ac-engine-edit-grid">
+              <div class="ac-engine-edit-col">
+                <div class="ac-engine-edit-col-title">极速对话通道（模型网关 LiteLLM）</div>
+                <div class="ac-engine-fields">
+                  <div>
+                    <label class="ac-field-label" for="acCfgGatewayUrl">模型网关地址</label>
+                    <input
+                      type="text"
+                      class="ac-input mono"
+                      id="acCfgGatewayUrl"
+                      name="homenet_cfg_gateway_endpoint"
+                      autocomplete="off"
+                      spellcheck="false"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      value="${esc(gwUrlVal)}"
+                      placeholder="https://192.168.31.12:4400"
+                    />
+                  </div>
+                  <div>
+                    <div class="ac-field-label ac-field-label-split">
+                      <label for="acCfgGatewayKey" style="cursor:pointer;">网关密钥（${config?.hasModelGatewayKey ? `已保存 ${esc(config.modelGatewayKeyMask || '****')}` : '未配置'}）</label>
+                      ${
+                        config?.hasModelGatewayKey
+                          ? `<label class="ac-inline-danger-chk"><input type="checkbox" id="acCfgClearGatewayKey" /><span>清除密钥</span></label>`
+                          : ''
+                      }
+                    </div>
+                    ${renderSecretInputHtml({
+                      id: 'acCfgGatewayKey',
+                      name: 'homenet_cfg_gateway_cred',
+                      placeholder: config?.hasModelGatewayKey ? '留空保持不变，输入新值即覆盖' : '粘贴 LiteLLM Master Key (sk-...)',
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <div class="ac-engine-edit-col">
+                <div class="ac-engine-edit-col-title">工具与协作引擎（12 号主机 DSH）</div>
+                <div class="ac-engine-fields">
+                  <div>
+                    <label class="ac-field-label" for="acCfgUrl">DSH Workbench 地址</label>
+                    <input
+                      type="text"
+                      class="ac-input mono"
+                      id="acCfgUrl"
+                      name="homenet_dsh_endpoint_addr"
+                      autocomplete="off"
+                      spellcheck="false"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      value="${esc(dshUrlVal)}"
+                      placeholder="https://192.168.31.12:4414"
+                    />
+                  </div>
+                  <div>
+                    <div class="ac-field-label ac-field-label-split">
+                      <label for="acCfgToken" style="cursor:pointer;">Bearer Token（${config?.hasToken ? `已保存 ${esc(config.tokenMask || '****')}` : '未配置'}）</label>
+                      ${
+                        config?.hasToken
+                          ? `<label class="ac-inline-danger-chk"><input type="checkbox" id="acCfgClearToken" /><span>清除 Token</span></label>`
+                          : ''
+                      }
+                    </div>
+                    ${renderSecretInputHtml({
+                      id: 'acCfgToken',
+                      name: 'homenet_dsh_bearer_cred',
+                      placeholder: config?.hasToken ? '留空保持不变，输入新值即覆盖' : '粘贴 12 号机 tokens.json 中的 Bearer Token',
+                    })}
+                  </div>
+                  <div class="ac-engine-edit-extra">
+                    <label class="ac-inline-chk">
+                      <input type="checkbox" id="acCfgTls" ${config?.tlsInsecure !== false ? 'checked' : ''} />
+                      <span>信任局域网自签名证书</span>
+                    </label>
+                    <div class="ac-engine-exec-inline">
+                      <label class="ac-field-label" for="acCfgExecMode" style="margin:0;">执行模式</label>
+                      <select class="ac-input" id="acCfgExecMode" style="max-width:260px;">
+                        <option value="dsh_role" ${config?.executionMode !== 'dsh_acp' ? 'selected' : ''}>标准模式（推荐 · 支持工具/飞牛/协作）</option>
+                        <option value="dsh_acp" ${config?.executionMode === 'dsh_acp' ? 'selected' : ''}>纯对话兼容模式（不含 MCP 工具）</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </details>
 
         <!-- Unified Bottom Save Bar -->
         <div class="ac-engine-savebar" style="justify-content:flex-end;">
-          <button type="button" class="ac-btn primary" id="acBtnSaveConfig">保存引擎与策略配置</button>
+          <button type="button" class="ac-btn primary" id="acBtnSaveConfig">保存配置</button>
         </div>
       </div>
     `;
@@ -16777,8 +16871,52 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
     });
 
-    hostEl.querySelector('#acEngineAdvFold')?.addEventListener('toggle', (e) => {
-      engineAdvOpen = Boolean(e.target?.open);
+    hostEl.querySelector('#acEngineConnFold')?.addEventListener('toggle', (e) => {
+      engineConnEditOpen = Boolean(e.target?.open);
+    });
+    hostEl.querySelectorAll('[data-open-engine-conn]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.getAttribute('data-open-engine-conn') || '';
+        const fold = hostEl.querySelector('#acEngineConnFold');
+        if (fold) {
+          fold.open = true;
+          engineConnEditOpen = true;
+          fold.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          const focusId = target === 'gateway' ? '#acCfgGatewayUrl' : '#acCfgUrl';
+          setTimeout(() => hostEl.querySelector(focusId)?.focus(), 80);
+        }
+      });
+    });
+    hostEl.querySelector('#acBtnGoModels')?.addEventListener('click', () => {
+      ctx?.navigate?.('agent-usage', { tab: 'models' });
+    });
+    hostEl.querySelectorAll('[data-pref-cont]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.getAttribute('data-pref-cont');
+        const hidden = hostEl.querySelector('#acCfgContSec');
+        if (hidden && val) hidden.value = val;
+        hostEl.querySelectorAll('[data-pref-cont]').forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+    hostEl.querySelectorAll('[data-pref-idle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.getAttribute('data-pref-idle');
+        const hidden = hostEl.querySelector('#acCfgIdleMin');
+        if (hidden && val) hidden.value = val;
+        hostEl.querySelectorAll('[data-pref-idle]').forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+    hostEl.querySelectorAll('[data-pref-budget]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = btn.getAttribute('data-pref-budget');
+        const hidden = hostEl.querySelector('#acCfgBudget');
+        if (hidden && val) hidden.value = val;
+        hostEl.querySelectorAll('[data-pref-budget]').forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+    hostEl.querySelector('#acCfgEgm')?.addEventListener('change', (e) => {
+      const lbl = hostEl.querySelector('.ac-engine-switch-lbl');
+      if (lbl) lbl.textContent = e.target.checked ? '已开启' : '已关闭（推荐）';
     });
 
     hostEl.querySelector('#acBtnTestGateway')?.addEventListener('click', handleProbeGateway);
@@ -18407,11 +18545,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           dshUrl: hostEl.querySelector('#acCfgUrl')?.value.trim(),
           modelGatewayUrl: hostEl.querySelector('#acCfgGatewayUrl')?.value.trim() || '',
           executionMode: hostEl.querySelector('#acCfgExecMode')?.value || 'dsh_role',
-          defaultAcpModel: hostEl.querySelector('#acCfgAcpModel')?.value.trim() || '',
           tlsInsecure: Boolean(hostEl.querySelector('#acCfgTls')?.checked),
           continuousWindowSec: Number(hostEl.querySelector('#acCfgContSec')?.value || 180),
           idleSplitMinutes: Number(hostEl.querySelector('#acCfgIdleMin')?.value || 30),
-          contextBudgetTokens: Number(hostEl.querySelector('#acCfgBudget')?.value || 4000),
+          contextBudgetTokens: Number(hostEl.querySelector('#acCfgBudget')?.value || 12000),
           autoEgmReview: Boolean(hostEl.querySelector('#acCfgEgm')?.checked),
         };
         const rawToken = hostEl.querySelector('#acCfgToken')?.value.trim();
@@ -18423,7 +18560,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (clearGwKey) payload.clearModelGatewayKey = true;
         else if (rawGwKey) payload.modelGatewayKey = rawGwKey;
         await apiPut('/api/agent-chat/config', payload);
-        toast('DSH 连接与群管家配置已保存', 'ok');
+        toast('AI 引擎与对话偏好已保存', 'ok');
         await fetchBootstrap({ silent: true });
       } catch (err) {
         toast(err?.message || '保存配置失败', 'danger');
