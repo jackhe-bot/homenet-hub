@@ -1015,6 +1015,33 @@ export function evaluatePoolStates({
       reason = extra.reason || '未配置或余额耗尽';
     }
 
+    const summaryParts = [];
+    if (poolId === 'antigravity_gemini' || poolId === 'antigravity_claude') {
+      if (extra.fiveHourPct !== null && extra.fiveHourPct !== undefined && extra.weeklyPct !== null && extra.weeklyPct !== undefined) {
+        summaryParts.push(`5h ${Math.round(extra.fiveHourPct)}% / 周 ${Math.round(extra.weeklyPct)}%`);
+      } else if (reason) {
+        summaryParts.push(reason);
+      }
+      if (state === 'CONSERVE') summaryParts.push('保护态');
+      else if (state === 'CRITICAL') summaryParts.push('告急');
+    } else if (poolId === 'codex') {
+      if (extra.remainingPct !== null && extra.remainingPct !== undefined) {
+        summaryParts.push(`月额 ${Math.round(extra.remainingPct)}%`);
+      }
+      if (extra.credits !== null && extra.credits !== undefined) {
+        summaryParts.push(`积分 ${Math.round(extra.credits)}`);
+      }
+      if (!summaryParts.length && reason) summaryParts.push(reason);
+    } else if (poolId === 'deepseek_paid') {
+      summaryParts.push(state === 'STANDBY' ? '仅熔断兜底' : reason || '不可用');
+      if (extra.balanceText) summaryParts.push(extra.balanceText);
+    } else if (poolId === 'opencode_free') {
+      summaryParts.push(bucket.healthy.length > 0 ? `0 成本 · ${bucket.healthy.length} 个可用` : reason || '不可用');
+    } else if (reason) {
+      summaryParts.push(reason);
+    }
+    const summary = summaryParts.join(' · ') || reason || '就绪';
+
     return {
       id: poolId,
       label: meta.label,
@@ -1028,10 +1055,12 @@ export function evaluatePoolStates({
       balanceText: extra.balanceText || '',
       availableModels: bucket.available,
       healthyModels: bucket.healthy,
+      activeModels: bucket.healthy,
       coolingModels: bucket.cooling,
       healthyCount: bucket.healthy.length,
       totalCount: bucket.available.length,
       reason,
+      summary,
     };
   };
 
@@ -1857,6 +1886,7 @@ export function buildRoutingStatusSnapshot({
     return {
       tier: probe.tier,
       label: probe.label,
+      primary: decision.model,
       model: decision.model,
       effort: decision.effort,
       transport: decision.transport,
