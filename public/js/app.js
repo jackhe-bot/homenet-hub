@@ -45,7 +45,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261205v16';
+} from './views/agent-chat.js?v=20261205v17';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v9';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
@@ -255,7 +255,7 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 
 const VIEW_LOADERS = {
   home: () => import('./views/home.js?v=20261205v14'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261205v16'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261205v17'),
   'agent-schedules': () => import('./views/agent-schedules.js?v=20261205v13'),
   'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261205v13'),
   'agent-usage': () => import('./views/agent-usage.js?v=20261205v13'),
@@ -1550,8 +1550,10 @@ function renderAssistantMessageHtml(m, rMap) {
         ? `<span class="ac-pill warn">待审批</span>`
         : `<span class="mono" style="font-size:10px;color:var(--text-muted);">${esc(fmtClock(m.updatedAt || m.createdAt))}</span>`;
 
-  // Compact Thinking + Tool Steps Disclosure (suppressed when AI engine is unconfigured)
+  // Compact Thinking + Tool Steps Disclosure (suppress pure DSH lifecycle ticks)
+  const lifecycleOnlyTools = new Set(['queued', 'running', 'completed', 'event', 'pending']);
   const stepItems = [];
+  let drawerToolCnt = 0;
   if (!isAiUnconfigured) {
     if (m.thinkingText) {
       stepItems.push(`
@@ -1563,6 +1565,12 @@ function renderAssistantMessageHtml(m, rMap) {
     }
     if (Array.isArray(m.traces) && m.traces.length) {
       for (const tr of m.traces) {
+        const tName = String(tr?.name || tr?.tool || '').trim().toLowerCase();
+        const tOut = String(tr?.output || '').trim().toLowerCase();
+        if (lifecycleOnlyTools.has(tName) && !tr?.args && (!tOut || tOut === tName || lifecycleOnlyTools.has(tOut))) {
+          continue;
+        }
+        drawerToolCnt += 1;
         const stCls = tr.status === 'running' ? 'blue' : tr.status === 'error' ? 'danger' : 'ok';
         const stTxt = tr.status === 'running' ? '执行中…' : tr.status === 'error' ? '失败' : fmtElapsed(tr.durationMs) || '完成';
         stepItems.push(`
@@ -1581,12 +1589,11 @@ function renderAssistantMessageHtml(m, rMap) {
   if (!isAiUnconfigured && stepItems.length) {
     const sid = `ad-steps-${m.id}`;
     const isOpen = adOpenTraceIds.has(sid);
-    const toolCnt = Array.isArray(m.traces) ? m.traces.length : 0;
     stepsHtml = `
       <div class="ac-steps-wrap ${isOpen ? 'open' : ''}">
         <button type="button" class="ac-steps-head" data-ad-toggle-trace="${esc(sid)}">
-          <span class="ac-trace-icon ${toolCnt ? 'tool' : 'think'}">${toolCnt ? '⌘' : '✦'}</span>
-          <span style="flex:1;">${esc(`${stepItems.length} 个步骤${toolCnt ? ` · ${toolCnt} 次工具调用` : ''}`)}</span>
+          <span class="ac-trace-icon ${drawerToolCnt ? 'tool' : 'think'}">${drawerToolCnt ? '⌘' : '✦'}</span>
+          <span style="flex:1;">${esc(drawerToolCnt ? `${stepItems.length} 个步骤 · ${drawerToolCnt} 次工具调用` : `${stepItems.length} 段思考过程`)}</span>
           <span class="ac-steps-arrow" style="font-size:10.5px;color:var(--text-muted);">${isOpen ? '▾' : '▸'}</span>
         </button>
         <div class="ac-steps-body"><div class="ac-steps-inner"><div class="ac-steps-timeline">${stepItems.join('')}</div></div></div>

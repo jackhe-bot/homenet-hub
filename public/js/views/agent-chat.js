@@ -941,8 +941,52 @@ function saveCustomSkills(list = []) {
   }
 }
 
+const LIFECYCLE_TRACE_TOOLS = new Set(['queued', 'running', 'completed', 'event', 'pending']);
+
+function isLifecycleOnlyTrace(tr) {
+  if (!tr || typeof tr !== 'object') return false;
+  const name = String(tr.name || tr.tool || '').trim().toLowerCase();
+  if (!LIFECYCLE_TRACE_TOOLS.has(name)) return false;
+  const out = String(tr.output || '').trim().toLowerCase();
+  return !tr.args && (!out || out === name || LIFECYCLE_TRACE_TOOLS.has(out));
+}
+
+export function classifyReplyStyle(m, content, role = null) {
+  const status = String(m?.status || '').toLowerCase();
+  if (['failed', 'error', 'expired'].includes(status)) {
+    return { kind: 'alert', tone: 'danger', label: '异常提示' };
+  }
+  if (['waiting_approval', 'approval_required'].includes(status) || m?.approval?.state === 'pending') {
+    return { kind: 'alert', tone: 'warn', label: '待审批确认' };
+  }
+
+  const raw = String(content || '').trim();
+  const roleId = String(m?.roleId || role?.id || '').toLowerCase();
+  const hasCodeFence = /```[\s\S]*?```/.test(raw);
+  const hasHeading = /(?:^|\n)#{1,4}\s+\S/.test(raw);
+  const hasTable = /(?:^|\n)\|.+\|\s*\n\|[\s:|-]+\|/.test(raw);
+  const hasList = /(?:^|\n)\s*(?:[-*•]|\d+[.)])\s+\S/.test(raw);
+  const hasQuote = /(?:^|\n)>\s+\S/.test(raw);
+  const inlineCodeCount = (raw.match(/`[^`\n]+`/g) || []).length;
+  const paraCount = raw ? raw.split(/\n\s*\n/).filter((p) => p.trim()).length : 0;
+
+  if (hasCodeFence || (inlineCodeCount >= 3 && (roleId === 'developer' || roleId === 'operator' || roleId === 'guardian'))) {
+    return { kind: 'code', tone: 'tech', label: '工程技术' };
+  }
+
+  if (roleId === 'creator' && !hasTable && !hasCodeFence && raw.length >= 60) {
+    return { kind: 'creative', tone: 'editorial', label: '灵感创作' };
+  }
+
+  if (hasHeading || hasTable || (hasList && (raw.length >= 160 || paraCount >= 2)) || (hasQuote && raw.length >= 140) || raw.length > 260) {
+    return { kind: 'report', tone: 'doc', label: '结构化回复' };
+  }
+
+  return { kind: 'casual', tone: 'chat', label: '对话' };
+}
+
 export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
-  const text = String(raw || '');
+  const text = String(raw || '').replace(/\r\n?/g, '\n');
   const roleLookup = Array.isArray(mdRoles) && mdRoles.length ? mdRoles : [];
   const findMentionRole = (token) => {
     if (!roleLookup.length || !token) return null;
@@ -953,66 +997,226 @@ export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
       ) || null
     );
   };
+
+  const renderInline = (src) => {
+    const inlineParts = String(src || '').split(/(`[^`\n]+`)/g);
+    return inlineParts
+      .map((part) => {
+        if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
+          return `<code class="ac-inline-code">${esc(part.slice(1, -1))}</code>`;
+        }
+        return esc(part)
+          .replace(
+            /\[([^\]\n]{1,120})\]\((https?:\/\/[^\s)<>"]+|\/[^\s)<>"]*)\)/g,
+            '<a class="ac-md-link" href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
+          )
+          .replace(
+            /(^|[\s(（【\[「『“‘《〈,，。！？:：;；、])@([\u4e00-\u9fa5A-Za-z0-9_-]{1,20})/g,
+            (full, lead, handle) => {
+              const matchedRole = findMentionRole(handle);
+              if (matchedRole) {
+                return `${lead}<span class="ac-inline-label is-mention has-av"><span class="ac-mention-av">${renderRoleAvatar(matchedRole, 'xs')}</span><span>@${handle}</span></span>`;
+              }
+              return `${lead}<span class="ac-inline-label is-mention">@${handle}</span>`;
+            }
+          )
+          .replace(
+            /(^|[\s(（「『“‘])(\/[\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,24})(?=$|[\s)）」』”’，。！？,;:：])/g,
+            '$1<span class="ac-inline-label is-skill">$2</span>'
+          )
+          .replace(
+            /(^|[\s(（【\[,，。！？:：;；])#([\u4e00-\u9fa5A-Za-z0-9_-]{1,28})(?=$|[\s)）】\]，。！？,;:：])/g,
+            (full, lead, tag) => {
+              if (/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$/.test(tag)) return full;
+              return `${lead}<span class="ac-hash-label is-inline"><span class="ac-hash-sym">#</span><span class="ac-hash-txt">${tag}</span></span>`;
+            }
+          )
+          .replace(/\*\*([^\n*]+?)\*\*/g, '<strong>$1</strong>')
+          .replace(/~~([^\n~]+?)~~/g, '<del>$1</del>')
+          .replace(/(^|[\s(（【\[「『，。；：])\*([^\s*\n][^*\n]*?[^\s*\n]|[^\s*\n])\*(?=$|[\s)）】\]」』，。！？；：.,;:])/g, '$1<em>$2</em>');
+      })
+      .join('');
+  };
+
+  const splitTableRow = (line) => {
+    const trimmed = String(line || '').trim().replace(/^\|/, '').replace(/\|$/, '');
+    return trimmed.split('|').map((cell) => cell.trim());
+  };
+
+  const isTableSep = (line) => /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(String(line || ''));
+
   const blocks = text.split(/```([\s\S]*?)```/g);
   let out = '';
+
   for (let i = 0; i < blocks.length; i += 1) {
     if (i % 2 === 1) {
-      const lines = blocks[i].split('\n');
-      const lang = lines[0]?.trim() || 'code';
-      const body = lines.length > 1 ? lines.slice(1).join('\n') : blocks[i];
-      out += `<div class="ac-code-block"><div class="ac-code-head"><span class="mono">${esc(lang)}</span><button type="button" class="ac-btn subtle sm ac-code-copy-btn" data-ac-copy="${esc(body)}">复制</button></div><pre class="ac-code">${esc(body)}</pre></div>`;
-    } else {
-      const inlineParts = blocks[i].split(/(`[^`]+`)/g);
-      const renderedText = inlineParts
-        .map((part) => {
-          if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
-            return `<code class="ac-inline-code">${esc(part.slice(1, -1))}</code>`;
-          }
-          return esc(part)
-            .replace(
-              /(^|[\s(（【\[「『“‘《〈,，。！？:：;；、])@([\u4e00-\u9fa5A-Za-z0-9_-]{1,20})/g,
-              (full, lead, handle) => {
-                const matchedRole = findMentionRole(handle);
-                if (matchedRole) {
-                  return `${lead}<span class="ac-inline-label is-mention has-av"><span class="ac-mention-av">${renderRoleAvatar(matchedRole, 'xs')}</span><span>@${handle}</span></span>`;
-                }
-                return `${lead}<span class="ac-inline-label is-mention">@${handle}</span>`;
-              }
-            )
-            .replace(
-              /(^|[\s(（「『“‘])(\/[\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,24})(?=$|[\s)）」』”’，。！？,;:：])/g,
-              '$1<span class="ac-inline-label is-skill">$2</span>'
-            )
-            .replace(
-              /(^|[\s(（【\[,，。！？:：;；])#([\u4e00-\u9fa5A-Za-z0-9_-]{1,28})(?=$|[\s)）】\]，。！？,;:：])/g,
-              (full, lead, tag) => {
-                if (/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$/.test(tag)) return full;
-                return `${lead}<span class="ac-hash-label is-inline"><span class="ac-hash-sym">#</span><span class="ac-hash-txt">${tag}</span></span>`;
-              }
-            )
-            .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-        })
-        .join('');
-      const lines = renderedText.split('\n');
-      let inUl = false;
-      for (const line of lines) {
-        if (/^[-•]\s+/.test(line)) {
-          if (!inUl) {
-            out += '<ul>';
-            inUl = true;
-          }
-          out += `<li>${line.replace(/^[-•]\s+/, '')}</li>`;
-        } else {
-          if (inUl) {
-            out += '</ul>';
-            inUl = false;
-          }
-          if (line.trim()) out += `<p>${line}</p>`;
+      const rawBlock = blocks[i].replace(/^\n/, '').replace(/\n$/, '');
+      const firstNl = rawBlock.indexOf('\n');
+      let lang = 'code';
+      let body = rawBlock;
+      if (firstNl >= 0) {
+        const firstLine = rawBlock.slice(0, firstNl).trim();
+        if (/^[a-zA-Z0-9_+#.-]{1,24}$/.test(firstLine)) {
+          lang = firstLine;
+          body = rawBlock.slice(firstNl + 1);
         }
       }
-      if (inUl) out += '</ul>';
+      out += `
+        <div class="ac-code-block">
+          <div class="ac-code-head">
+            <span class="ac-code-lang"><span class="ac-code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="mono">${esc(lang)}</span></span>
+            <button type="button" class="ac-btn subtle sm ac-code-copy-btn" data-ac-copy="${esc(body)}">复制代码</button>
+          </div>
+          <pre class="ac-code">${esc(body)}</pre>
+        </div>
+      `;
+      continue;
     }
+
+    const lines = blocks[i].split('\n');
+    let idx = 0;
+    let paraLines = [];
+
+    const flushPara = () => {
+      if (!paraLines.length) return;
+      const html = paraLines.map((l) => renderInline(l)).join('<br>');
+      out += `<p>${html}</p>`;
+      paraLines = [];
+    };
+
+    while (idx < lines.length) {
+      const line = lines[idx];
+      const trimmed = line.trim();
+
+      // Blank line -> true paragraph break
+      if (!trimmed) {
+        flushPara();
+        idx += 1;
+        continue;
+      }
+
+      // Horizontal rule
+      if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
+        flushPara();
+        out += '<hr class="ac-md-hr">';
+        idx += 1;
+        continue;
+      }
+
+      // Headings (# to ####)
+      const hMatch = trimmed.match(/^(#{1,4})\s+(.+?)\s*#*$/);
+      if (hMatch) {
+        flushPara();
+        const lvl = hMatch[1].length;
+        const tag = lvl === 1 ? 'h2' : lvl === 2 ? 'h3' : lvl === 3 ? 'h4' : 'h5';
+        out += `<${tag} class="ac-md-h ac-md-h${lvl}">${renderInline(hMatch[2])}</${tag}>`;
+        idx += 1;
+        continue;
+      }
+
+      // GFM Pipe Table
+      if (trimmed.includes('|') && idx + 1 < lines.length && isTableSep(lines[idx + 1])) {
+        flushPara();
+        const headers = splitTableRow(trimmed);
+        idx += 2;
+        const bodyRows = [];
+        while (idx < lines.length && lines[idx].trim().includes('|') && lines[idx].trim()) {
+          bodyRows.push(splitTableRow(lines[idx]));
+          idx += 1;
+        }
+        const thHtml = headers.map((h) => `<th>${renderInline(h)}</th>`).join('');
+        const trHtml = bodyRows
+          .map(
+            (cols) =>
+              `<tr>${headers
+                .map((_, ci) => `<td>${renderInline(cols[ci] ?? '')}</td>`)
+                .join('')}</tr>`
+          )
+          .join('');
+        out += `<div class="ac-md-table-wrap"><table class="ac-md-table"><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table></div>`;
+        continue;
+      }
+
+      // Blockquote / GitHub Callout (> [!TIP] / > ...)
+      if (/^>\s?/.test(trimmed)) {
+        flushPara();
+        const qLines = [];
+        while (idx < lines.length && /^\s*>\s?/.test(lines[idx])) {
+          qLines.push(lines[idx].replace(/^\s*>\s?/, ''));
+          idx += 1;
+        }
+        const calloutMatch = qLines[0]?.trim().match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/i);
+        if (calloutMatch) {
+          const kindKey = calloutMatch[1].toLowerCase();
+          const calloutMeta = {
+            note: { cls: 'is-note', title: '说明' },
+            tip: { cls: 'is-tip', title: '建议' },
+            important: { cls: 'is-important', title: '重点' },
+            warning: { cls: 'is-warn', title: '注意' },
+            caution: { cls: 'is-danger', title: '警示' },
+          }[kindKey] || { cls: 'is-note', title: '说明' };
+          const bodyHtml = qLines
+            .slice(1)
+            .join('\n')
+            .split(/\n\s*\n/)
+            .filter((p) => p.trim())
+            .map((p) => `<p>${p.split('\n').map((l) => renderInline(l)).join('<br>')}</p>`)
+            .join('');
+          out += `<div class="ac-md-callout ${calloutMeta.cls}"><div class="ac-md-callout-title">${calloutMeta.title}</div><div class="ac-md-callout-body">${bodyHtml}</div></div>`;
+        } else {
+          const qHtml = qLines
+            .join('\n')
+            .split(/\n\s*\n/)
+            .filter((p) => p.trim())
+            .map((p) => `<p>${p.split('\n').map((l) => renderInline(l)).join('<br>')}</p>`)
+            .join('');
+          out += `<blockquote class="ac-md-quote">${qHtml}</blockquote>`;
+        }
+        continue;
+      }
+
+      // Unordered list (- / * / •) + Task checkboxes
+      if (/^\s*[-*•]\s+/.test(line)) {
+        flushPara();
+        const items = [];
+        while (idx < lines.length && /^\s*[-*•]\s+/.test(lines[idx])) {
+          const itemRaw = lines[idx].replace(/^\s*[-*•]\s+/, '');
+          const taskMatch = itemRaw.match(/^\[(x|X| )\]\s+(.*)$/);
+          if (taskMatch) {
+            const done = taskMatch[1].toLowerCase() === 'x';
+            items.push(
+              `<li class="ac-md-task ${done ? 'is-done' : ''}"><span class="ac-md-check" aria-hidden="true">${done ? '✓' : ''}</span><span>${renderInline(taskMatch[2])}</span></li>`
+            );
+          } else {
+            items.push(`<li>${renderInline(itemRaw)}</li>`);
+          }
+          idx += 1;
+        }
+        out += `<ul class="ac-md-ul">${items.join('')}</ul>`;
+        continue;
+      }
+
+      // Ordered list (1. / 1) )
+      if (/^\s*\d+[.)]\s+/.test(line)) {
+        flushPara();
+        const items = [];
+        while (idx < lines.length && /^\s*\d+[.)]\s+/.test(lines[idx])) {
+          const itemRaw = lines[idx].replace(/^\s*\d+[.)]\s+/, '');
+          items.push(`<li>${renderInline(itemRaw)}</li>`);
+          idx += 1;
+        }
+        out += `<ol class="ac-md-ol">${items.join('')}</ol>`;
+        continue;
+      }
+
+      // Regular paragraph line
+      paraLines.push(line);
+      idx += 1;
+    }
+
+    flushPara();
   }
+
   return out || '<p></p>';
 }
 
@@ -6131,9 +6335,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       `
       : '';
 
-    // OpenBot-Style Unified Steps Disclosure (suppressed when AI engine is unconfigured)
+    // OpenBot-Style Unified Steps Disclosure (suppress pure DSH lifecycle ticks like queued/running/completed)
     const stepItems = [];
     let failedSteps = 0;
+    let realToolCnt = 0;
     if (!isAiUnconfigured) {
       if (m.thinkingText) {
         stepItems.push(`
@@ -6144,7 +6349,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         `);
       }
       if (Array.isArray(m.traces) && m.traces.length) {
-        for (const tr of m.traces) {
+        const meaningfulTraces = m.traces.filter((tr) => !isLifecycleOnlyTrace(tr));
+        for (const tr of meaningfulTraces) {
+          realToolCnt += 1;
           if (tr.status === 'error') failedSteps += 1;
           const stCls = tr.status === 'running' ? 'blue' : tr.status === 'error' ? 'danger' : tr.tool === 'model_switch' ? 'indigo' : 'ok';
           const stText = tr.status === 'running' ? '执行中…' : tr.status === 'error' ? '失败' : tr.tool === 'model_switch' ? '模型切换' : `${fmtElapsed(tr.durationMs) || '完成'}`;
@@ -6165,13 +6372,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (!isAiUnconfigured && stepItems.length) {
       const sid = `steps-${m.id}`;
       const isOpen = openTraceIds.has(sid);
-      const toolCnt = Array.isArray(m.traces) ? m.traces.length : 0;
-      const summary = `${stepItems.length} 个执行步骤${toolCnt ? ` · ${toolCnt} 次工具调用` : ''}`;
+      const summary = realToolCnt
+        ? `${stepItems.length} 个执行步骤 · ${realToolCnt} 次工具调用`
+        : `${stepItems.length} 段思考过程`;
       stepsHtml = `
         <div class="ac-steps-wrap ${isOpen ? 'open' : ''}" data-trace-id="${esc(sid)}">
           <button type="button" class="ac-steps-head" data-toggle-trace="${esc(sid)}">
-            <span class="ac-trace-icon ${toolCnt ? 'tool' : 'think'}">${toolCnt ? '⌘' : '✦'}</span>
-            <span style="flex:1;">${esc(summary)}</span>
+            <span class="ac-trace-icon ${realToolCnt ? 'tool' : 'think'}">${realToolCnt ? '⌘' : '✦'}</span>
+            <span class="ac-steps-summary">${esc(summary)}</span>
             ${failedSteps ? `<span class="ac-pill danger">${failedSteps} 失败</span>` : ''}
             ${m.elapsedMs ? `<span class="mono" style="font-size:10.5px;color:var(--text-muted);">${esc(fmtElapsed(m.elapsedMs))}</span>` : ''}
             <span class="ac-steps-arrow" style="font-size:10.5px;color:var(--text-muted);">${isOpen ? '▾' : '▸'}</span>
@@ -6414,8 +6622,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       `
       : '';
 
+    const replyStyle = !isUser
+      ? classifyReplyStyle(m, displayContent || errorFallbackText, role)
+      : { kind: 'user', tone: 'user', label: '' };
+    const replyStyleCls = !isUser
+      ? `ac-reply-style-${replyStyle.kind} is-tone-${replyStyle.tone}`
+      : '';
+
     return `
-      <div class="ac-msg ${isUser ? 'user' : 'agent'}" data-msg-id="${esc(m.id)}">
+      <div class="ac-msg ${isUser ? 'user' : 'agent'} ${replyStyleCls}" data-msg-id="${esc(m.id)}" data-reply-style="${esc(replyStyle.kind)}">
         ${avatarHtml}
         <div class="ac-msg-col">
           <div class="ac-msg-meta">
@@ -6444,7 +6659,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${!isUser && m.elapsedMs ? `<span class="mono">⏱ ${esc(fmtElapsed(m.elapsedMs))}</span>` : ''}
             ${!isUser && !isAiUnconfigured && m.tokenEst ? `<span class="mono">~${esc(fmtTokens(m.tokenEst))} tok</span>` : ''}
           </div>
-          <div class="ac-msg-bubble">
+          <div class="ac-msg-bubble ${replyStyleCls}">
             ${quoteHtml}
             ${stepsHtml}
             ${
@@ -12854,9 +13069,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         const comp = hostEl.querySelector('#acComposer');
         if (comp) {
           comp.textContent = prompt;
-          composerText = prompt;
-          composerHtml = esc(prompt);
-          handleSend();
+          syncRichComposerState(comp);
+          focusRichComposerEnd(comp);
         }
       });
     });
@@ -13082,13 +13296,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     hostEl.querySelector('#acBtnOpenMcpConnectDrawer')?.addEventListener('click', openMcpConnectDrawer);
 
     hostEl.querySelectorAll('[data-quick-prompt]').forEach((btn) => {
+      if (btn.closest('#acStream')) return;
       btn.addEventListener('click', () => {
         const promptText = btn.getAttribute('data-quick-prompt') || '';
         const comp = hostEl.querySelector('#acComposer');
         if (!promptText || !comp) return;
         comp.textContent = promptText;
         syncRichComposerState(comp);
-        handleSend();
+        focusRichComposerEnd(comp);
       });
     });
 

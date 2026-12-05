@@ -12865,3 +12865,587 @@ select.ac-input option {
   font-size: 11px;
   color: var(--text-muted);
 }
+
+/* ============================================================================
+ * 3. Kuro Hub Editorial Typography, Paragraph Rhythm & Multi-Style Reply Cards
+ *    (Casual / Code / Structured Report / Creative / Alert — Light & Dark)
+ * ============================================================================ */
+
+:root {
+  --ac-font-prose: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'HarmonyOS Sans SC', 'Noto Sans SC', 'Microsoft YaHei UI', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif;
+  --ac-font-editorial: 'Noto Serif SC', 'Songti SC', 'STSong', 'Source Han Serif SC', Georgia, serif;
+}
+
+/* Auto-fit bubble layout instead of stretching short replies across ultrawide screens */
+.ac-msg.agent .ac-msg-col {
+  align-items: flex-start;
+}
+
+.ac-msg.agent .ac-msg-bubble {
+  width: fit-content;
+  max-width: min(760px, 100%);
+  padding: 14px 18px;
+  border-radius: 18px;
+  border-top-left-radius: 6px;
+  gap: 11px;
+  background: color-mix(in srgb, var(--ios-surface) 94%, transparent);
+  backdrop-filter: saturate(150%) blur(14px);
+  -webkit-backdrop-filter: saturate(150%) blur(14px);
+}
+
+/* Compact steps disclosure pill when collapsed (does not force short bubbles wide) */
+.ac-msg.agent .ac-steps-wrap {
+  width: fit-content;
+  max-width: 100%;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--ios-surface-low) 88%, transparent);
+}
+
+.ac-msg.agent .ac-steps-wrap.open {
+  width: 100%;
+}
+
+.ac-msg.agent .ac-steps-head {
+  padding: 5px 10px 5px 8px;
+  gap: 7px;
+}
+
+.ac-steps-summary {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Core Readable Prose Typography & Paragraph Spacing */
+.ac-msg-text,
+.qa-agent-text.ac-msg-text {
+  font-family: var(--ac-font-prose);
+  font-size: 14.5px;
+  font-weight: 420;
+  line-height: 1.78;
+  letter-spacing: 0.012em;
+  color: var(--text-primary);
+  font-feature-settings: "kern" 1, "liga" 1;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.qa-agent-text.ac-msg-text {
+  font-size: 13.5px;
+  line-height: 1.72;
+}
+
+.ac-msg.user .ac-msg-text {
+  font-size: 14px;
+  line-height: 1.66;
+  color: #ffffff;
+}
+
+/* Distinct paragraph breathing room (blank lines vs single line break) */
+.ac-msg-text p {
+  margin: 0 0 13px;
+}
+
+.ac-msg-text p:last-child {
+  margin-bottom: 0;
+}
+
+.ac-msg-text strong {
+  font-weight: 660;
+  color: var(--text-primary);
+}
+
+.ac-msg.user .ac-msg-text strong {
+  color: #ffffff;
+}
+
+.ac-msg-text em {
+  font-style: italic;
+  color: color-mix(in srgb, var(--text-primary) 88%, var(--text-secondary));
+}
+
+.ac-msg-text del {
+  opacity: 0.62;
+  text-decoration-thickness: 1.25px;
+}
+
+.ac-md-link {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  text-underline-offset: 3px;
+  font-weight: 500;
+  transition: color 140ms var(--ios-ease), text-decoration-color 140ms var(--ios-ease);
+}
+
+.ac-md-link:hover {
+  color: var(--accent);
+  text-decoration-color: var(--accent);
+}
+
+.ac-msg.user .ac-md-link {
+  color: #ffffff;
+  text-decoration-color: rgba(255, 255, 255, 0.65);
+}
+
+/* Headings Hierarchy */
+.ac-md-h {
+  margin: 18px 0 9px;
+  font-family: var(--ac-font-prose);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  line-height: 1.38;
+}
+
+.ac-md-h:first-child {
+  margin-top: 2px;
+}
+
+.ac-md-h1 {
+  font-size: 17px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--ios-divider);
+}
+
+.ac-md-h2 {
+  font-size: 15.5px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ios-divider) 72%, transparent);
+}
+
+.ac-md-h3 {
+  font-size: 14.5px;
+  color: color-mix(in srgb, var(--accent-text) 32%, var(--text-primary));
+}
+
+.ac-md-h4 {
+  font-size: 13.5px;
+  color: var(--text-secondary);
+}
+
+/* Unordered & Ordered Lists + Task Checkboxes */
+.ac-msg-text ul.ac-md-ul,
+.ac-msg-text ol.ac-md-ol {
+  margin: 8px 0 14px;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ac-msg-text ul.ac-md-ul:last-child,
+.ac-msg-text ol.ac-md-ol:last-child {
+  margin-bottom: 0;
+}
+
+.ac-msg-text ul.ac-md-ul > li::marker {
+  color: color-mix(in srgb, var(--accent) 72%, var(--text-muted));
+}
+
+.ac-msg-text ol.ac-md-ol > li::marker {
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.ac-msg-text li.ac-md-task {
+  list-style: none;
+  margin-left: -18px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.ac-md-check {
+  width: 16px;
+  height: 16px;
+  margin-top: 4px;
+  border-radius: 5px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--ios-surface-low);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.ac-msg-text li.ac-md-task.is-done .ac-md-check {
+  background: var(--ok);
+  border-color: var(--ok);
+}
+
+.ac-msg-text li.ac-md-task.is-done > span:last-child {
+  color: var(--text-secondary);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--text-muted) 55%, transparent);
+}
+
+/* Blockquote & Semantic Callouts */
+.ac-md-quote {
+  margin: 12px 0 14px;
+  padding: 10px 14px;
+  border-left: 3px solid color-mix(in srgb, var(--accent) 60%, var(--indigo));
+  border-radius: 0 11px 11px 0;
+  background: color-mix(in srgb, var(--accent) 4.5%, var(--ios-surface-low));
+  color: var(--text-secondary);
+  font-size: 13.8px;
+  line-height: 1.72;
+}
+
+.ac-md-quote p {
+  margin: 0 0 8px;
+}
+
+.ac-md-quote p:last-child {
+  margin-bottom: 0;
+}
+
+.ac-md-callout {
+  margin: 12px 0 14px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--ios-divider);
+  border-left-width: 3.5px;
+  background: var(--ios-surface-low);
+}
+
+.ac-md-callout-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  margin-bottom: 5px;
+}
+
+.ac-md-callout-body p {
+  margin: 0 0 7px;
+  font-size: 13.6px;
+}
+
+.ac-md-callout-body p:last-child {
+  margin-bottom: 0;
+}
+
+.ac-md-callout.is-note {
+  border-left-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 5%, var(--ios-surface-low));
+}
+.ac-md-callout.is-note .ac-md-callout-title { color: var(--accent-text); }
+
+.ac-md-callout.is-tip {
+  border-left-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 6%, var(--ios-surface-low));
+}
+.ac-md-callout.is-tip .ac-md-callout-title { color: var(--ok-text); }
+
+.ac-md-callout.is-important {
+  border-left-color: var(--indigo);
+  background: color-mix(in srgb, var(--indigo) 6%, var(--ios-surface-low));
+}
+.ac-md-callout.is-important .ac-md-callout-title { color: var(--indigo-text); }
+
+.ac-md-callout.is-warn {
+  border-left-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 7%, var(--ios-surface-low));
+}
+.ac-md-callout.is-warn .ac-md-callout-title { color: var(--warn-text); }
+
+.ac-md-callout.is-danger {
+  border-left-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 7%, var(--ios-surface-low));
+}
+.ac-md-callout.is-danger .ac-md-callout-title { color: var(--danger-text); }
+
+/* Horizontal Divider */
+.ac-md-hr {
+  border: 0;
+  height: 1px;
+  margin: 16px 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--ios-divider) 12%,
+    var(--ios-divider) 88%,
+    transparent 100%
+  );
+}
+
+/* GFM Pipe Tables */
+.ac-md-table-wrap {
+  margin: 12px 0 14px;
+  overflow-x: auto;
+  border-radius: 12px;
+  border: 1px solid var(--ios-divider);
+  background: var(--ios-surface);
+}
+
+.ac-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.ac-md-table thead th {
+  text-align: left;
+  font-weight: 660;
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 9px 12px;
+  background: var(--ios-surface-low);
+  border-bottom: 1px solid var(--ios-divider);
+  white-space: nowrap;
+}
+
+.ac-md-table tbody td {
+  padding: 8px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ios-divider) 62%, transparent);
+  color: var(--text-primary);
+  vertical-align: top;
+}
+
+.ac-md-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.ac-md-table tbody tr:hover td {
+  background: color-mix(in srgb, var(--accent) 3.5%, transparent);
+}
+
+/* Inline Code & Upgraded Fenced Code Window */
+.ac-inline-code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  padding: 1.5px 6px;
+  margin: 0 1px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--ios-surface-container));
+  border: 1px solid color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent-text);
+}
+
+.ac-code-block {
+  margin: 12px 0 14px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: var(--bg-code);
+  box-shadow: 0 4px 16px -10px rgba(15, 23, 42, 0.32);
+}
+
+.ac-code-block:last-child {
+  margin-bottom: 0;
+}
+
+.ac-code-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 7px 12px;
+  margin-bottom: 0;
+  background: rgba(255, 255, 255, 0.045);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  font-size: 11px;
+  color: rgba(226, 232, 240, 0.78);
+}
+
+.ac-code-lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ac-code-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ac-code-dots i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  opacity: 0.75;
+}
+
+.ac-code-dots i:nth-child(1) { background: #ff5f56; }
+.ac-code-dots i:nth-child(2) { background: #ffbd2e; }
+.ac-code-dots i:nth-child(3) { background: #27c93f; }
+
+.ac-code-head .ac-code-copy-btn {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 10.5px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(241, 245, 249, 0.9);
+}
+
+.ac-code-head .ac-code-copy-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.ac-code-block .ac-code {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 0;
+  background: transparent;
+  font-size: 12.5px;
+  line-height: 1.66;
+  white-space: pre;
+  overflow-x: auto;
+  tab-size: 2;
+}
+
+/* ============================================================================
+ * 5 Distinct Reply Styles (Auto-Classified by Role & Structure)
+ * ============================================================================ */
+
+/* Style 1: Casual / Short Conversational Reply — compact liquid-glass pill */
+.ac-msg.agent .ac-msg-bubble.ac-reply-style-casual {
+  max-width: min(560px, 88%);
+  padding: 13px 18px;
+  border-radius: 20px;
+  border-top-left-radius: 6px;
+  background: linear-gradient(
+    165deg,
+    color-mix(in srgb, var(--ios-surface) 98%, #ffffff) 0%,
+    color-mix(in srgb, var(--ios-surface-low) 36%, var(--ios-surface)) 100%
+  );
+}
+
+.ac-msg-bubble.ac-reply-style-casual .ac-msg-text {
+  font-size: 14.5px;
+  line-height: 1.76;
+}
+
+.ac-msg-bubble.ac-reply-style-casual .ac-msg-text p {
+  margin: 0 0 11px;
+}
+
+.ac-msg-bubble.ac-reply-style-casual .ac-msg-text p:last-child {
+  margin-bottom: 0;
+}
+
+/* Style 2: Engineering / Code / Diagnostics — cool slate-blue technical workbench card */
+.ac-msg.agent .ac-msg-bubble.ac-reply-style-code {
+  min-width: min(440px, 100%);
+  max-width: min(840px, 95%);
+  padding: 16px 20px;
+  border-radius: 16px;
+  border-top-left-radius: 6px;
+  border-left: 3px solid color-mix(in srgb, var(--teal) 72%, var(--accent));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--teal) 2.5%, var(--ios-surface)) 0%,
+    var(--ios-surface) 100%
+  );
+}
+
+.ac-msg-bubble.ac-reply-style-code .ac-msg-text {
+  font-size: 14px;
+  line-height: 1.75;
+}
+
+/* Style 3: Structured Report / Plan / Table — porcelain editorial document card */
+.ac-msg.agent .ac-msg-bubble.ac-reply-style-report {
+  min-width: min(420px, 100%);
+  max-width: min(800px, 94%);
+  padding: 18px 22px;
+  border-radius: 18px;
+  border-top-left-radius: 6px;
+  border-top: 2px solid color-mix(in srgb, var(--indigo) 36%, var(--ios-divider));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--indigo) 2.2%, var(--ios-surface)) 0%,
+    var(--ios-surface) 28%
+  );
+}
+
+.ac-msg-bubble.ac-reply-style-report .ac-msg-text {
+  font-size: 14.5px;
+  line-height: 1.82;
+}
+
+.ac-msg-bubble.ac-reply-style-report .ac-msg-text p {
+  margin: 0 0 14px;
+}
+
+.ac-msg-bubble.ac-reply-style-report .ac-msg-text p:last-child {
+  margin-bottom: 0;
+}
+
+/* Style 4: Creative / Copywriting / Literary — warm serif-blended editorial paper card */
+.ac-msg.agent .ac-msg-bubble.ac-reply-style-creative {
+  max-width: min(700px, 90%);
+  padding: 20px 24px;
+  border-radius: 20px;
+  border-top-left-radius: 6px;
+  border-left: 3px solid color-mix(in srgb, #d97706 48%, var(--indigo));
+  background: linear-gradient(
+    165deg,
+    color-mix(in srgb, #f59e0b 4%, var(--ios-surface)) 0%,
+    color-mix(in srgb, var(--indigo) 2.5%, var(--ios-surface)) 100%
+  );
+}
+
+.ac-msg-bubble.ac-reply-style-creative .ac-msg-text {
+  font-size: 15px;
+  line-height: 1.92;
+  letter-spacing: 0.02em;
+}
+
+.ac-msg-bubble.ac-reply-style-creative .ac-md-h,
+.ac-msg-bubble.ac-reply-style-creative .ac-md-quote {
+  font-family: var(--ac-font-editorial);
+}
+
+.ac-msg-bubble.ac-reply-style-creative .ac-msg-text p {
+  margin: 0 0 16px;
+}
+
+.ac-msg-bubble.ac-reply-style-creative .ac-msg-text p:last-child {
+  margin-bottom: 0;
+}
+
+/* Style 5: Alert / Error / Pending Approval — semantic tinted glass card */
+.ac-msg.agent .ac-msg-bubble.ac-reply-style-alert.is-tone-danger {
+  max-width: min(680px, 90%);
+  padding: 14px 18px;
+  border-left: 3px solid var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--ios-divider));
+  background: color-mix(in srgb, var(--danger) 4.5%, var(--ios-surface));
+}
+
+.ac-msg.agent .ac-msg-bubble.ac-reply-style-alert.is-tone-warn {
+  max-width: min(720px, 92%);
+  padding: 15px 18px;
+  border-left: 3px solid var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 34%, var(--ios-divider));
+  background: color-mix(in srgb, var(--warn) 5%, var(--ios-surface));
+}
+
+[data-theme="dark"] .ac-msg.agent .ac-msg-bubble.ac-reply-style-casual {
+  background: linear-gradient(
+    165deg,
+    color-mix(in srgb, var(--ios-surface) 96%, #ffffff) 0%,
+    var(--ios-surface) 100%
+  );
+}
+
+[data-theme="dark"] .ac-code-block {
+  border-color: rgba(255, 255, 255, 0.11);
+  background: #0b101b;
+}
+
+[data-theme="dark"] .ac-md-table-wrap {
+  background: color-mix(in srgb, var(--ios-surface-low) 90%, transparent);
+}
