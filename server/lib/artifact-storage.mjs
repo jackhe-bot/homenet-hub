@@ -5,15 +5,22 @@ import { isValidHttpUrl } from '../http-utils.mjs';
 
 export const DEFAULT_ARTIFACT_RULES = Object.freeze({
   defaultTargetId: 'target-local-default',
-  pathTemplate: '{room}/{YYYY-MM-DD}/{title}-{shortId}.{ext}',
+  pathTemplate: '{role}/{room}/{YYYY-MM-DD}/{title}-{shortId}.{ext}',
   autoArchiveGenerated: true,
   autoArchiveUploads: true,
   keepLocalMirror: true,
+  retentionEnabled: true,
+  retentionDays: 30,
+  retentionProtectPinned: true,
+  retentionDeleteMode: 'file_and_record', // 'file_and_record' | 'file_only'
+  retentionLastRunAt: '',
+  retentionLastSummary: null,
 });
 
 export const VALID_PROTOCOLS = new Set(['local', 'webdav', 's3', 'http']);
-export const VALID_ARTIFACT_CATEGORIES = new Set(['image', 'file', 'report', 'code', 'config']);
+export const VALID_ARTIFACT_CATEGORIES = new Set(['image', 'file', 'report', 'code', 'config', 'html']);
 export const VALID_ARTIFACT_SOURCES = new Set(['upload', 'generated']);
+export const VALID_RETENTION_DELETE_MODES = new Set(['file_and_record', 'file_only']);
 export const MAX_UPLOAD_BYTES = 12 * 1024 * 1024; // 12 MB
 export const MAX_MULTIMODAL_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB
 export const MAX_TEXT_EXCERPT_CHARS = 8000;
@@ -127,6 +134,9 @@ export function extractExtFromFilename(filename = '') {
 export function renderArtifactPath(
   template = DEFAULT_ARTIFACT_RULES.pathTemplate,
   {
+    role = '',
+    roleName = '',
+    roleId = '',
     room = 'global',
     type = 'file',
     category = '',
@@ -141,6 +151,8 @@ export function renderArtifactPath(
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const dd = String(d.getDate()).padStart(2, '0');
   const ymd = `${yyyy}-${mm}-${dd}`;
+  const rawRole = String(role || roleName || roleId || '').trim();
+  const safeRole = sanitizePathSegment(rawRole, 'general', 28);
   const safeRoom = sanitizePathSegment(room, 'global', 36);
   const safeType = sanitizePathSegment(category || type, 'file', 24).toLowerCase();
   const safeTitle = sanitizePathSegment(title, 'artifact', 48);
@@ -153,6 +165,7 @@ export function renderArtifactPath(
 
   const tpl = String(template || DEFAULT_ARTIFACT_RULES.pathTemplate).trim() || DEFAULT_ARTIFACT_RULES.pathTemplate;
   const replaced = tpl
+    .replace(/\{role\}/gi, safeRole)
     .replace(/\{room\}/gi, safeRoom)
     .replace(/\{type\}/gi, safeType)
     .replace(/\{category\}/gi, safeType)
@@ -186,13 +199,14 @@ export function renderArtifactPath(
   }
 
   if (safeSegments.length === 0) {
-    return `${safeRoom}/${ymd}/${safeTitle}-${safeShortId}.${safeExt}`;
+    return `${safeRole}/${safeRoom}/${ymd}/${safeTitle}-${safeShortId}.${safeExt}`;
   }
   return safeSegments.join('/');
 }
 
 export function previewArtifactPathTemplate(template = DEFAULT_ARTIFACT_RULES.pathTemplate, sample = {}) {
   return renderArtifactPath(template, {
+    role: sample.role || sample.roleName || sample.roleId || '开发员',
     room: sample.room || '家庭网络中枢协作室',
     type: sample.type || 'report',
     title: sample.title || '巡检分析报告',
@@ -293,6 +307,7 @@ export function inferArtifactCategory({ mimeType = '', ext = '', source = 'uploa
   const lowerMime = String(mimeType || '').trim().toLowerCase().split(';')[0];
   const lowerExt = sanitizeExt(ext, '');
   if (lowerMime.startsWith('image/')) return 'image';
+  if (lowerExt === 'html' || lowerExt === 'htm' || lowerMime === 'text/html') return 'html';
   if (CONFIG_EXTENSIONS.has(lowerExt) || lowerMime === 'application/json') return 'config';
   if (CODE_EXTENSIONS.has(lowerExt)) return 'code';
   if (lowerExt === 'md' || lowerExt === 'markdown') {
@@ -369,6 +384,38 @@ export function resolveSafeLocalPath(rootDir, storagePath) {
   return { rootDir: resolvedRoot, absolutePath: resolvedTarget, storagePath: normalizedRel };
 }
 
+export async function pruneEmptyParentDirs(filePath, stopRootDir) {
+  const rawFile = String(filePath || '').trim();
+  const rawStop = String(stopRootDir || '').trim();
+  if (!rawFile || !rawStop) return 0;
+
+  const resolvedStop = path.resolve(rawStop);
+  let cur = path.dirname(path.resolve(rawFile));
+  let removed = 0;
+
+  for (let depth = 0; depth < 32; depth++) {
+    const rel = path.relative(resolvedStop, cur);
+    if (!rel || rel === '.' || rel.startsWith('..') || path.isAbsolute(rel)) {
+      break;
+    }
+    try {
+      const entries = await fs.readdir(cur);
+      if (entries.length > 0) break;
+      await fs.rmdir(cur);
+      removed += 1;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') {
+        break;
+      }
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+
+  return removed;
+}
+
 // =============================================================================
 // Protocol 1: Local Disk Adapter
 // =============================================================================
@@ -424,9 +471,13 @@ function createLocalAdapter(config = {}, { defaultRootDir } = {}) {
       if (!targetPath) return { deleted: false };
       try {
         await fs.unlink(targetPath);
+        await pruneEmptyParentDirs(targetPath, rootDir);
         return { deleted: true };
       } catch (err) {
-        if (err?.code === 'ENOENT') return { deleted: false };
+        if (err?.code === 'ENOENT') {
+          await pruneEmptyParentDirs(targetPath, rootDir);
+          return { deleted: false };
+        }
         throw makeStorageError(500, `删除本地产物失败：${err?.message || err}`);
       }
     },

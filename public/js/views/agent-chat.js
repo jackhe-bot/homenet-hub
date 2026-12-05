@@ -67,6 +67,8 @@ const AC_ICONS = Object.freeze({
   cloud: `<svg class="ac-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/><path d="M9.5 14.5h5"/></svg>`,
   network: `<svg class="ac-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="5.5" rx="1.4"/><rect x="2.5" y="16" width="6" height="5.5" rx="1.4"/><rect x="15.5" y="16" width="6" height="5.5" rx="1.4"/><path d="M12 8v4"/><path d="M5.5 16v-2a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v2"/></svg>`,
   plug: `<svg class="ac-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v4a6 6 0 0 1-12 0V8Z"/></svg>`,
+  gitlab: `<svg class="ac-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 13.29-3.33-10a.42.42 0 0 0-.14-.18.38.38 0 0 0-.22-.11.39.39 0 0 0-.23.07.42.42 0 0 0-.14.18l-2.26 6.67H8.32L6.1 3.26a.42.42 0 0 0-.1-.18.38.38 0 0 0-.26-.08.39.39 0 0 0-.23.07.42.42 0 0 0-.14.18L2 13.29a.74.74 0 0 0 .27.83L12 21l9.69-6.88a.71.71 0 0 0 .31-.83Z"/></svg>`,
+  github: `<svg class="ac-ico" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>`,
 });
 
 const TONE_CLASS = {
@@ -1027,6 +1029,29 @@ const htmlPreviewRegistry = new Map();
 const htmlPreviewCollapsedKeys = new Set();
 const htmlPreviewViewportMode = new Map(); // key -> 'desktop' | 'mobile'
 
+function closeMinimalHtmlTags(rawHtml) {
+  let doc = String(rawHtml || '').trim();
+  if (!doc) return '';
+  // Strip any incomplete trailing tag cut off mid-token
+  doc = doc.replace(/<[^>]*$/, '');
+  const openScripts = (doc.match(/<script[\s>]/gi) || []).length;
+  const closeScripts = (doc.match(/<\/script>/gi) || []).length;
+  if (openScripts > closeScripts) doc += '\n</script>';
+  const openStyles = (doc.match(/<style[\s>]/gi) || []).length;
+  const closeStyles = (doc.match(/<\/style>/gi) || []).length;
+  if (openStyles > closeStyles) doc += '\n</style>';
+  const hasFullDoc = /<!doctype\s+html|<html[\s>]/i.test(doc);
+  if (hasFullDoc) {
+    if (/<head[\s>]/i.test(doc) && !/<\/head>/i.test(doc) && !/<body[\s>]/i.test(doc)) {
+      doc += '\n</head><body>';
+    }
+    if (!/<\/body>/i.test(doc)) doc += '\n</body>';
+    if (!/<\/html>/i.test(doc)) doc += '\n</html>';
+    return doc;
+  }
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;box-sizing:border-box;background:#fff;color:#0f172a;}</style></head><body>${doc}</body></html>`;
+}
+
 function extractPreviewableHtmlBlocks(rawMarkdown) {
   const src = String(rawMarkdown || '').replace(/\r\n?/g, '\n');
   if (!src.includes('```')) return [];
@@ -1069,45 +1094,173 @@ function extractPreviewableHtmlBlocks(rawMarkdown) {
       title,
       htmlDoc,
       preferMobile,
+      truncated: false,
     });
     if (results.length >= 2) break;
   }
+
+  // Fallback for legacy/truncated responses with an unclosed ```html fence
+  if (!results.length) {
+    const unclosedMatch = src.match(/```(?:html|htm)\s*\n([\s\S]+)$/i);
+    if (unclosedMatch && unclosedMatch[1]) {
+      const body = String(unclosedMatch[1]).trim();
+      if (
+        body.length >= 120 &&
+        /(?:<!doctype\s+html|<html[\s>]|<style[\s>])/i.test(body)
+      ) {
+        let title = 'HTML 页面预览';
+        const titleMatch = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+        if (titleMatch && titleMatch[1]) {
+          const cleanTitle = titleMatch[1].replace(/\s+/g, ' ').trim().slice(0, 64);
+          if (cleanTitle) title = cleanTitle;
+        }
+        const htmlDoc = closeMinimalHtmlTags(body);
+        const preferMobile = /(?:移动端|手机端|mobile|max-width:\s*(?:3\d\d|4[0-8]\d)px|iphone|app\s*前端)/i.test(
+          `${title}\n${body.slice(0, 1800)}`
+        );
+        results.push({
+          lang: 'html',
+          title,
+          htmlDoc,
+          preferMobile,
+          truncated: true,
+        });
+      }
+    }
+  }
+
   return results;
 }
 
-function renderHtmlPreviewCardsHtml(msgId, rawMarkdown) {
-  const blocks = extractPreviewableHtmlBlocks(rawMarkdown);
-  if (!blocks.length) return '';
-  return blocks
-    .map((blk, idx) => {
+async function ensureHtmlPreviewDoc(entry) {
+  if (!entry) return '';
+  if (entry.htmlDoc) return entry.htmlDoc;
+  if (!entry.previewUrl) return '';
+  if (!entry._fetchPromise) {
+    entry._fetchPromise = fetch(entry.previewUrl, { credentials: 'same-origin' })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.text();
+      })
+      .then((text) => {
+        entry.htmlDoc = text;
+        return text;
+      })
+      .catch((err) => {
+        entry._fetchPromise = null;
+        throw err;
+      });
+  }
+  return entry._fetchPromise;
+}
+
+function renderHtmlPreviewCardsHtml(msgId, rawMarkdown, htmlArtifacts = []) {
+  const hasFileArtifacts = Array.isArray(htmlArtifacts) && htmlArtifacts.length > 0;
+  const items = hasFileArtifacts
+    ? htmlArtifacts
+        .filter((art) => art && (art.previewUrl || art.id))
+        .map((art, idx) => {
+          const artId = String(art.id || '').trim();
+          const rawUrl =
+            String(art.previewUrl || '').trim() ||
+            (artId ? `/api/agent-chat/artifacts/${encodeURIComponent(artId)}/content` : '');
+          const previewUrl = safeUrl(rawUrl, { allowRelative: true });
+          const title = String(art.title || art.filename || 'HTML 页面预览').trim() || 'HTML 页面预览';
+          const filename = String(art.filename || `preview-${idx + 1}.html`).trim() || `preview-${idx + 1}.html`;
+          return {
+            artifactId: artId,
+            previewUrl,
+            title,
+            filename,
+            sizeBytes: Number(art.sizeBytes || 0) || 0,
+            preferMobile: Boolean(art.preferMobile),
+            truncated: Boolean(art.truncated),
+            htmlDoc: '',
+          };
+        })
+        .filter((item) => item.previewUrl)
+    : extractPreviewableHtmlBlocks(rawMarkdown).map((blk, idx) => ({
+        artifactId: '',
+        previewUrl: '',
+        title: blk.title,
+        filename: `preview-${idx + 1}.html`,
+        sizeBytes: 0,
+        preferMobile: Boolean(blk.preferMobile),
+        truncated: Boolean(blk.truncated),
+        htmlDoc: blk.htmlDoc,
+      }));
+
+  if (!items.length) return '';
+
+  return items
+    .map((item, idx) => {
       const key = `${msgId || 'msg'}:${idx}`;
-      htmlPreviewRegistry.set(key, { htmlDoc: blk.htmlDoc, title: blk.title });
-      const mode = htmlPreviewViewportMode.get(key) || (blk.preferMobile ? 'mobile' : 'desktop');
+      const prev = htmlPreviewRegistry.get(key);
+      const cachedDoc =
+        item.htmlDoc ||
+        (prev && item.previewUrl && prev.previewUrl === item.previewUrl && prev.htmlDoc ? prev.htmlDoc : '');
+      const regEntry = {
+        artifactId: item.artifactId,
+        previewUrl: item.previewUrl,
+        title: item.title,
+        filename: item.filename,
+        truncated: item.truncated,
+        htmlDoc: cachedDoc,
+        _fetchPromise: prev && item.previewUrl && prev.previewUrl === item.previewUrl ? prev._fetchPromise || null : null,
+      };
+      htmlPreviewRegistry.set(key, regEntry);
+
+      const mode = htmlPreviewViewportMode.get(key) || (item.preferMobile ? 'mobile' : 'desktop');
       const collapsed = htmlPreviewCollapsedKeys.has(key);
+      const downloadUrl = item.previewUrl
+        ? `${item.previewUrl}${item.previewUrl.includes('?') ? '&' : '?'}download=1`
+        : '';
+      const needsLoad = Boolean(item.previewUrl && !cachedDoc);
+
       return `
         <div class="ac-html-preview-card ${collapsed ? 'is-collapsed' : ''}" data-html-preview-card="${esc(key)}">
           <div class="ac-html-preview-bar">
             <div class="ac-html-preview-left">
               <span class="ac-code-dots" aria-hidden="true"><i></i><i></i><i></i></span>
               <span class="ac-html-preview-badge">实时预览</span>
-              <span class="ac-html-preview-title" title="${esc(blk.title)}">${esc(blk.title)}</span>
+              ${
+                item.truncated
+                  ? `<span class="ac-html-trunc-badge" title="原始回复触及长度上限已截断，页面尾部内容可能不完整">已截断</span>`
+                  : ''
+              }
+              <span class="ac-html-preview-title" title="${esc(item.title)}">${esc(item.title)}</span>
             </div>
             <div class="ac-html-preview-actions">
               <div class="ac-html-vp-seg" role="group" aria-label="预览视口">
                 <button type="button" class="ac-html-vp-btn ${mode === 'desktop' ? 'active' : ''}" data-html-vp="${esc(key)}" data-vp-mode="desktop" title="桌面宽屏预览">桌面</button>
                 <button type="button" class="ac-html-vp-btn ${mode === 'mobile' ? 'active' : ''}" data-html-vp="${esc(key)}" data-vp-mode="mobile" title="手机端 390px 预览">手机</button>
               </div>
+              ${
+                downloadUrl
+                  ? `<a class="ac-html-act-btn ac-html-dl-btn" href="${esc(downloadUrl)}" download="${esc(item.filename)}" title="下载 HTML 文件">⬇ 下载 HTML</a>`
+                  : ''
+              }
               <button type="button" class="ac-html-act-btn" data-html-copy="${esc(key)}" title="复制 HTML 源码">复制源码</button>
               <button type="button" class="ac-html-act-btn" data-html-fullscreen="${esc(key)}" title="全屏交互预览">⤢ 全屏</button>
               <button type="button" class="ac-html-act-btn" data-html-newtab="${esc(key)}" title="在新标签页打开">↗ 新标签</button>
               <button type="button" class="ac-html-act-btn" data-html-collapse="${esc(key)}">${collapsed ? '展开' : '收起'}</button>
             </div>
           </div>
+          ${
+            item.truncated
+              ? `<div class="ac-html-trunc-note">原始输出因长度上限在末尾截断，已自动补全闭合标签进行预览，页面尾部内容可能不完整。</div>`
+              : ''
+          }
           <div class="ac-html-preview-stage is-${mode}" data-html-stage="${esc(key)}">
+            ${
+              needsLoad
+                ? `<div class="ac-html-loading" data-html-loading="${esc(key)}"><span class="ac-html-loading-spinner" aria-hidden="true"></span><span>正在加载 HTML 预览…</span></div>`
+                : ''
+            }
             <iframe
               class="ac-html-preview-frame"
               data-html-frame="${esc(key)}"
-              title="${esc(blk.title)}"
+              title="${esc(item.title)}"
               sandbox="allow-scripts allow-forms allow-modals allow-popups"
               referrerpolicy="no-referrer"
             ></iframe>
@@ -1118,10 +1271,21 @@ function renderHtmlPreviewCardsHtml(msgId, rawMarkdown) {
     .join('');
 }
 
+function openHtmlDocInNewTab(htmlDoc) {
+  if (!htmlDoc) return;
+  const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  window.open(url, '_blank', 'noopener,noreferrer');
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
 function openHtmlPreviewFullscreen(key) {
   const entry = htmlPreviewRegistry.get(key);
   if (!entry) return;
   document.getElementById('acHtmlPreviewModal')?.remove();
+  const downloadUrl = entry.previewUrl
+    ? `${entry.previewUrl}${entry.previewUrl.includes('?') ? '&' : '?'}download=1`
+    : '';
   const modal = document.createElement('div');
   modal.id = 'acHtmlPreviewModal';
   modal.className = 'ac-html-fs-backdrop';
@@ -1131,14 +1295,29 @@ function openHtmlPreviewFullscreen(key) {
         <div class="ac-html-preview-left">
           <span class="ac-code-dots" aria-hidden="true"><i></i><i></i><i></i></span>
           <span class="ac-html-preview-badge">全屏预览</span>
+          ${
+            entry.truncated
+              ? `<span class="ac-html-trunc-badge" title="原始回复触及长度上限已截断，页面尾部内容可能不完整">已截断</span>`
+              : ''
+          }
           <span class="ac-html-preview-title">${esc(entry.title)}</span>
         </div>
         <div class="ac-html-preview-actions">
+          ${
+            downloadUrl
+              ? `<a class="ac-html-act-btn ac-html-dl-btn" href="${esc(downloadUrl)}" download="${esc(entry.filename || 'preview.html')}">⬇ 下载 HTML</a>`
+              : ''
+          }
           <button type="button" class="ac-html-act-btn" id="acHtmlFsNewTab">↗ 新标签打开</button>
           <button type="button" class="ac-html-act-btn is-close" id="acHtmlFsClose">✕ 关闭</button>
         </div>
       </div>
       <div class="ac-html-fs-body">
+        ${
+          !entry.htmlDoc && entry.previewUrl
+            ? `<div class="ac-html-loading" id="acHtmlFsLoading"><span class="ac-html-loading-spinner" aria-hidden="true"></span><span>正在加载 HTML 预览…</span></div>`
+            : ''
+        }
         <iframe
           class="ac-html-fs-frame"
           sandbox="allow-scripts allow-forms allow-modals allow-popups"
@@ -1150,7 +1329,21 @@ function openHtmlPreviewFullscreen(key) {
   `;
   document.body.appendChild(modal);
   const frame = modal.querySelector('.ac-html-fs-frame');
-  if (frame) frame.srcdoc = entry.htmlDoc;
+  if (entry.htmlDoc) {
+    if (frame) frame.srcdoc = entry.htmlDoc;
+  } else if (entry.previewUrl) {
+    ensureHtmlPreviewDoc(entry)
+      .then((text) => {
+        if (!modal.isConnected) return;
+        modal.querySelector('#acHtmlFsLoading')?.remove();
+        if (frame) frame.srcdoc = text;
+      })
+      .catch(() => {
+        if (!modal.isConnected) return;
+        const l = modal.querySelector('#acHtmlFsLoading');
+        if (l) l.textContent = 'HTML 预览加载失败，请重试或直接下载文件';
+      });
+  }
   const close = () => {
     document.removeEventListener('keydown', onKey, true);
     modal.remove();
@@ -1163,11 +1356,17 @@ function openHtmlPreviewFullscreen(key) {
     if (ev.target === modal) close();
   });
   modal.querySelector('#acHtmlFsClose')?.addEventListener('click', close);
-  modal.querySelector('#acHtmlFsNewTab')?.addEventListener('click', () => {
-    const blob = new Blob([entry.htmlDoc], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    window.open(url, '_blank', 'noopener,noreferrer');
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  modal.querySelector('#acHtmlFsNewTab')?.addEventListener('click', async () => {
+    if (entry.htmlDoc) {
+      openHtmlDocInNewTab(entry.htmlDoc);
+      return;
+    }
+    try {
+      const doc = await ensureHtmlPreviewDoc(entry);
+      if (doc) openHtmlDocInNewTab(doc);
+    } catch {
+      toast('加载 HTML 源码失败，请稍后重试', 'warn');
+    }
   });
 }
 
@@ -1177,9 +1376,30 @@ function hydrateHtmlPreviewCards(scopeEl) {
     const key = frame.getAttribute('data-html-frame') || '';
     const entry = htmlPreviewRegistry.get(key);
     if (!entry) return;
-    if (frame.dataset.hydratedKey !== key) {
-      frame.dataset.hydratedKey = key;
-      frame.srcdoc = entry.htmlDoc;
+    const card = frame.closest('[data-html-preview-card]');
+    if (entry.htmlDoc) {
+      if (frame.dataset.hydratedKey !== key) {
+        frame.dataset.hydratedKey = key;
+        frame.srcdoc = entry.htmlDoc;
+      }
+      card?.querySelector('[data-html-loading]')?.remove();
+    } else if (entry.previewUrl && frame.dataset.fetchingKey !== key) {
+      frame.dataset.fetchingKey = key;
+      ensureHtmlPreviewDoc(entry)
+        .then((text) => {
+          if (!frame.isConnected) return;
+          frame.dataset.hydratedKey = key;
+          frame.srcdoc = text;
+          card?.querySelector('[data-html-loading]')?.remove();
+        })
+        .catch(() => {
+          if (!frame.isConnected) return;
+          frame.dataset.fetchingKey = '';
+          const loader = card?.querySelector('[data-html-loading]');
+          if (loader) {
+            loader.textContent = 'HTML 预览加载失败，请点击「下载 HTML」或刷新重试';
+          }
+        });
     }
   });
 
@@ -1207,14 +1427,16 @@ function hydrateHtmlPreviewCards(scopeEl) {
     btn.dataset.htmlBound = '1';
     btn.addEventListener('click', async () => {
       const entry = htmlPreviewRegistry.get(btn.getAttribute('data-html-copy') || '');
-      if (!entry?.htmlDoc) return;
+      if (!entry) return;
       try {
-        await navigator.clipboard.writeText(entry.htmlDoc);
+        const htmlDoc = entry.htmlDoc || (await ensureHtmlPreviewDoc(entry));
+        if (!htmlDoc) return;
+        await navigator.clipboard.writeText(htmlDoc);
         const orig = btn.textContent;
         btn.textContent = '已复制 ✓';
         setTimeout(() => { btn.textContent = orig; }, 1600);
       } catch {
-        toast('复制失败，请手动在「新标签」中查看源码', 'warn');
+        toast('复制失败，请手动在「新标签」或「下载 HTML」中查看源码', 'warn');
       }
     });
   });
@@ -1230,13 +1452,19 @@ function hydrateHtmlPreviewCards(scopeEl) {
   scopeEl.querySelectorAll('[data-html-newtab]').forEach((btn) => {
     if (btn.dataset.htmlBound) return;
     btn.dataset.htmlBound = '1';
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const entry = htmlPreviewRegistry.get(btn.getAttribute('data-html-newtab') || '');
       if (!entry) return;
-      const blob = new Blob([entry.htmlDoc], { type: 'text/html;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      window.open(url, '_blank', 'noopener,noreferrer');
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      if (entry.htmlDoc) {
+        openHtmlDocInNewTab(entry.htmlDoc);
+        return;
+      }
+      try {
+        const htmlDoc = await ensureHtmlPreviewDoc(entry);
+        if (htmlDoc) openHtmlDocInNewTab(htmlDoc);
+      } catch {
+        toast('加载 HTML 源码失败，请稍后重试', 'warn');
+      }
     });
   });
 
@@ -1491,22 +1719,117 @@ export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
   return out || '<p></p>';
 }
 
+const ASSISTANT_SESSION_GROUP_ID = ASSISTANT_ROOM_ID;
+
+const BUILTIN_SLASH_COMMANDS = Object.freeze([
+  { id: 'cmd-btw', command: '/btw', title: '临时旁白快问', description: '右下角弹出独立小窗追问，只读继承上下文，不污染主会话', argsHint: '[问题]' },
+  { id: 'cmd-clear', command: '/clear', title: '清空上下文并折叠', description: '插入上下文分割线，丢弃旧上下文并默认折叠上方对话', argsHint: '' },
+  { id: 'cmd-new', command: '/new', title: '新建空白会话', description: '助手/私聊保留旧会话并新建空白对话；频道开启新话题段', argsHint: '[标题]' },
+  { id: 'cmd-compact', command: '/compact', title: '压缩当前上下文', description: '提炼上下文摘要，释放 Token 预算', argsHint: '' },
+  { id: 'cmd-stop', command: '/stop', title: '停止当前生成', description: '中止当前会话中正在运行的全部 AI 任务', argsHint: '' },
+  { id: 'cmd-help', command: '/help', title: '快捷指令说明', description: '查看全部内置指令与常用操作技巧', argsHint: '' },
+]);
+
+function editDistance(a, b) {
+  const s = String(a || '').toLowerCase();
+  const t = String(b || '').toLowerCase();
+  const m = s.length;
+  const n = t.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i += 1) dp[i][0] = i;
+  for (let j = 0; j <= n; j += 1) dp[0][j] = j;
+  for (let i = 1; i <= m; i += 1) {
+    for (let j = 1; j <= n; j += 1) {
+      const cost = s[i - 1] === t[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && s[i - 1] === t[j - 2] && s[i - 2] === t[j - 1]) {
+        dp[i][j] = Math.min(dp[i][j], dp[i - 2][j - 2] + 1);
+      }
+    }
+  }
+  return dp[m][n];
+}
+
+function highlightSearchSnippet(snippet, query) {
+  const raw = String(snippet || '');
+  const q = String(query || '').trim();
+  if (!raw) return '';
+  if (!q) return esc(raw);
+  const terms = q
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+    .slice(0, 6);
+  if (!terms.length) return esc(raw);
+  const pattern = new RegExp(
+    `(${terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`,
+    'gi'
+  );
+  let out = '';
+  let lastIdx = 0;
+  for (const m of raw.matchAll(pattern)) {
+    const idx = m.index ?? 0;
+    if (idx > lastIdx) out += esc(raw.slice(lastIdx, idx));
+    out += `<mark class="ac-search-mark">${esc(m[0])}</mark>`;
+    lastIdx = idx + m[0].length;
+  }
+  if (lastIdx < raw.length) out += esc(raw.slice(lastIdx));
+  return out;
+}
+
 export function normalizeRoomContract(rawRoom) {
   if (!rawRoom || typeof rawRoom !== 'object') return null;
-  const isAsst = rawRoom.id === ASSISTANT_ROOM_ID || rawRoom.kind === 'assistant';
-  const isDm = !isAsst && (rawRoom.kind === 'dm' || String(rawRoom.id || '').startsWith('room-dm-'));
+  const rawSg = String(rawRoom.sessionGroupId || '').trim();
+  const isAsst =
+    rawRoom.id === ASSISTANT_ROOM_ID ||
+    rawRoom.kind === 'assistant' ||
+    rawSg === ASSISTANT_SESSION_GROUP_ID;
+  const isDm =
+    !isAsst &&
+    (rawRoom.kind === 'dm' ||
+      String(rawRoom.id || '').startsWith('room-dm-') ||
+      rawSg.startsWith('room-dm-'));
+  const dmRoleId = isDm
+    ? String(
+        rawRoom.dmRoleId ||
+          rawRoom.targetRoleId ||
+          rawRoom.defaultRoleId ||
+          (rawSg.startsWith('room-dm-') ? rawSg.slice('room-dm-'.length) : '') ||
+          (Array.isArray(rawRoom.members) && rawRoom.members.length === 1 ? rawRoom.members[0] : '') ||
+          (Array.isArray(rawRoom.memberRoleIds) && rawRoom.memberRoleIds.length === 1
+            ? rawRoom.memberRoleIds[0]
+            : '') ||
+          (String(rawRoom.id || '').startsWith('room-dm-')
+            ? String(rawRoom.id).slice('room-dm-'.length).split('--')[0].split('-sess-')[0]
+            : '')
+      ).trim()
+    : String(rawRoom.dmRoleId || '').trim();
+  const sessionGroupId =
+    rawSg ||
+    (isAsst ? ASSISTANT_SESSION_GROUP_ID : isDm && dmRoleId ? `room-dm-${dmRoleId}` : '');
+  const members = Array.isArray(rawRoom.members)
+    ? rawRoom.members
+    : Array.isArray(rawRoom.memberRoleIds)
+      ? rawRoom.memberRoleIds
+      : isAsst
+        ? ['chief']
+        : isDm && dmRoleId
+          ? [dmRoleId]
+          : [];
   return {
     ...rawRoom,
     kind: isAsst ? 'assistant' : isDm ? 'dm' : 'channel',
     origin: rawRoom.origin || (isAsst ? 'system' : isDm ? 'dm' : 'manual'),
+    sessionGroupId,
+    ...(dmRoleId ? { dmRoleId } : {}),
     archived: Boolean(rawRoom.archived),
     pinned: Boolean(rawRoom.pinned),
+    messageCount: Math.max(0, Number(rawRoom.messageCount ?? 0)),
+    lastMessagePreview: String(rawRoom.lastMessagePreview || ''),
     unreadCount: Math.max(0, Number(rawRoom.unreadCount || 0)),
-    members: Array.isArray(rawRoom.members)
-      ? rawRoom.members
-      : Array.isArray(rawRoom.memberRoleIds)
-        ? rawRoom.memberRoleIds
-        : [],
+    members,
   };
 }
 
@@ -1522,6 +1845,7 @@ export function normalizeRoomsList(rawRooms = []) {
       topic: '1v1 个人常驻助理 · 与 Panel 右侧悬浮栏互通，复杂任务自动拉起 #频道 多角色协同',
       kind: 'assistant',
       origin: 'system',
+      sessionGroupId: ASSISTANT_SESSION_GROUP_ID,
       archived: false,
       pinned: true,
       members: ['chief'],
@@ -1960,10 +2284,26 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let skillCandidates = [...customSkills];
   let openTraceIds = new Set();
   const expandedLongMsgIds = new Set();
+  const expandedSegmentIds = new Set();
   const DEFAULT_VISIBLE_HISTORY = 20;
   const EXPAND_HISTORY_STEP = 30;
   const visibleHistoryLimitByRoom = new Map();
   let isImeComposing = false;
+
+  // Multi-session switcher & Archive popover state (assistant & dm)
+  let sessionPopOpen = false;
+  let sessionPopTab = 'active'; // 'active' | 'archived'
+  let sessionPopFilter = '';
+  let sessionPopLoading = false;
+  let sessionPopData = { groupId: '', active: [], archived: [], sessions: [] };
+  let sessionActionBusy = false;
+  const lastActiveSessionByGroup = new Map();
+
+  // /btw floating side-chat widget state (strictly in-memory, wiped on close or room switch)
+  let btwOpen = false;
+  let btwMessages = [];
+  let btwBusy = false;
+  let btwDraft = '';
 
   // Inline rename states (channel header + spawned channel cards)
   let editingHeaderRoomId = '';
@@ -2284,6 +2624,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const meta = btn.getAttribute('data-long-meta') || '';
       btn.setAttribute('aria-expanded', String(willExpand));
       btn.textContent = willExpand ? '收起正文 ⌃' : `展开全文（${meta}）⌄`;
+      const bar = btn.closest('.ac-msg-collapse-bar');
+      if (bar) bar.classList.toggle('is-expanded', willExpand);
     }
     if (!willExpand && wrap) {
       const msgEl = wrap.closest('.ac-msg');
@@ -2298,15 +2640,29 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   }
 
-  function flashMessageInDom(targetMsgId) {
+  function flashMessageInDom(targetMsgId, { useJumpHighlight = false } = {}) {
     if (!targetMsgId) return;
     let el = hostEl.querySelector(`[data-msg-id="${CSS.escape(targetMsgId)}"]`);
     if (!el && activeRoomId && Array.isArray(messages) && messages.length > 0) {
       const idx = messages.findIndex((m) => m.id === targetMsgId);
       if (idx >= 0) {
+        let needsRerender = false;
+        // If message sits inside a collapsed /clear segment, auto-expand that segment
+        for (let i = idx + 1; i < messages.length; i += 1) {
+          if (messages[i]?.senderType === 'divider') {
+            if (!expandedSegmentIds.has(messages[i].id)) {
+              expandedSegmentIds.add(messages[i].id);
+              needsRerender = true;
+            }
+            break;
+          }
+        }
         const needed = messages.length - idx + 2;
         if (needed > getRoomVisibleHistoryLimit(activeRoomId)) {
           visibleHistoryLimitByRoom.set(activeRoomId, needed);
+          needsRerender = true;
+        }
+        if (needsRerender) {
           updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
           el = hostEl.querySelector(`[data-msg-id="${CSS.escape(targetMsgId)}"]`);
         }
@@ -2314,9 +2670,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      el.classList.remove('flash');
+      const cls = useJumpHighlight ? 'ac-msg-jump-highlight' : 'flash';
+      el.classList.remove('flash', 'ac-msg-jump-highlight');
       void el.offsetWidth;
-      el.classList.add('flash');
+      el.classList.add(cls);
+      if (useJumpHighlight) {
+        setTimeout(() => {
+          el.classList.remove('ac-msg-jump-highlight');
+        }, 2350);
+      }
     }
   }
 
@@ -2647,7 +3009,107 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     return hasOpenSelectInStream || Boolean(editingHeaderRoomId) || Boolean(editingSpawnCardKey);
   }
 
+  function getDmRoleIdFromRoom(room) {
+    if (!room || !isDmRoom(room)) return '';
+    const sg = String(room.sessionGroupId || '').trim();
+    return String(
+      room.dmRoleId ||
+        room.targetRoleId ||
+        room.defaultRoleId ||
+        (sg.startsWith('room-dm-') ? sg.slice('room-dm-'.length) : '') ||
+        (Array.isArray(room.members) && room.members.length === 1 ? room.members[0] : '') ||
+        (Array.isArray(room.memberRoleIds) && room.memberRoleIds.length === 1 ? room.memberRoleIds[0] : '') ||
+        (String(room.id || '').startsWith('room-dm-')
+          ? String(room.id).slice('room-dm-'.length).split('--')[0].split('-sess-')[0]
+          : '')
+    ).trim();
+  }
+
+  function getRoomSessionGroupId(room) {
+    if (!room) return '';
+    if (room.sessionGroupId) return String(room.sessionGroupId).trim();
+    if (isAssistantRoom(room) || room.id === ASSISTANT_ROOM_ID) return ASSISTANT_SESSION_GROUP_ID;
+    if (isDmRoom(room)) {
+      const rid = getDmRoleIdFromRoom(room);
+      return rid ? `room-dm-${rid}` : '';
+    }
+    return '';
+  }
+
+  function resetBtwState() {
+    btwOpen = false;
+    btwMessages = [];
+    btwBusy = false;
+    btwDraft = '';
+  }
+
+  function syncLeftRailEnhancements() {
+    if (destroyed || typeof document === 'undefined') return;
+    const chatCore = document.querySelector('.sidebar-chat-core');
+    if (chatCore) {
+      let searchBtn = document.getElementById('acSidebarSearchBtn');
+      if (!searchBtn) {
+        searchBtn = document.createElement('button');
+        searchBtn.type = 'button';
+        searchBtn.id = 'acSidebarSearchBtn';
+        searchBtn.className = 'ac-sb-search-trigger';
+        searchBtn.title = '搜索历史对话（含已归档会话）';
+        searchBtn.innerHTML = `${AC_ICONS.search}<span class="ac-sb-search-label">搜索历史对话…</span><kbd class="ac-sb-search-kbd">⌘K</kbd>`;
+        chatCore.insertBefore(searchBtn, chatCore.firstChild);
+      }
+      if (!searchBtn.dataset.acSearchBound) {
+        searchBtn.dataset.acSearchBound = '1';
+        searchBtn.addEventListener('click', () => {
+          openHistorySearchModal();
+        });
+      }
+    }
+
+    const curRoom = activeRoom();
+    const inAsstNow = pageMode === 'chat' && (isAssistantRoom(curRoom) || activeRoomId === ASSISTANT_ROOM_ID);
+    const inDmNow = pageMode === 'chat' && isDmRoom(curRoom);
+    const curDmRoleId = inDmNow ? getDmRoleIdFromRoom(curRoom) : '';
+
+    // Highlight 小黑助手 even when viewing a secondary/archived assistant session + show subtle active session count badge
+    const asstBtn = document.getElementById('navChatAssistantMain');
+    if (asstBtn) {
+      if (pageMode === 'chat') {
+        asstBtn.classList.toggle('active', inAsstNow);
+      }
+      const activeAsstCount = rooms.filter((r) => isAssistantRoom(r) && !r.archived).length;
+      let countBadge = asstBtn.querySelector('#acSidebarAsstSessCount');
+      if (activeAsstCount > 1) {
+        if (!countBadge) {
+          countBadge = document.createElement('span');
+          countBadge.id = 'acSidebarAsstSessCount';
+          countBadge.className = 'ac-sb-sess-count mono';
+          const col = asstBtn.querySelector('.chat-hero-col');
+          if (col) col.appendChild(countBadge);
+          else asstBtn.appendChild(countBadge);
+        }
+        countBadge.textContent = `${activeAsstCount} 会话`;
+        countBadge.title = `当前有 ${activeAsstCount} 个活跃小黑会话`;
+        countBadge.style.display = '';
+      } else if (countBadge) {
+        countBadge.style.display = 'none';
+      }
+    }
+
+    // Highlight matching 角色私聊 entry in Left Rail even when viewing a secondary or archived DM session
+    if (pageMode === 'chat' && inDmNow && curDmRoleId) {
+      document.querySelectorAll('.sidebar-dm-role-row').forEach((row) => {
+        const rid = row.getAttribute('data-dm-role-row') || '';
+        row.classList.toggle('active', rid === curDmRoleId);
+      });
+    }
+  }
+
   function broadcastChannelsSync(source = 'agent-chat') {
+    const curRoom = activeRoom();
+    if (curRoom && !curRoom.archived) {
+      const sg = getRoomSessionGroupId(curRoom);
+      if (sg) lastActiveSessionByGroup.set(sg, curRoom.id);
+    }
     if (ctx?.store) {
       ctx.store.set({
         channelsList: rooms,
@@ -2665,6 +3127,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         },
       })
     );
+    requestAnimationFrame(() => syncLeftRailEnhancements());
   }
 
   function syncRoomsFromSpawnedMessages(msgList = []) {
@@ -2837,14 +3300,29 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   }
 
-  async function selectChannelInPlace(targetRoomId, { jumpMsgId = '', focusComposer = false } = {}) {
+  async function selectChannelInPlace(
+    targetRoomId,
+    { jumpMsgId = '', focusComposer = false, roomObj = null, expandSegmentDividerId = '', useJumpHighlight = false } = {}
+  ) {
     if (!targetRoomId || pageMode !== 'chat') return;
+    if (roomObj && typeof roomObj === 'object') {
+      const normIncoming = normalizeRoomContract({ ...roomObj, id: targetRoomId });
+      if (normIncoming) {
+        const existingIdx = rooms.findIndex((r) => r.id === targetRoomId);
+        if (existingIdx >= 0) rooms[existingIdx] = { ...rooms[existingIdx], ...normIncoming };
+        else rooms = [...rooms, normIncoming];
+      }
+    }
     if (!rooms.some((r) => r.id === targetRoomId)) {
       try {
         const boot = await apiGet('/api/agent-chat/bootstrap');
         if (destroyed) return;
         if (Array.isArray(boot?.rooms)) {
-          rooms = normalizeRoomsList(boot.rooms);
+          const bootList = normalizeRoomsList(boot.rooms);
+          // Preserve any cached archived rooms that aren't in default bootstrap
+          const bootIds = new Set(bootList.map((r) => r.id));
+          const extraCached = rooms.filter((r) => !bootIds.has(r.id));
+          rooms = [...bootList, ...extraCached];
         }
       } catch {
         // ignore bootstrap refresh failure
@@ -2871,10 +3349,18 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       composerAttachments = [];
       mentionOpen = false;
       skillMenuOpen = false;
+      sessionPopOpen = false;
+      expandedSegmentIds.clear();
+      if (expandSegmentDividerId) expandedSegmentIds.add(expandSegmentDividerId);
+      resetBtwState();
       broadcastChannelsSync('agent-chat');
       await fetchRoomMessages({ silent: false, scrollBottom: !jumpMsgId, markRead: true });
       schedulePoll();
     } else {
+      if (expandSegmentDividerId && !expandedSegmentIds.has(expandSegmentDividerId)) {
+        expandedSegmentIds.add(expandSegmentDividerId);
+        updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+      }
       broadcastChannelsSync('agent-chat');
       markRoomRead(targetRoomId);
     }
@@ -2882,7 +3368,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       focusRichComposerEnd(hostEl.querySelector('#acComposer'));
     }
     if (jumpMsgId) {
-      requestAnimationFrame(() => flashMessageInDom(jumpMsgId));
+      requestAnimationFrame(() => flashMessageInDom(jumpMsgId, { useJumpHighlight }));
     }
   }
 
@@ -2904,7 +3390,19 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         activeRoomId = pendingRoomId;
         replyToMessages = [];
         editingHeaderRoomId = '';
+        editingHeaderDraftName = '';
+        editingSpawnCardKey = '';
         forceSpawnChannel = false;
+        inspectRoleId = '';
+        highlightedCtxRoleId = '';
+        composerText = '';
+        composerHtml = '';
+        composerAttachments = [];
+        mentionOpen = false;
+        skillMenuOpen = false;
+        sessionPopOpen = false;
+        expandedSegmentIds.clear();
+        resetBtwState();
         roomSwapAnimPending = true;
         switchedRoom = true;
       }
@@ -3086,7 +3584,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             pendingApprovalCount: data.room.pendingApprovalCount ?? computedPending,
             unreadCount: shouldMarkRead || autoMarkNow ? 0 : Number(data.room.unreadCount ?? 0),
           });
-          if (idx >= 0 && mergedRoom) rooms[idx] = mergedRoom;
+          if (mergedRoom) {
+            if (idx >= 0) rooms[idx] = mergedRoom;
+            else rooms = [...rooms, mergedRoom];
+          }
         }
         if (autoMarkNow) {
           markRoomRead(activeRoomId);
@@ -3921,7 +4422,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     try {
       const res = await apiGet(`/api/agent-chat/artifacts?roomId=${encodeURIComponent(roomId)}&includeDisbanded=1`);
       if (destroyed || roomId !== activeRoomId) return;
-      roomArtifacts = Array.isArray(res?.artifacts) ? res.artifacts : [];
+      roomArtifacts = Array.isArray(res?.items)
+        ? res.items
+        : Array.isArray(res?.artifacts)
+          ? res.artifacts
+          : [];
       if (pageMode === 'chat' && rightTab === 'artifacts') {
         updateRightInspectorInPlace({ animate: false });
       }
@@ -4285,13 +4790,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (!curRoom || isDmRoom(curRoom) || isAssistantRoom(curRoom)) {
       return [];
     }
-    const rawMembers = Array.isArray(curRoom.memberRoleIds) && curRoom.memberRoleIds.length
+    const rawMembers = Array.isArray(curRoom.memberRoleIds)
       ? curRoom.memberRoleIds
-      : Array.isArray(curRoom.members) && curRoom.members.length
+      : Array.isArray(curRoom.members)
         ? curRoom.members
         : null;
-    const memberSet = rawMembers ? new Set(rawMembers.filter(Boolean)) : null;
-    return roles.filter((r) => r && r.enabled !== false && (!memberSet || memberSet.has(r.id)));
+    if (rawMembers === null) {
+      return roles.filter((r) => r && r.enabled !== false);
+    }
+    const memberSet = new Set(rawMembers.filter(Boolean));
+    return roles.filter((r) => r && r.enabled !== false && memberSet.has(r.id));
   }
 
   function serializeRichComposer(el) {
@@ -4413,41 +4921,1147 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     composerText = serializeRichComposer(el).text;
   }
 
-  function renderSkillPopoverInnerHtml() {
-    const allCmd = getCommandSkills();
-    if (allCmd.length === 0) {
-      return `
-        <div class="ac-skill-empty">
-          <div class="ac-skill-empty-desc">暂无带 /指令 的快捷 Skill（内置能力与无指令 Skill 会自动调用）</div>
-          <button type="button" class="ac-btn primary sm" data-open-skill-center="1">⚡ 管理 Skill 中心 ↗</button>
-        </div>
-      `;
+  function computeSlashCandidates(rawQuery = '') {
+    const q = String(rawQuery || '').trim().toLowerCase().replace(/^\/+/, '');
+    const builtinsExact = [];
+    const builtinsFuzzy = [];
+    for (const cmd of BUILTIN_SLASH_COMMANDS) {
+      const cmdWord = cmd.command.slice(1).toLowerCase();
+      if (!q) {
+        builtinsExact.push({ ...cmd, itemType: 'builtin', fuzzyMatch: false, _score: 0 });
+      } else if (
+        cmdWord.startsWith(q) ||
+        cmdWord.includes(q) ||
+        cmd.title.toLowerCase().includes(q) ||
+        cmd.description.toLowerCase().includes(q)
+      ) {
+        builtinsExact.push({
+          ...cmd,
+          itemType: 'builtin',
+          fuzzyMatch: false,
+          _score: cmdWord === q ? 0 : cmdWord.startsWith(q) ? 1 : 2,
+        });
+      } else if (q.length >= 2) {
+        const dist = editDistance(q, cmdWord);
+        if (dist <= 2) {
+          builtinsFuzzy.push({ ...cmd, itemType: 'builtin', fuzzyMatch: true, _score: 10 + dist });
+        }
+      }
     }
-    const rows = skillCandidates.length
-      ? skillCandidates
-          .map(
-            (sk, i) => `
-          <button type="button" class="ac-mention-opt ${i === skillMenuIdx ? 'selected' : ''}" data-pick-skill="${esc(sk.id)}">
-            <span class="ac-skill-pop-badge">⚡</span>
+    builtinsExact.sort((a, b) => a._score - b._score);
+    builtinsFuzzy.sort((a, b) => a._score - b._score);
+    const matchedBuiltins = [...builtinsExact, ...builtinsFuzzy];
+
+    const customExact = [];
+    const customFuzzy = [];
+    for (const sk of getCommandSkills()) {
+      const skWord = String(sk.command || '').replace(/^\/+/, '').toLowerCase();
+      if (!q) {
+        customExact.push({ ...sk, itemType: 'skill', fuzzyMatch: false, _score: 0 });
+      } else if (
+        skWord.includes(q) ||
+        String(sk.title || '').toLowerCase().includes(q) ||
+        String(sk.description || '').toLowerCase().includes(q) ||
+        String(sk.prompt || '').toLowerCase().includes(q)
+      ) {
+        customExact.push({
+          ...sk,
+          itemType: 'skill',
+          fuzzyMatch: false,
+          _score: skWord === q ? 0 : skWord.startsWith(q) ? 1 : 2,
+        });
+      } else if (q.length >= 2 && skWord) {
+        const dist = editDistance(q, skWord);
+        if (dist <= 2) {
+          customFuzzy.push({ ...sk, itemType: 'skill', fuzzyMatch: true, _score: 10 + dist });
+        }
+      }
+    }
+    customExact.sort((a, b) => a._score - b._score);
+    customFuzzy.sort((a, b) => a._score - b._score);
+    return [...matchedBuiltins, ...customExact, ...customFuzzy];
+  }
+
+  function renderSkillPopoverInnerHtml() {
+    const list = Array.isArray(skillCandidates) ? skillCandidates : [];
+    const builtinRows = [];
+    const skillRows = [];
+    list.forEach((item, globalIdx) => {
+      const isSel = globalIdx === skillMenuIdx;
+      if (item.itemType === 'builtin') {
+        builtinRows.push(`
+          <button type="button" class="ac-mention-opt ac-slash-opt ${isSel ? 'selected' : ''}" data-pick-skill="${esc(item.id)}" data-slash-idx="${globalIdx}">
+            <span class="ac-slash-badge cmd">指令</span>
             <div style="min-width:0;flex:1;">
-              <div style="font-size:12.5px;font-weight:650;display:flex;align-items:center;gap:6px;">
-                <span class="mono" style="color:var(--indigo-text);">${esc(sk.command)}</span>
-                <span>${esc(sk.title)}</span>
+              <div class="ac-slash-opt-top">
+                <span class="mono ac-slash-cmd">${esc(item.command)}</span>
+                ${item.argsHint ? `<span class="mono ac-slash-args">${esc(item.argsHint)}</span>` : ''}
+                <span class="ac-slash-title">${esc(item.title)}</span>
+                ${item.fuzzyMatch ? `<span class="ac-slash-fuzzy-pill">猜你想用</span>` : ''}
               </div>
-              <div style="font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sk.description || sk.prompt || '')}</div>
+              <div class="ac-slash-desc">${esc(item.description || '')}</div>
             </div>
           </button>
+        `);
+      } else {
+        skillRows.push(`
+          <button type="button" class="ac-mention-opt ac-slash-opt ${isSel ? 'selected' : ''}" data-pick-skill="${esc(item.id)}" data-slash-idx="${globalIdx}">
+            <span class="ac-slash-badge skill">Skill</span>
+            <div style="min-width:0;flex:1;">
+              <div class="ac-slash-opt-top">
+                <span class="mono ac-slash-cmd is-skill">${esc(item.command)}</span>
+                <span class="ac-slash-title">${esc(item.title)}</span>
+                ${item.fuzzyMatch ? `<span class="ac-slash-fuzzy-pill">猜你想用</span>` : ''}
+              </div>
+              <div class="ac-slash-desc">${esc(item.description || item.prompt || '')}</div>
+            </div>
+          </button>
+        `);
+      }
+    });
+
+    const bodyHtml =
+      builtinRows.length || skillRows.length
+        ? `
+          ${
+            builtinRows.length
+              ? `<div class="ac-slash-group-head">内置指令</div>${builtinRows.join('')}`
+              : ''
+          }
+          ${
+            skillRows.length
+              ? `<div class="ac-slash-group-head">自定义 Skill</div>${skillRows.join('')}`
+              : ''
+          }
         `
-          )
-          .join('')
-      : `<div style="padding:10px 12px;font-size:11.5px;color:var(--text-muted);text-align:center;">未匹配到 Skill</div>`;
+        : `<div class="ac-slash-empty">未匹配到内置指令或 Skill</div>`;
 
     return `
-      ${rows}
+      <div class="ac-slash-scroll">${bodyHtml}</div>
       <div class="ac-skill-pop-foot">
         <button type="button" class="ac-btn subtle sm" data-open-skill-center="1" style="width:100%;">⚡ 管理 Skill 中心 ↗</button>
       </div>
     `;
+  }
+
+  function clearComposerInPlace() {
+    const composerEl = hostEl.querySelector('#acComposer');
+    composerText = '';
+    composerHtml = '';
+    composerAttachments = [];
+    replyToMessages = [];
+    forceSpawnChannel = false;
+    mentionOpen = false;
+    skillMenuOpen = false;
+    if (composerEl) composerEl.innerHTML = '';
+    hostEl.querySelector('#acMentionPop')?.classList.remove('open');
+    hostEl.querySelector('#acSkillPop')?.classList.remove('open');
+    syncComposerAttachTrayInPlace();
+    syncComposerQuoteBarInPlace();
+    syncComposerUiInPlace();
+  }
+
+  async function handleClearContextCommand(titleOrReason = '') {
+    if (!activeRoomId) return;
+    try {
+      const cleanArg = String(titleOrReason || '').trim();
+      const body = cleanArg ? { title: cleanArg, reason: cleanArg } : {};
+      const res = await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(activeRoomId)}/clear`, body);
+      if (destroyed) return;
+      if (res?.contextStats) contextStats = res.contextStats;
+      if (res?.dividerMsgId) expandedSegmentIds.delete(res.dividerMsgId);
+      if (res?.divider?.id) expandedSegmentIds.delete(res.divider.id);
+      toast('已清空上下文，上方旧对话已折叠归档', 'ok');
+      await fetchRoomMessages({ silent: false, scrollBottom: true });
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '清空上下文失败', 'danger');
+    }
+  }
+
+  async function handleStopGenerationCommand() {
+    if (!activeRoomId) return;
+    try {
+      const res = await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(activeRoomId)}/stop`, {});
+      if (destroyed) return;
+      const cnt = Number(res?.cancelledCount || 0);
+      stopStreamRevealEngine({ clearSession: true });
+      toast(cnt > 0 ? `已中止当前会话中 ${cnt} 个正在运行的任务` : '当前会话没有正在运行的生成任务', cnt > 0 ? 'ok' : 'info');
+      await fetchRoomMessages({ silent: false, scrollBottom: false });
+      schedulePoll();
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '停止生成失败', 'danger');
+    }
+  }
+
+  async function handleCreateNewSession({ name = '', archivePreviousRoomId = '' } = {}) {
+    if (sessionActionBusy) return null;
+    const curRoom = activeRoom();
+    const inAsst = isAssistantRoom(curRoom) || activeRoomId === ASSISTANT_ROOM_ID;
+    const inDm = isDmRoom(curRoom);
+    if (!inAsst && !inDm) {
+      await handleClearContextCommand(name || '新话题 · 上下文已重置');
+      return null;
+    }
+    const kind = inAsst ? 'assistant' : 'dm';
+    const roleId = inDm ? getDmRoleIdFromRoom(curRoom) : undefined;
+    sessionActionBusy = true;
+    try {
+      const payload = {
+        kind,
+        ...(roleId ? { roleId } : {}),
+        ...(String(name || '').trim() ? { name: String(name || '').trim() } : {}),
+        ...(archivePreviousRoomId ? { archivePreviousRoomId } : {}),
+      };
+      const res = await apiPost('/api/agent-chat/sessions', payload);
+      if (destroyed) return null;
+      const newRoom = res?.room ? normalizeRoomContract(res.room) : null;
+      if (Array.isArray(res?.sessions)) {
+        const incomingById = new Map(
+          res.sessions.map(normalizeRoomContract).filter(Boolean).map((r) => [r.id, r])
+        );
+        rooms = rooms.map((r) => (incomingById.has(r.id) ? { ...r, ...incomingById.get(r.id) } : r));
+        for (const nr of incomingById.values()) {
+          if (!rooms.some((r) => r.id === nr.id)) rooms = [...rooms, nr];
+        }
+      }
+      if (newRoom && newRoom.id) {
+        const idx = rooms.findIndex((r) => r.id === newRoom.id);
+        if (idx >= 0) rooms[idx] = { ...rooms[idx], ...newRoom };
+        else rooms = [...rooms, newRoom];
+        sessionPopOpen = false;
+        broadcastChannelsSync('agent-chat');
+        toast(`已新建空白会话「${newRoom.name || '新会话'}」`, 'ok');
+        await selectChannelInPlace(newRoom.id, { focusComposer: true, roomObj: newRoom });
+        return newRoom;
+      }
+      return null;
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '新建会话失败', 'danger');
+      return null;
+    } finally {
+      sessionActionBusy = false;
+    }
+  }
+
+  function openSlashHelpModal() {
+    const customList = getCommandSkills();
+    openModal({
+      title: '⌨️ 快捷指令与操作说明',
+      subtitle: '输入 / 即可呼出分组指令面板，支持拼写容错联想',
+      width: 580,
+      contentHtml: `
+        <div class="ac-help-modal">
+          <div class="ac-help-sec-title">内置指令</div>
+          <div class="ac-help-list">
+            ${BUILTIN_SLASH_COMMANDS.map(
+              (c) => `
+              <div class="ac-help-row">
+                <div class="ac-help-cmd-col">
+                  <span class="ac-slash-badge cmd">指令</span>
+                  <code class="ac-help-cmd">${esc(c.command)}${c.argsHint ? ` ${esc(c.argsHint)}` : ''}</code>
+                </div>
+                <div class="ac-help-desc-col">
+                  <strong>${esc(c.title)}</strong>
+                  <span>${esc(c.description)}</span>
+                </div>
+              </div>
+            `
+            ).join('')}
+          </div>
+          ${
+            customList.length
+              ? `
+            <div class="ac-help-sec-title" style="margin-top:14px;">自定义 Skill (${customList.length})</div>
+            <div class="ac-help-list">
+              ${customList
+                .slice(0, 10)
+                .map(
+                  (sk) => `
+                <div class="ac-help-row">
+                  <div class="ac-help-cmd-col">
+                    <span class="ac-slash-badge skill">Skill</span>
+                    <code class="ac-help-cmd">${esc(sk.command)}</code>
+                  </div>
+                  <div class="ac-help-desc-col">
+                    <strong>${esc(sk.title)}</strong>
+                    <span>${esc(sk.description || sk.prompt || '')}</span>
+                  </div>
+                </div>
+              `
+                )
+                .join('')}
+            </div>
+          `
+              : ''
+          }
+          <div class="ac-help-tips">
+            <div><kbd>Enter</kbd> 发送消息 · <kbd>Shift + Enter</kbd> 换行 · <kbd>⌘K / Ctrl+K</kbd> 全局搜索历史对话</div>
+            <div><kbd>/</kbd> 呼出指令/Skill 菜单 · <kbd>@</kbd> 在协作频道点名角色 · 点击顶部会话标题可随时切换多会话与归档箱</div>
+          </div>
+        </div>
+      `,
+    });
+  }
+
+  async function executeBuiltinSlashCommand(command, args = '') {
+    const key = String(command || '').trim().toLowerCase().replace(/^\/+/, '');
+    const rest = String(args || '').trim();
+    if (key === 'btw') {
+      openBtwWidget({ initialQuestion: rest });
+      return true;
+    }
+    if (key === 'clear') {
+      await handleClearContextCommand(rest);
+      return true;
+    }
+    if (key === 'new') {
+      await handleCreateNewSession({ name: rest });
+      return true;
+    }
+    if (key === 'compact') {
+      await handleCompactContext('');
+      return true;
+    }
+    if (key === 'stop') {
+      await handleStopGenerationCommand();
+      return true;
+    }
+    if (key === 'help') {
+      openSlashHelpModal();
+      return true;
+    }
+    return false;
+  }
+
+  // ---- Multi-Session Switcher & Archive Popover (assistant & dm) ----
+  function getSessionDisplayTitle(roomObj) {
+    if (!roomObj) return '当前会话';
+    if (roomObj.id === ASSISTANT_ROOM_ID) {
+      const nm = String(roomObj.name || '').trim();
+      return !nm || nm === '主助理 · 小黑' ? '默认会话' : nm;
+    }
+    return String(roomObj.name || '未命名会话').trim();
+  }
+
+  async function fetchSessionsForCurrentGroup({ silent = false } = {}) {
+    const curRoom = activeRoom();
+    const groupId = getRoomSessionGroupId(curRoom);
+    if (!groupId) return;
+    if (!silent) {
+      sessionPopLoading = true;
+      syncSessionPopoverInPlace();
+    }
+    try {
+      const res = await apiGet(
+        `/api/agent-chat/sessions?groupId=${encodeURIComponent(groupId)}&includeArchived=1`
+      );
+      if (destroyed) return;
+      const normList = (arr) => (Array.isArray(arr) ? arr.map(normalizeRoomContract).filter(Boolean) : []);
+      const active = normList(res?.active);
+      const archived = normList(res?.archived);
+      const sessions = normList(res?.sessions);
+      const mergedAll = sessions.length ? sessions : [...active, ...archived];
+      sessionPopData = {
+        groupId,
+        active: active.length ? active : mergedAll.filter((s) => !s.archived),
+        archived: archived.length ? archived : mergedAll.filter((s) => s.archived),
+        sessions: mergedAll,
+      };
+      // Sync active sessions into local rooms cache so badges & previews stay fresh
+      for (const s of mergedAll) {
+        const idx = rooms.findIndex((r) => r.id === s.id);
+        if (idx >= 0) rooms[idx] = { ...rooms[idx], ...s };
+        else if (!s.archived || s.id === activeRoomId) rooms = [...rooms, s];
+      }
+      syncLeftRailEnhancements();
+    } catch (err) {
+      if (!destroyed && !silent) toast(err?.message || '加载会话列表失败', 'danger');
+    } finally {
+      sessionPopLoading = false;
+      syncSessionPopoverInPlace();
+    }
+  }
+
+  function renderSessionPopoverInnerHtml() {
+    const curRoom = activeRoom();
+    const curGroupId = getRoomSessionGroupId(curRoom);
+    const localGroupRooms = rooms
+      .filter((r) => getRoomSessionGroupId(r) === curGroupId)
+      .sort((a, b) => (Date.parse(b.updatedAt || b.createdAt || '') || 0) - (Date.parse(a.updatedAt || a.createdAt || '') || 0));
+    const useFetched = sessionPopData.groupId === curGroupId && (sessionPopData.active.length || sessionPopData.archived.length || !sessionPopLoading);
+    const activeList = useFetched ? sessionPopData.active : localGroupRooms.filter((r) => !r.archived);
+    const archivedList = useFetched ? sessionPopData.archived : localGroupRooms.filter((r) => r.archived);
+    const sourceList = sessionPopTab === 'archived' ? archivedList : activeList;
+    const q = sessionPopFilter.trim().toLowerCase();
+    const filtered = q
+      ? sourceList.filter(
+          (s) =>
+            String(s.name || '').toLowerCase().includes(q) ||
+            String(s.lastMessagePreview || '').toLowerCase().includes(q)
+        )
+      : sourceList;
+
+    const rowsHtml = sessionPopLoading && !sourceList.length
+      ? `<div class="ac-sess-empty">正在加载会话列表…</div>`
+      : filtered.length
+        ? filtered
+            .map((s) => {
+              const isCur = s.id === activeRoomId;
+              const isMainProtected = s.id === ASSISTANT_ROOM_ID;
+              const title = getSessionDisplayTitle(s);
+              const preview = String(s.lastMessagePreview || '').replace(/\s+/g, ' ').trim();
+              const msgCnt = Math.max(0, Number(s.messageCount || 0));
+              const relTime = fmtRelative(s.updatedAt || s.createdAt);
+              return `
+                <div class="ac-sess-row ${isCur ? 'is-current' : ''} ${s.archived ? 'is-archived' : ''}" data-sess-row-id="${esc(s.id)}">
+                  <button type="button" class="ac-sess-row-main" data-select-session="${esc(s.id)}">
+                    <div class="ac-sess-row-top">
+                      <span class="ac-sess-row-title">${esc(title)}</span>
+                      ${isCur ? '<span class="ac-pill blue">当前</span>' : ''}
+                      ${s.archived ? '<span class="ac-pill warn">已归档</span>' : ''}
+                    </div>
+                    <div class="ac-sess-row-meta">
+                      <span class="mono">${msgCnt} 条</span>
+                      <span aria-hidden="true">·</span>
+                      <span>${esc(relTime)}</span>
+                    </div>
+                    <div class="ac-sess-row-preview">${esc(preview || '暂无消息')}</div>
+                  </button>
+                  <div class="ac-sess-row-actions">
+                    <button type="button" class="ac-sess-act-btn" data-rename-session="${esc(s.id)}" title="重命名会话" aria-label="重命名会话">✎</button>
+                    <button type="button" class="ac-sess-act-btn" data-toggle-archive-session="${esc(s.id)}" data-next-archived="${s.archived ? '0' : '1'}" title="${s.archived ? '恢复为活跃会话' : '归档会话'}" aria-label="${s.archived ? '恢复为活跃会话' : '归档会话'}">${s.archived ? '↩' : '📦'}</button>
+                    ${
+                      isMainProtected
+                        ? ''
+                        : `<button type="button" class="ac-sess-act-btn is-danger" data-delete-session="${esc(s.id)}" title="删除会话" aria-label="删除会话">🗑</button>`
+                    }
+                  </div>
+                </div>
+              `;
+            })
+            .join('')
+        : `<div class="ac-sess-empty">${q ? '未找到匹配会话' : sessionPopTab === 'archived' ? '暂无已归档会话' : '暂无活跃会话'}</div>`;
+
+    return `
+      <div class="ac-sess-pop-head">
+        <input
+          type="text"
+          id="acSessionFilterInput"
+          class="ac-input ac-sess-filter-input"
+          placeholder="筛选会话…"
+          value="${esc(sessionPopFilter)}"
+          aria-label="筛选会话"
+        />
+        <button type="button" class="ac-btn primary sm" data-new-session="1" ${sessionActionBusy ? 'disabled' : ''}>＋ 新建会话</button>
+      </div>
+      <div class="ac-sess-pop-tabs" role="tablist">
+        <button type="button" class="ac-sess-tab ${sessionPopTab === 'active' ? 'active' : ''}" data-sess-tab="active">活跃会话 <span class="mono">(${activeList.length})</span></button>
+        <button type="button" class="ac-sess-tab ${sessionPopTab === 'archived' ? 'active' : ''}" data-sess-tab="archived">已归档 <span class="mono">(${archivedList.length})</span></button>
+      </div>
+      <div class="ac-sess-list" id="acSessionList">${rowsHtml}</div>
+    `;
+  }
+
+  function bindSessionPopoverEvents(popEl) {
+    if (!popEl) return;
+    const filterInp = popEl.querySelector('#acSessionFilterInput');
+    if (filterInp) {
+      filterInp.addEventListener('input', (e) => {
+        sessionPopFilter = e.target.value;
+        const caretPos = e.target.selectionStart;
+        syncSessionPopoverInPlace({ preserveFilterFocus: true, filterCaret: caretPos });
+      });
+    }
+    popEl.querySelectorAll('[data-new-session]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        handleCreateNewSession({});
+      });
+    });
+    popEl.querySelectorAll('[data-sess-tab]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        sessionPopTab = btn.getAttribute('data-sess-tab') || 'active';
+        syncSessionPopoverInPlace();
+      });
+    });
+    popEl.querySelectorAll('[data-select-session]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const sid = btn.getAttribute('data-select-session') || '';
+        if (!sid) return;
+        const found =
+          sessionPopData.sessions.find((s) => s.id === sid) ||
+          sessionPopData.active.find((s) => s.id === sid) ||
+          sessionPopData.archived.find((s) => s.id === sid) ||
+          rooms.find((r) => r.id === sid) ||
+          null;
+        sessionPopOpen = false;
+        syncSessionPopoverInPlace();
+        await selectChannelInPlace(sid, { focusComposer: !found?.archived, roomObj: found });
+      });
+    });
+    popEl.querySelectorAll('[data-rename-session]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sid = btn.getAttribute('data-rename-session') || '';
+        if (sid) openRenameSessionModal(sid);
+      });
+    });
+    popEl.querySelectorAll('[data-toggle-archive-session]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sid = btn.getAttribute('data-toggle-archive-session') || '';
+        const nextArch = btn.getAttribute('data-next-archived') === '1';
+        if (sid) handleArchiveSession(sid, nextArch);
+      });
+    });
+    popEl.querySelectorAll('[data-delete-session]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sid = btn.getAttribute('data-delete-session') || '';
+        if (sid) handleDeleteSession(sid);
+      });
+    });
+  }
+
+  function syncSessionPopoverInPlace({ preserveFilterFocus = false, filterCaret = null } = {}) {
+    const popEl = hostEl.querySelector('#acSessionPop');
+    const triggerBtn = hostEl.querySelector('#acBtnSessionSwitch');
+    if (triggerBtn) {
+      triggerBtn.setAttribute('aria-expanded', String(sessionPopOpen));
+      triggerBtn.classList.toggle('is-open', sessionPopOpen);
+    }
+    if (!popEl) return;
+    popEl.classList.toggle('open', sessionPopOpen);
+    if (!sessionPopOpen) return;
+    popEl.innerHTML = renderSessionPopoverInnerHtml();
+    bindSessionPopoverEvents(popEl);
+    if (preserveFilterFocus) {
+      const inp = popEl.querySelector('#acSessionFilterInput');
+      if (inp) {
+        inp.focus();
+        if (typeof filterCaret === 'number') {
+          try {
+            inp.setSelectionRange(filterCaret, filterCaret);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+  }
+
+  function toggleSessionPopover(forceState = null) {
+    sessionPopOpen = forceState !== null ? Boolean(forceState) : !sessionPopOpen;
+    if (sessionPopOpen) {
+      const curRoom = activeRoom();
+      sessionPopTab = curRoom?.archived ? 'archived' : 'active';
+      sessionPopFilter = '';
+      syncSessionPopoverInPlace();
+      fetchSessionsForCurrentGroup({ silent: false });
+    } else {
+      syncSessionPopoverInPlace();
+    }
+  }
+
+  function openRenameSessionModal(sessionId) {
+    const target =
+      sessionPopData.sessions.find((s) => s.id === sessionId) ||
+      rooms.find((r) => r.id === sessionId);
+    if (!target) return;
+    openModal({
+      title: '✎ 重命名会话',
+      width: 420,
+      contentHtml: `
+        <form id="acRenameSessionForm" style="display:flex;flex-direction:column;gap:12px;">
+          <div>
+            <label class="ac-field-label" for="acRenameSessionInput">会话标题</label>
+            <input type="text" id="acRenameSessionInput" class="ac-input" maxlength="60" required value="${esc(target.name || '')}" placeholder="输入新的会话名称…" />
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" class="ac-btn subtle" id="acRenameSessionCancel">取消</button>
+            <button type="submit" class="ac-btn primary">保存名称</button>
+          </div>
+        </form>
+      `,
+      onMount(bodyEl, { close }) {
+        const inp = bodyEl.querySelector('#acRenameSessionInput');
+        inp?.focus();
+        inp?.select();
+        bodyEl.querySelector('#acRenameSessionCancel')?.addEventListener('click', close);
+        bodyEl.querySelector('#acRenameSessionForm')?.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const nextName = String(inp?.value || '').trim();
+          if (!nextName) return;
+          close();
+          await handlePatchRoom(sessionId, { name: nextName }, `已将会话重命名为「${nextName}」`);
+          if (sessionPopOpen) fetchSessionsForCurrentGroup({ silent: true });
+        });
+      },
+    });
+  }
+
+  async function handleArchiveSession(sessionId, nextArchived) {
+    if (!sessionId || sessionActionBusy) return;
+    const targetRoom =
+      sessionPopData.sessions.find((s) => s.id === sessionId) ||
+      rooms.find((r) => r.id === sessionId) ||
+      activeRoom();
+    const groupId = getRoomSessionGroupId(targetRoom);
+    sessionActionBusy = true;
+    try {
+      const updated = await patchChannelRoom(sessionId, { archived: Boolean(nextArchived) });
+      if (destroyed) return;
+      if (updated) {
+        const idx = rooms.findIndex((r) => r.id === updated.id);
+        if (idx >= 0) rooms[idx] = { ...rooms[idx], ...updated };
+        else rooms = [...rooms, updated];
+      }
+      broadcastChannelsSync('agent-chat');
+      toast(nextArchived ? '会话已归档至归档箱' : '会话已恢复为活跃状态', 'ok');
+
+      // When archiving the currently active session, smoothly switch to next active session in the group or create a fresh one
+      if (nextArchived && sessionId === activeRoomId && groupId) {
+        let nextActive = null;
+        try {
+          const listRes = await apiGet(
+            `/api/agent-chat/sessions?groupId=${encodeURIComponent(groupId)}&includeArchived=1`
+          );
+          if (destroyed) return;
+          const activeFromApi = (Array.isArray(listRes?.active) ? listRes.active : [])
+            .map(normalizeRoomContract)
+            .filter((r) => r && !r.archived && r.id !== sessionId);
+          nextActive = activeFromApi[0] || null;
+        } catch {
+          nextActive =
+            rooms.find((r) => getRoomSessionGroupId(r) === groupId && !r.archived && r.id !== sessionId) || null;
+        }
+        sessionActionBusy = false;
+        sessionPopOpen = false;
+        if (nextActive) {
+          await selectChannelInPlace(nextActive.id, { focusComposer: true, roomObj: nextActive });
+        } else {
+          await handleCreateNewSession({});
+        }
+        return;
+      }
+
+      if (sessionPopOpen) {
+        await fetchSessionsForCurrentGroup({ silent: true });
+      }
+      render({ preserveFocus: true });
+    } catch (err) {
+      if (!destroyed) toast(err?.message || (nextArchived ? '归档会话失败' : '恢复会话失败'), 'danger');
+    } finally {
+      sessionActionBusy = false;
+    }
+  }
+
+  async function handleDeleteSession(sessionId) {
+    if (!sessionId || sessionId === ASSISTANT_ROOM_ID || sessionActionBusy) return;
+    const target =
+      sessionPopData.sessions.find((s) => s.id === sessionId) ||
+      rooms.find((r) => r.id === sessionId);
+    const title = getSessionDisplayTitle(target);
+    const ok = await confirmAction({
+      title: '删除会话',
+      message: `确定永久删除会话「${title}」及其全部消息记录吗？此操作不可撤销。`,
+      confirmLabel: '确认删除',
+      danger: true,
+    });
+    if (!ok || destroyed) return;
+    const groupId = getRoomSessionGroupId(target);
+    sessionActionBusy = true;
+    try {
+      await apiDelete(`/api/agent-chat/rooms/${encodeURIComponent(sessionId)}`);
+      if (destroyed) return;
+      rooms = rooms.filter((r) => r.id !== sessionId);
+      broadcastChannelsSync('agent-chat');
+      toast(`已删除会话「${title}」`, 'ok');
+      if (sessionId === activeRoomId) {
+        const fallback =
+          rooms.find((r) => groupId && getRoomSessionGroupId(r) === groupId && !r.archived) ||
+          rooms.find((r) => isAssistantRoom(r) && !r.archived) ||
+          rooms[0];
+        sessionActionBusy = false;
+        sessionPopOpen = false;
+        if (fallback) {
+          await selectChannelInPlace(fallback.id, { focusComposer: false });
+        } else {
+          await fetchBootstrap({ silent: false });
+        }
+        return;
+      }
+      if (sessionPopOpen) {
+        await fetchSessionsForCurrentGroup({ silent: true });
+      }
+      render({ preserveFocus: true });
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '删除会话失败', 'danger');
+    } finally {
+      sessionActionBusy = false;
+    }
+  }
+
+  // ---- History Search Modal (GET /api/agent-chat/search) ----
+  function openHistorySearchModal() {
+    let scope = 'all'; // 'all' | 'current' | 'archived'
+    let queryText = '';
+    let searchTimer = null;
+    let reqSeq = 0;
+    let loadingSearch = false;
+    let lastResult = null;
+    let searchError = '';
+
+    const kindBadgeHtml = (item) => {
+      if (item.roomKind === 'assistant') return '<span class="ac-pill blue">小黑</span>';
+      if (item.roomKind === 'dm') return '<span class="ac-pill teal">私聊</span>';
+      return '<span class="ac-pill indigo">#频道</span>';
+    };
+
+    const renderResultsHtml = () => {
+      if (searchError) {
+        return `<div class="ac-search-state is-error">${esc(searchError)}</div>`;
+      }
+      if (!queryText.trim()) {
+        return `
+          <div class="ac-search-state">
+            <div class="ac-search-state-ico">${AC_ICONS.search}</div>
+            <div class="ac-search-state-title">搜索全部历史对话、私聊与已归档会话</div>
+            <div class="ac-search-state-sub">命中已折叠的 /clear 上下文段时，点击结果将自动展开并高亮定位</div>
+          </div>
+        `;
+      }
+      if (loadingSearch && !lastResult) {
+        return `<div class="ac-search-state">正在检索历史消息…</div>`;
+      }
+      const items = Array.isArray(lastResult?.items) ? lastResult.items : [];
+      if (!items.length) {
+        return `<div class="ac-search-state">未找到包含「${esc(queryText.trim())}」的历史消息</div>`;
+      }
+      return `
+        <div class="ac-search-summary">
+          <span>找到 <strong class="mono">${Number(lastResult?.total ?? items.length)}</strong> 条匹配结果${loadingSearch ? '（更新中…）' : ''}</span>
+        </div>
+        <div class="ac-search-list">
+          ${items
+            .map(
+              (it, idx) => `
+            <button type="button" class="ac-search-item" data-search-hit-idx="${idx}">
+              <div class="ac-search-item-head">
+                ${kindBadgeHtml(it)}
+                <span class="ac-search-room-name">${esc(it.roomName || it.roomId)}</span>
+                ${it.roomArchived ? '<span class="ac-pill warn">已归档</span>' : ''}
+                ${it.segmentDividerId ? '<span class="ac-pill">历史折叠段</span>' : ''}
+                <span class="ac-search-time">${esc(fmtRelative(it.createdAt))}</span>
+              </div>
+              <div class="ac-search-item-body">
+                <span class="ac-search-sender">${esc(it.senderType === 'user' ? '杰' : it.senderName || it.roleId || 'Agent')}</span>
+                <span class="ac-search-snippet">${highlightSearchSnippet(it.snippet || '', queryText)}</span>
+              </div>
+            </button>
+          `
+            )
+            .join('')}
+        </div>
+      `;
+    };
+
+    openModal({
+      title: '🔍 搜索历史对话',
+      width: 640,
+      contentHtml: `
+        <div class="ac-search-modal">
+          <div class="ac-search-bar">
+            <span class="ac-search-bar-ico">${AC_ICONS.search}</span>
+            <input
+              type="text"
+              id="acSearchQueryInput"
+              class="ac-search-input"
+              placeholder="输入关键词搜索全部会话、私聊与已归档对话…"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button type="button" class="ac-search-clear-btn" id="acSearchClearBtn" style="display:none;" aria-label="清空搜索词">✕</button>
+          </div>
+          <div class="ac-search-scopes" role="tablist" aria-label="搜索范围">
+            <button type="button" class="ac-search-scope-chip active" data-search-scope="all">全部对话</button>
+            <button type="button" class="ac-search-scope-chip" data-search-scope="current" ${activeRoomId ? '' : 'disabled'}>当前会话</button>
+            <button type="button" class="ac-search-scope-chip" data-search-scope="archived">已归档</button>
+          </div>
+          <div class="ac-search-results" id="acSearchResults">${renderResultsHtml()}</div>
+        </div>
+      `,
+      onMount(bodyEl, { close }) {
+        const inputEl = bodyEl.querySelector('#acSearchQueryInput');
+        const clearBtn = bodyEl.querySelector('#acSearchClearBtn');
+        const resultsEl = bodyEl.querySelector('#acSearchResults');
+
+        const paintResults = () => {
+          if (!resultsEl) return;
+          resultsEl.innerHTML = renderResultsHtml();
+          const items = Array.isArray(lastResult?.items) ? lastResult.items : [];
+          resultsEl.querySelectorAll('[data-search-hit-idx]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const idx = Number(btn.getAttribute('data-search-hit-idx'));
+              const item = items[idx];
+              if (!item || !item.roomId) return;
+              close();
+              const stubRoom = {
+                id: item.roomId,
+                name: item.roomName || item.roomId,
+                kind: item.roomKind || 'channel',
+                sessionGroupId: item.sessionGroupId || '',
+                archived: Boolean(item.roomArchived),
+              };
+              if (pageMode !== 'chat' && typeof ctx?.navigate === 'function') {
+                ctx.navigate('agent-chat', { roomId: item.roomId, jumpMsgId: item.messageId });
+                return;
+              }
+              await selectChannelInPlace(item.roomId, {
+                jumpMsgId: item.messageId,
+                roomObj: stubRoom,
+                expandSegmentDividerId: item.segmentDividerId || '',
+                useJumpHighlight: true,
+                focusComposer: false,
+              });
+            });
+          });
+        };
+
+        const runSearch = async () => {
+          const q = queryText.trim();
+          const mySeq = ++reqSeq;
+          searchError = '';
+          if (!q) {
+            loadingSearch = false;
+            lastResult = null;
+            paintResults();
+            return;
+          }
+          loadingSearch = true;
+          paintResults();
+          try {
+            const params = new URLSearchParams({ q, scope, limit: '40' });
+            if (scope === 'current' && activeRoomId) params.set('roomId', activeRoomId);
+            const data = await apiGet(`/api/agent-chat/search?${params.toString()}`);
+            if (mySeq !== reqSeq) return;
+            lastResult = data || { items: [], total: 0 };
+          } catch (err) {
+            if (mySeq !== reqSeq) return;
+            searchError = err?.message || '搜索请求失败，请稍后重试';
+          } finally {
+            if (mySeq === reqSeq) {
+              loadingSearch = false;
+              paintResults();
+            }
+          }
+        };
+
+        const scheduleSearch = () => {
+          if (searchTimer) clearTimeout(searchTimer);
+          searchTimer = setTimeout(runSearch, 220);
+        };
+
+        inputEl?.focus();
+        inputEl?.addEventListener('input', (e) => {
+          queryText = e.target.value;
+          if (clearBtn) clearBtn.style.display = queryText ? '' : 'none';
+          scheduleSearch();
+        });
+        inputEl?.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            if (searchTimer) clearTimeout(searchTimer);
+            runSearch();
+          }
+        });
+        clearBtn?.addEventListener('click', () => {
+          queryText = '';
+          if (inputEl) {
+            inputEl.value = '';
+            inputEl.focus();
+          }
+          clearBtn.style.display = 'none';
+          runSearch();
+        });
+        bodyEl.querySelectorAll('[data-search-scope]').forEach((chip) => {
+          chip.addEventListener('click', () => {
+            scope = chip.getAttribute('data-search-scope') || 'all';
+            bodyEl.querySelectorAll('[data-search-scope]').forEach((c) => {
+              c.classList.toggle('active', c.getAttribute('data-search-scope') === scope);
+            });
+            if (queryText.trim()) {
+              if (searchTimer) clearTimeout(searchTimer);
+              runSearch();
+            }
+          });
+        });
+      },
+    });
+  }
+
+  // ---- /btw Floating Side-Chat Widget (in-memory only, never persisted) ----
+  function renderBtwMessagesHtml() {
+    if (!btwMessages.length && !btwBusy) {
+      return `
+        <div class="ac-btw-empty">
+          <div class="ac-btw-empty-ico">💬</div>
+          <div>只读继承当前对话上下文，随手追问不污染主会话。关掉即销毁。</div>
+        </div>
+      `;
+    }
+    const itemsHtml = btwMessages
+      .map((m) => {
+        if (m.role === 'user') {
+          return `
+            <div class="ac-btw-msg user">
+              <div class="ac-btw-bubble">${esc(m.content).replace(/\n/g, '<br/>')}</div>
+            </div>
+          `;
+        }
+        const metaParts = [
+          m.roleName ? esc(m.roleName) : '',
+          m.model ? `<span class="mono">${esc(shortModelName(m.model))}</span>` : '',
+          m.elapsedMs ? `<span class="mono">${esc(fmtElapsed(m.elapsedMs))}</span>` : '',
+        ].filter(Boolean);
+        return `
+          <div class="ac-btw-msg assistant ${m.error ? 'is-error' : ''}">
+            <div class="ac-btw-bubble">
+              ${m.error ? `<div class="ac-btw-err-txt">${esc(m.content)}</div>` : `<div class="ac-msg-text">${renderMarkdownLite(m.content || '', { roles })}</div>`}
+            </div>
+            <div class="ac-btw-msg-foot">
+              <span class="ac-btw-msg-meta">${metaParts.join(' · ')}</span>
+              ${
+                m.error
+                  ? ''
+                  : `
+                <div class="ac-btw-msg-actions">
+                  <button type="button" class="ac-btw-mini-btn" data-btw-copy="${esc(m.id)}">复制</button>
+                  <button type="button" class="ac-btw-mini-btn is-quote" data-btw-quote="${esc(m.id)}">↩ 引用回主会话</button>
+                </div>
+              `
+              }
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+    const loadingHtml = btwBusy
+      ? `
+        <div class="ac-btw-msg assistant is-loading">
+          <div class="ac-btw-bubble">
+            <span class="ac-btw-dots" aria-label="思考中"><i></i><i></i><i></i></span>
+            <span class="ac-btw-loading-lbl">正在基于当前上下文快速回答…</span>
+          </div>
+        </div>
+      `
+      : '';
+    return `${itemsHtml}${loadingHtml}`;
+  }
+
+  function renderBtwWidgetHtml() {
+    return `
+      <aside class="ac-btw-widget ${btwOpen ? 'open' : ''}" id="acBtwWidget" role="dialog" aria-label="临时旁白 /btw" aria-hidden="${btwOpen ? 'false' : 'true'}">
+        <div class="ac-btw-head">
+          <div class="ac-btw-head-left">
+            <span class="ac-btw-title">💬 临时旁白 (/btw)</span>
+            <span class="ac-btw-pill">只读上下文 · 不入主历史</span>
+          </div>
+          <div class="ac-btw-head-actions">
+            <button type="button" class="ac-btw-head-btn" id="acBtwClearBtn" title="清空当前旁白记录">清空</button>
+            <button type="button" class="ac-btw-head-btn is-close" id="acBtwCloseBtn" title="关闭并销毁旁白 (Esc)" aria-label="关闭临时旁白">✕</button>
+          </div>
+        </div>
+        <div class="ac-btw-stream" id="acBtwStream">${renderBtwMessagesHtml()}</div>
+        <div class="ac-btw-foot">
+          <textarea
+            id="acBtwInput"
+            class="ac-btw-input"
+            rows="2"
+            placeholder="随手追问当前上下文…（Enter 发送，Shift+Enter 换行，Esc 关闭）"
+            ${btwBusy ? 'disabled' : ''}
+          >${esc(btwDraft)}</textarea>
+          <button type="button" class="ac-btn primary sm ac-btw-send-btn" id="acBtwSendBtn" ${btwBusy ? 'disabled' : ''}>
+            ${btwBusy ? '思考中' : '发送'}
+          </button>
+        </div>
+      </aside>
+    `;
+  }
+
+  function bindBtwStreamMessageActions(streamEl) {
+    if (!streamEl) return;
+    streamEl.querySelectorAll('[data-btw-copy]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mid = btn.getAttribute('data-btw-copy') || '';
+        const found = btwMessages.find((m) => m.id === mid);
+        if (found?.content) copyTextSafe(found.content, '已复制旁白回答');
+      });
+    });
+    streamEl.querySelectorAll('[data-btw-quote]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mid = btn.getAttribute('data-btw-quote') || '';
+        const found = btwMessages.find((m) => m.id === mid);
+        if (!found?.content) return;
+        const cleanBody = String(found.content).trim();
+        const quotedLines = cleanBody
+          .split('\n')
+          .slice(0, 12)
+          .map((line) => `> ${line}`)
+          .join('\n');
+        const quoteBlock = `${quotedLines}${cleanBody.split('\n').length > 12 ? '\n> …' : ''}\n\n`;
+        const comp = hostEl.querySelector('#acComposer');
+        if (comp) {
+          insertPlainTextAtCaret(comp, quoteBlock);
+          syncRichComposerState(comp);
+          focusRichComposerEnd(comp);
+        } else {
+          composerText = `${composerText}${quoteBlock}`;
+          composerHtml = `${composerHtml}${esc(quoteBlock).replace(/\n/g, '<br/>')}`;
+        }
+        toast('已引用到主输入框', 'ok');
+      });
+    });
+  }
+
+  function syncBtwWidgetInPlace({ focusInput = false, scrollBottom = false } = {}) {
+    const widget = hostEl.querySelector('#acBtwWidget');
+    const triggerBtn = hostEl.querySelector('#acBtnBtw');
+    if (triggerBtn) {
+      triggerBtn.classList.toggle('primary', btwOpen);
+      triggerBtn.classList.toggle('subtle', !btwOpen);
+    }
+    if (!widget) return;
+    widget.classList.toggle('open', btwOpen);
+    widget.setAttribute('aria-hidden', btwOpen ? 'false' : 'true');
+    const streamEl = widget.querySelector('#acBtwStream');
+    if (streamEl) {
+      streamEl.innerHTML = renderBtwMessagesHtml();
+      bindBtwStreamMessageActions(streamEl);
+      if (scrollBottom) streamEl.scrollTop = streamEl.scrollHeight;
+    }
+    const inp = widget.querySelector('#acBtwInput');
+    const sendBtn = widget.querySelector('#acBtwSendBtn');
+    if (inp) {
+      inp.disabled = btwBusy;
+      if (inp.value !== btwDraft) inp.value = btwDraft;
+      if (focusInput && btwOpen && !btwBusy) {
+        requestAnimationFrame(() => inp.focus());
+      }
+    }
+    if (sendBtn) {
+      sendBtn.disabled = btwBusy;
+      sendBtn.textContent = btwBusy ? '思考中' : '发送';
+    }
+  }
+
+  function openBtwWidget({ initialQuestion = '' } = {}) {
+    btwOpen = true;
+    syncBtwWidgetInPlace({ focusInput: !initialQuestion, scrollBottom: true });
+    if (String(initialQuestion || '').trim()) {
+      handleSendBtwQuestion(String(initialQuestion).trim());
+    }
+  }
+
+  function closeBtwWidget() {
+    resetBtwState();
+    syncBtwWidgetInPlace();
+    hostEl.querySelector('#acComposer')?.focus();
+  }
+
+  async function handleSendBtwQuestion(rawOverride = null) {
+    if (!activeRoomId || btwBusy) return;
+    const inp = hostEl.querySelector('#acBtwInput');
+    const question = String(rawOverride !== null ? rawOverride : inp?.value || btwDraft).trim();
+    if (!question) return;
+    const historySnapshot = btwMessages
+      .filter((m) => !m.error && (m.role === 'user' || m.role === 'assistant'))
+      .map((m) => ({ role: m.role, content: m.content }));
+    btwMessages = [
+      ...btwMessages,
+      { id: `btw-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, role: 'user', content: question },
+    ];
+    btwDraft = '';
+    btwBusy = true;
+    syncBtwWidgetInPlace({ scrollBottom: true });
+
+    const curRoom = activeRoom();
+    const dmRoleId = isDmRoom(curRoom) ? getDmRoleIdFromRoom(curRoom) : '';
+    const reqRoomId = activeRoomId;
+
+    try {
+      const res = await apiPost(`/api/agent-chat/rooms/${encodeURIComponent(reqRoomId)}/btw`, {
+        question,
+        history: historySnapshot,
+        ...(dmRoleId ? { roleId: dmRoleId } : {}),
+      });
+      if (destroyed || !btwOpen || reqRoomId !== activeRoomId) return;
+      btwMessages = [
+        ...btwMessages,
+        {
+          id: `btw-a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: 'assistant',
+          content: String(res?.answer || '（未返回内容）'),
+          model: res?.model || '',
+          roleName: res?.roleName || '',
+          elapsedMs: res?.elapsedMs || 0,
+          error: false,
+        },
+      ];
+    } catch (err) {
+      if (destroyed || !btwOpen || reqRoomId !== activeRoomId) return;
+      btwMessages = [
+        ...btwMessages,
+        {
+          id: `btw-e-${Date.now()}`,
+          role: 'assistant',
+          content: err?.message || '临时旁白请求失败',
+          error: true,
+        },
+      ];
+    } finally {
+      if (!destroyed && reqRoomId === activeRoomId) {
+        btwBusy = false;
+        syncBtwWidgetInPlace({ focusInput: btwOpen, scrollBottom: true });
+      }
+    }
+  }
+
+  function bindBtwWidgetEvents() {
+    const widget = hostEl.querySelector('#acBtwWidget');
+    if (!widget) return;
+    bindBtwStreamMessageActions(widget.querySelector('#acBtwStream'));
+    widget.querySelector('#acBtwClearBtn')?.addEventListener('click', () => {
+      btwMessages = [];
+      syncBtwWidgetInPlace({ focusInput: true });
+    });
+    widget.querySelector('#acBtwCloseBtn')?.addEventListener('click', () => {
+      closeBtwWidget();
+    });
+    const inp = widget.querySelector('#acBtwInput');
+    if (inp) {
+      inp.addEventListener('input', (e) => {
+        btwDraft = e.target.value;
+      });
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          closeBtwWidget();
+          return;
+        }
+        if (e.key === 'Enter' && !e.shiftKey) {
+          if (e.isComposing || e.keyCode === 229 || isImeComposing) return;
+          e.preventDefault();
+          handleSendBtwQuestion();
+        }
+      });
+    }
+    widget.querySelector('#acBtwSendBtn')?.addEventListener('click', () => {
+      handleSendBtwQuestion();
+    });
   }
 
   function openCustomSkillsModal() {
@@ -4625,6 +6239,53 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const attachmentIds = serialized.attachmentIds || [];
     if ((!rawText && activeSkillObjs.length === 0 && attachmentIds.length === 0) || sending || !activeRoomId) return;
 
+    // Leading slash command execution & typo guard (before sending to main AI stream)
+    if (rawText.startsWith('/') && attachmentIds.length === 0) {
+      const slashMatch = rawText.match(/^\/([a-zA-Z0-9_\u4e00-\u9fa5-]+)(?:\s+([\s\S]*))?$/);
+      if (slashMatch) {
+        const cmdWord = slashMatch[1];
+        const cmdLower = cmdWord.toLowerCase();
+        const cmdArgs = String(slashMatch[2] || '').trim();
+        const exactBuiltin = BUILTIN_SLASH_COMMANDS.find(
+          (c) => c.command.slice(1).toLowerCase() === cmdLower
+        );
+        if (exactBuiltin) {
+          clearComposerInPlace();
+          await executeBuiltinSlashCommand(exactBuiltin.command, cmdArgs);
+          return;
+        }
+        const matchesCustomSkill = getCommandSkills().some(
+          (sk) => String(sk.command || '').toLowerCase() === `/${cmdLower}`
+        );
+        if (!matchesCustomSkill && cmdLower.length >= 2) {
+          let bestBuiltin = null;
+          let bestDist = Infinity;
+          for (const c of BUILTIN_SLASH_COMMANDS) {
+            const d = editDistance(cmdLower, c.command.slice(1).toLowerCase());
+            if (d <= 2 && d < bestDist) {
+              bestDist = d;
+              bestBuiltin = c;
+            }
+          }
+          if (bestBuiltin) {
+            toast(`未识别指令 /${cmdWord}，已为你联想 ${bestBuiltin.command}（回车执行）`, 'warn');
+            skillCandidates = computeSlashCandidates(cmdLower);
+            const bestIdx = skillCandidates.findIndex((x) => x.id === bestBuiltin.id);
+            skillMenuIdx = bestIdx >= 0 ? bestIdx : 0;
+            skillMenuOpen = true;
+            const skPop = hostEl.querySelector('#acSkillPop');
+            if (skPop) {
+              skPop.classList.add('open');
+              skPop.innerHTML = renderSkillPopoverInnerHtml();
+              bindSkillPopEvents(skPop);
+            }
+            if (composerEl) focusRichComposerEnd(composerEl);
+            return;
+          }
+        }
+      }
+    }
+
     const skillPromptNotes = activeSkillObjs
       .filter((sk) => sk.prompt)
       .map((sk) => `[Skill ${sk.command}（${sk.title}）：${sk.prompt}]`);
@@ -4642,8 +6303,29 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     skillMenuOpen = false;
     const curRoom = activeRoom();
     const inAssistant = isAssistantRoom(curRoom) || activeRoomId === ASSISTANT_ROOM_ID;
+    const inDm = isDmRoom(curRoom);
     const shouldForceSpawn = inAssistant && Boolean(forceSpawnChannel);
-    const effectiveTeamEgm = !inAssistant && Boolean(teamEgmMode);
+    const effectiveTeamEgm = !inAssistant && !inDm && Boolean(teamEgmMode);
+
+    // If sending in an archived session, reactivate it immediately
+    if (curRoom?.archived) {
+      patchChannelRoom(activeRoomId, { archived: false })
+        .then((unarchRoom) => {
+          if (!destroyed && unarchRoom) {
+            const idx = rooms.findIndex((r) => r.id === unarchRoom.id);
+            if (idx >= 0) rooms[idx] = { ...rooms[idx], ...unarchRoom, archived: false };
+            broadcastChannelsSync('agent-chat');
+            hostEl.querySelector('#acArchivedBanner')?.remove();
+            hostEl.querySelector('#acBtnSessionSwitch .ac-sess-arch-pill')?.remove();
+            const archBtn = hostEl.querySelector('#acBtnArchiveSession');
+            if (archBtn) {
+              archBtn.innerHTML = '<span>📦 归档</span>';
+              archBtn.title = '归档当前会话并移入归档箱';
+            }
+          }
+        })
+        .catch(() => {});
+    }
 
     // Clear composer & update send button state in-place (ZERO full-page render flicker!)
     composerText = '';
@@ -4681,8 +6363,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             replyToMsgId: quoteIds[0] || null,
             replyToMessageId: quoteIds[0] || '',
             ...(quoteIds.length ? { replyToMessageIds: quoteIds } : {}),
-            teamMode: effectiveTeamEgm,
-            autoEgmReview: effectiveTeamEgm || Boolean(curRoom?.autoEgmReview),
+            teamMode: inDm ? false : effectiveTeamEgm,
+            autoEgmReview: inDm ? false : effectiveTeamEgm || Boolean(curRoom?.autoEgmReview),
             ...(explicitRoleIds.length ? { explicitRoleIds } : {}),
             ...(activeSkillObjs.length ? { skills: activeSkillObjs.map((sk) => sk.command) } : {}),
             ...(attachmentIds.length ? { attachmentIds } : {}),
@@ -5540,6 +7222,19 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     return list.filter((id) => roles.some((r) => r.id === id));
   }
 
+  function getMcpServerRawAllowedRoleIds(srv) {
+    const list = Array.isArray(srv?.allowedRoles) ? srv.allowedRoles : [];
+    if (list.includes('*')) {
+      return Array.from(
+        new Set([
+          ...roles.map((r) => r.id),
+          ...list.map((id) => String(id || '').trim()).filter((id) => id && id !== '*'),
+        ])
+      );
+    }
+    return Array.from(new Set(list.map((id) => String(id || '').trim()).filter(Boolean)));
+  }
+
   function getCoreOpsRoleIds() {
     const picked = roles
       .filter(
@@ -5596,7 +7291,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   async function handleToggleRoleMcpServer(serverId, roleId) {
     const srv = (mcpData?.mcpServers || []).find((s) => s.id === serverId);
     if (!srv || !srv.editableRoles || !roleId) return false;
-    const curIds = new Set(getMcpServerAllowedRoleIds(srv));
+    const curIds = new Set(getMcpServerRawAllowedRoleIds(srv));
     const willAllow = !curIds.has(roleId);
     if (willAllow) curIds.add(roleId);
     else curIds.delete(roleId);
@@ -5611,19 +7306,25 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   function getMcpServerIconMeta(srv) {
     const id = String(srv?.id || '').toLowerCase();
     const name = String(srv?.name || '').toLowerCase();
+    if (id === 'gitlab' || id.includes('gitlab') || name.includes('gitlab')) {
+      return { tone: 'amber', svg: AC_ICONS.gitlab, label: 'GitLab' };
+    }
+    if (id === 'github' || id.includes('github') || name.includes('github')) {
+      return { tone: 'slate', svg: AC_ICONS.github, label: 'GitHub' };
+    }
     if (id === 'fnos' || /\b(fnos|nas)\b/.test(id) || name.includes('飞牛') || name.includes('nas')) {
-      return { tone: 'teal', svg: AC_ICONS.hardDrive };
+      return { tone: 'teal', svg: AC_ICONS.hardDrive, label: 'NAS' };
     }
     if (id === 'home-assets' || id.includes('asset') || name.includes('资产')) {
-      return { tone: 'amber', svg: AC_ICONS.package };
+      return { tone: 'amber', svg: AC_ICONS.package, label: '资产' };
     }
     if (id === 'connected-services' || id.includes('connected') || id.includes('cloud')) {
-      return { tone: 'indigo', svg: AC_ICONS.cloud };
+      return { tone: 'indigo', svg: AC_ICONS.cloud, label: '云服务' };
     }
     if (id === 'homenet' || id.includes('homenet')) {
-      return { tone: 'blue', svg: AC_ICONS.network };
+      return { tone: 'blue', svg: AC_ICONS.network, label: 'HomeNet' };
     }
-    return { tone: 'violet', svg: AC_ICONS.plug };
+    return { tone: 'violet', svg: AC_ICONS.plug, label: 'MCP' };
   }
 
   async function ensureMcpIconList(force = false) {
@@ -5683,7 +7384,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   async function handleAddRoleToMcpServer(serverId, roleId) {
     const srv = (mcpData?.mcpServers || []).find((s) => s.id === serverId);
     if (!srv || !srv.editableRoles || !roleId) return false;
-    const curIds = new Set(getMcpServerAllowedRoleIds(srv));
+    const curIds = new Set(getMcpServerRawAllowedRoleIds(srv));
     if (curIds.has(roleId)) return true;
     curIds.add(roleId);
     const roleName = roles.find((r) => r.id === roleId)?.name || roleId;
@@ -5697,7 +7398,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   async function handleRemoveRoleFromMcpServer(serverId, roleId) {
     const srv = (mcpData?.mcpServers || []).find((s) => s.id === serverId);
     if (!srv || !srv.editableRoles || !roleId) return false;
-    const nextIds = getMcpServerAllowedRoleIds(srv).filter((id) => id !== roleId);
+    const nextIds = getMcpServerRawAllowedRoleIds(srv).filter((id) => id !== roleId);
     const roleName = roles.find((r) => r.id === roleId)?.name || roleId;
     return handleUpdateMcpServerRoles(
       serverId,
@@ -5824,9 +7525,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     pop.querySelector('[data-mcp-pop-add-all]')?.addEventListener('click', () => {
       closeMcpAddRolePopover();
+      const mergedIds = Array.from(new Set([...getMcpServerRawAllowedRoleIds(srv), ...roles.map((r) => r.id)]));
       handleUpdateMcpServerRoles(
         serverId,
-        roles.map((r) => r.id),
+        mergedIds,
         `已为「${srv.name || serverId}」授权全部角色`
       );
     });
@@ -6041,6 +7743,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     closeMcpAddRolePopover();
     const isEdit = Boolean(existingServer && existingServer.id);
     let draftIconUrl = String(existingServer?.iconUrl || '').trim();
+    const preservedRemoteRoles = isEdit
+      ? getMcpServerRawAllowedRoleIds(existingServer).filter((id) => !roles.some((r) => r.id === id))
+      : [];
     const initialRoles = isEdit
       ? getMcpServerAllowedRoleIds(existingServer)
       : (() => {
@@ -6376,7 +8081,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             iconUrl: draftIconUrl,
             toolsSummary,
             authHeaderName: authHeader,
-            allowedRoles: Array.from(selectedRoles),
+            allowedRoles: Array.from(new Set([...selectedRoles, ...preservedRemoteRoles])),
           };
           if (isEdit) {
             if (clearAuthToken) {
@@ -6930,22 +8635,31 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       : isGwReady
         ? `引擎就绪`
         : isUnconfigured
-          ? `未连接 · 去配置`
+          ? `未连接`
           : config?.hasToken
-            ? `连接异常 · 检查`
-            : `未连接 · 去配置`;
+            ? `连接异常`
+            : `未连接`;
     const connTitle = isLive
-      ? `DSH 12 在线 · ${connection.latencyMs ?? 0}ms（点击管理 AI 引擎）`
+      ? `DSH 12 在线 · ${connection.latencyMs ?? 0}ms`
       : isGwReady
-        ? `模型网关已就绪（点击管理 AI 引擎）`
-        : `点击前往「AI 引擎接入」配置连接`;
+        ? `模型网关已就绪`
+        : isUnconfigured || !config?.hasToken
+          ? `AI 引擎未连接`
+          : `DSH 连接异常`;
 
     return `
       ${contextStats?.continuousRemainingSec > 0 ? `<span class="ac-pill ok" title="连续直通剩余时间">直通 ${contextStats.continuousRemainingSec}s</span>` : ''}
-      <button type="button" class="ac-conn-pill is-compact ${connCls}" id="acBtnConnConfig" title="${esc(connTitle)}">
+      <button
+        type="button"
+        class="ac-btn subtle sm ac-stage-ico-btn"
+        id="acBtnOpenHistorySearch"
+        title="搜索历史对话 (Ctrl+K / ⌘K)"
+        aria-label="搜索历史对话"
+      >${AC_ICONS.search}</button>
+      <span class="ac-conn-pill is-compact ${connCls}" role="status" title="${esc(connTitle)}">
         <span class="ac-dot"></span>
         <span>${esc(connLabel)}</span>
-      </button>
+      </span>
       <button
         type="button"
         class="ac-btn subtle sm ac-stage-collapse-btn ${inspectorCollapsed ? 'is-collapsed' : ''}"
@@ -7229,6 +8943,17 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const effectiveThought = m.thoughtLevel || m.meta?.thoughtLevel || '';
     const switchCount = Array.isArray(m.modelSwitches) ? m.modelSwitches.length : 0;
 
+    const msgHtmlArtifacts = !isUser
+      ? Array.isArray(m.meta?.htmlArtifacts)
+        ? m.meta.htmlArtifacts
+        : Array.isArray(m.htmlArtifacts)
+          ? m.htmlArtifacts
+          : []
+      : [];
+    const msgHtmlArtifactIds = new Set(
+      msgHtmlArtifacts.map((ha) => String(ha?.id || ha?.artifactId || '').trim()).filter(Boolean)
+    );
+
     const msgAttRaw = [
       ...(Array.isArray(m.meta?.attachments) ? m.meta.attachments : []),
       ...(Array.isArray(m.meta?.artifacts) ? m.meta.artifacts : []),
@@ -7238,7 +8963,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const msgAttachments = [];
     for (const item of msgAttRaw) {
       const aid = item?.id || item?.artifactId;
-      if (!aid || seenMsgAtt.has(aid)) continue;
+      if (!aid || seenMsgAtt.has(aid) || msgHtmlArtifactIds.has(aid)) continue;
       seenMsgAtt.add(aid);
       msgAttachments.push(item);
     }
@@ -7313,8 +9038,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const isStreamingStatus = !isUser && (m.status === 'running' || m.status === 'queued');
     const isStillRevealing = Boolean(!isUser && revealStates.get(m.id));
     const htmlPreviewCardsHtml =
-      !isUser && !isStreamingStatus && !isStillRevealing && displayContent
-        ? renderHtmlPreviewCardsHtml(m.id, displayContent)
+      !isUser && !isStreamingStatus && !isStillRevealing && (msgHtmlArtifacts.length > 0 || displayContent)
+        ? renderHtmlPreviewCardsHtml(m.id, displayContent, msgHtmlArtifacts)
         : '';
     const hasRenderedHtmlPreview = Boolean(htmlPreviewCardsHtml);
 
@@ -7428,7 +9153,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                     <div class="ac-msg-text">${renderMarkdownLite(displayContent, { roles })}</div>
                     <div class="ac-msg-collapse-fade" aria-hidden="true"></div>
                   </div>
-                  <div class="ac-msg-collapse-bar">
+                  <div class="ac-msg-collapse-bar ${isExp ? 'is-expanded' : ''}">
                     <button
                       type="button"
                       class="ac-msg-collapse-btn"
@@ -7467,6 +9192,31 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${approvalHtml}
           </div>
           <div class="ac-msg-actions">
+            ${
+              isUser
+                ? `
+                  <button
+                    type="button"
+                    class="ac-act-btn"
+                    data-retry-msg="${esc(m.id)}"
+                    title="重新回答此问题"
+                  >↻ 重新回答</button>
+                  <button
+                    type="button"
+                    class="ac-act-btn"
+                    data-edit-user-msg="${esc(m.id)}"
+                    title="填回输入框再次编辑并发送"
+                  >✎ 再次编辑</button>
+                  <button
+                    type="button"
+                    class="ac-act-btn"
+                    data-ac-copy="${esc(String(m.content || ''))}"
+                    data-ac-copy-msg="已复制问题内容"
+                    title="复制问题内容"
+                  >复制</button>
+                `
+                : ''
+            }
             <button
               type="button"
               class="ac-act-btn"
@@ -7482,11 +9232,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 : ''
             }
             ${
-              !isUser && m.status !== 'running' && m.status !== 'queued'
-                ? `<button type="button" class="ac-act-btn ${['error', 'failed', 'expired'].includes(m.status) ? 'is-retry-primary' : ''}" data-retry-msg="${esc(m.id)}" title="使用当前角色模型重新生成此回答">↻ 重新回答</button>`
+              !isUser &&
+              role &&
+              !inAssistant &&
+              !isDmRoom(curRoom) &&
+              getMentionableRolesForCurrentRoom().some((mr) => mr.id === role.id)
+                ? `<button type="button" class="ac-act-btn" data-insert-at="@${esc(role.name)}">@${esc(role.name)}</button>`
                 : ''
             }
-            ${!isUser && role && !inAssistant && !isDmRoom(curRoom) ? `<button type="button" class="ac-act-btn" data-insert-at="@${esc(role.name)}">@${esc(role.name)}</button>` : ''}
             ${
               !isUser && (m.status === 'running' || m.status === 'queued')
                 ? `<button type="button" class="ac-act-btn" data-cancel-msg="${esc(m.id)}">${isConcurrentSubagentMsg ? '⏹ 停止子代理' : '⏹ 停止生成'}</button>`
@@ -8634,8 +10387,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       })
       .join('~');
     const traceOpenSig = Array.from(openTraceIds).sort().join(',');
+    const segOpenSig = Array.from(expandedSegmentIds).sort().join(',');
     const visLim = getRoomVisibleHistoryLimit(activeRoomId);
-    return `${activeRoomId}#${messages.length}#lim=${visLim}#${traceOpenSig}#${editingSpawnCardKey}#${msgSig}`;
+    return `${activeRoomId}#${messages.length}#lim=${visLim}#seg=${segOpenSig}#${traceOpenSig}#${editingSpawnCardKey}#${msgSig}`;
   }
 
   function addReplyQuoteInPlace(quoteObj) {
@@ -8681,8 +10435,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         }
       : null;
 
+    const chiefRole = rMap.get('chief') || roles.find((r) => r?.isSteward) || roles[0] || null;
     const roomMembers = inAssistant
-      ? roles
+      ? chiefRole
+        ? [chiefRole]
+        : []
       : inDm
         ? dmRole
           ? [dmRole]
@@ -8830,7 +10587,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const seenCurrentArtIds = new Set();
     for (const a of [...roomArtifacts, ...artifacts]) {
       if (!a?.id || seenCurrentArtIds.has(a.id)) continue;
-      if (a.roomId && activeRoomId && a.roomId !== activeRoomId) continue;
+      if (!activeRoomId || a.roomId !== activeRoomId) continue;
       if (a.roomDisbanded) continue;
       seenCurrentArtIds.add(a.id);
       currentRoomArtifacts.push(a);
@@ -9079,17 +10836,23 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ? mergedRoomArts
                 .map((a) => {
                   const isImg = a.category === 'image' || String(a.mimeType || '').startsWith('image/');
-                  const ic = isImg ? AC_ICONS.image : a.category === 'code' ? AC_ICONS.code : a.category === 'report' ? AC_ICONS.fileText : a.category === 'config' ? AC_ICONS.settings : AC_ICONS.paperclip;
+                  const isHtml = a.category === 'html' || String(a.mimeType || '').includes('text/html');
+                  const ic = isHtml ? AC_ICONS.globe : isImg ? AC_ICONS.image : a.category === 'code' ? AC_ICONS.code : a.category === 'report' ? AC_ICONS.fileText : a.category === 'config' ? AC_ICONS.settings : AC_ICONS.paperclip;
                   const proto = a.protocol || 'local';
                   const url = a.previewUrl || `/api/agent-chat/artifacts/${encodeURIComponent(a.id)}/content`;
                   const dlUrl = `${url}${url.includes('?') ? '&' : '?'}download=1`;
                   const title = String(a.title || a.filename || a.id).replace(/^(?:🖼️|📄|📎)\s*/, '');
                   const sz = fmtBytesMini(a.sizeBytes);
+                  const artRoleName =
+                    String(a.roleName || '').trim() ||
+                    (a.roleId ? rMap.get(a.roleId)?.name || a.roleId : '') ||
+                    (a.source === 'upload' ? '用户上传' : '');
                   return `
               <div class="ac-card ac-room-art-card">
                 <div style="display:flex;align-items:center;gap:6px;min-width:0;">
                   <span style="display:inline-flex;flex-shrink:0;">${ic}</span>
                   <span class="mono" style="font-size:12px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;" title="${esc(title)}">${esc(title)}</span>
+                  ${artRoleName ? `<span class="ac-pill indigo" title="产出角色：${esc(artRoleName)}">${esc(artRoleName)}</span>` : ''}
                   <span class="ac-pill teal">${esc(proto)}</span>
                 </div>
                 ${
@@ -9103,8 +10866,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   <span class="mono" style="font-size:10.5px;color:var(--text-muted);">${esc(sz ? `${sz} · ` : '')}${esc(fmtClock(a.createdAt))}</span>
                   <div style="display:flex;gap:5px;flex-wrap:wrap;">
                     ${
+                      a.messageId
+                        ? `<button type="button" class="ac-btn subtle sm" data-jump-art-msg="${esc(a.messageId)}" title="滚动并高亮对应对话消息">定位消息</button>`
+                        : ''
+                    }
+                    ${
                       isImg
-                        ? `<button type="button" class="ac-btn subtle sm" data-chat-lightbox-url="${esc(url)}" data-chat-lightbox-title="${esc(title)}">预览</button>`
+                        ? `<button type="button" class="ac-btn subtle sm" data-chat-lightbox-url="${esc(url)}" data-chat-lightbox-title="${esc(title)}">预览</button><button type="button" class="ac-btn subtle sm" data-open-art-hub-item="${esc(a.id)}">详情</button>`
                         : `<button type="button" class="ac-btn subtle sm" data-open-art-hub-item="${esc(a.id)}">预览</button>`
                     }
                     <button
@@ -9269,7 +11037,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
               <div class="ac-rrd-foot">
                 <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                  ${!inDm ? `<button type="button" class="ac-btn primary sm" data-insert-at="@${esc(r.name)}">@ 点名发言</button>` : ''}
+                  ${!inDm && !inAssistant ? `<button type="button" class="ac-btn primary sm" data-insert-at="@${esc(r.name)}">@ 点名发言</button>` : ''}
                 </div>
                 <button type="button" class="ac-btn subtle sm" data-goto-role-settings="${esc(r.id)}">去角色管理编辑 ↗</button>
               </div>
@@ -9315,7 +11083,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;">
                   <div style="min-width:0;flex:1;overflow:hidden;">${renderRoleModelPillHtml(r, { compact: true })}</div>
                   <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-                    ${!inDm ? `<button type="button" class="ac-btn subtle sm" data-insert-at="@${esc(r.name)}">@ 点名</button>` : ''}
+                    ${!inDm && !inAssistant ? `<button type="button" class="ac-btn subtle sm" data-insert-at="@${esc(r.name)}">@ 点名</button>` : ''}
                     <span class="ac-member-detail-cue">详情 ›</span>
                   </div>
                 </div>
@@ -9677,11 +11445,92 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       };
     }
 
+    const renderMsgListWithGaps = (list) =>
+      list
+        .map((m, idx) => {
+          let gapHtml = '';
+          const curTs = Date.parse(m.createdAt || '');
+          const prevTs = idx > 0 ? Date.parse(list[idx - 1]?.createdAt || '') : 0;
+          if (idx > 0 && Number.isFinite(curTs) && Number.isFinite(prevTs) && curTs - prevTs >= 3600000) {
+            gapHtml = `<div class="ac-time-gap">${esc(fmtClock(curTs))}</div>`;
+          }
+          return gapHtml + renderMessageItem(m, rMap);
+        })
+        .join('');
+
     const streamInnerHtml = messages.length
       ? (() => {
+          // Split messages into archived context segments separated by divider messages, plus active live tail
+          const segments = [];
+          let curBucket = [];
+          for (const m of messages) {
+            if (m && m.senderType === 'divider') {
+              segments.push({ divider: m, msgs: curBucket });
+              curBucket = [];
+            } else if (m) {
+              curBucket.push(m);
+            }
+          }
+          const liveMsgs = curBucket;
+
+          const segmentsHtml = segments
+            .map(({ divider: div, msgs: segMsgs }) => {
+              const firstUser = segMsgs.find((x) => x.senderType === 'user' && String(x.content || '').trim());
+              const rawFirstUser = firstUser ? String(firstUser.content || '').replace(/\s+/g, ' ').trim() : '';
+              const fallbackTitle = rawFirstUser
+                ? rawFirstUser.length > 28
+                  ? `${rawFirstUser.slice(0, 28)}…`
+                  : rawFirstUser
+                : '历史对话段';
+              const segTitle = String(div.meta?.segmentTitle || '').trim() || fallbackTitle;
+              const segCount =
+                segMsgs.length > 0 ? segMsgs.length : Number(div.meta?.segmentMessageCount || 0);
+              const isExpanded = expandedSegmentIds.has(div.id);
+              const bodyHtml =
+                isExpanded && segMsgs.length > 0
+                  ? `
+                    <div class="ac-archived-segment-body">
+                      <div class="ac-archived-segment-cap">
+                        <span class="ac-archived-segment-cap-lbl">📦 历史对话段 · 「${esc(segTitle)}」 · ${segCount} 条</span>
+                        <button type="button" class="ac-seg-collapse-btn" data-toggle-segment="${esc(div.id)}">收起历史段 ▴</button>
+                      </div>
+                      <div class="ac-archived-segment-msgs">
+                        ${renderMsgListWithGaps(segMsgs)}
+                      </div>
+                      <div class="ac-archived-segment-foot">
+                        <button type="button" class="ac-seg-collapse-btn" data-toggle-segment="${esc(div.id)}">收起历史段 ▴</button>
+                      </div>
+                    </div>
+                  `
+                  : '';
+              const barLabel =
+                segCount > 0
+                  ? `📦 已清空上下文 · 「${esc(segTitle)}」 · ${segCount} 条消息`
+                  : `✨ ${esc(div.content || '上下文已清空 · 以下开启新对话')}`;
+              return `
+                <div class="ac-archived-segment ${isExpanded ? 'is-expanded' : ''}" data-segment-divider="${esc(div.id)}">
+                  ${bodyHtml}
+                  <div class="ac-clear-divider-bar ${isExpanded ? 'is-expanded' : ''}" data-msg-id="${esc(div.id)}">
+                    <span class="ac-clear-divider-line" aria-hidden="true"></span>
+                    <span class="ac-clear-divider-pill">
+                      <span class="ac-clear-divider-text">${barLabel}</span>
+                      ${
+                        segMsgs.length > 0
+                          ? `<button type="button" class="ac-divider-toggle" data-toggle-segment="${esc(div.id)}" aria-expanded="${String(isExpanded)}">${isExpanded ? '收起历史 ▴' : '展开历史 ▾'}</button>`
+                          : ''
+                      }
+                      <button type="button" class="ac-divider-undo" data-undo-divider="${esc(div.id)}">撤销分割</button>
+                    </span>
+                    <span class="ac-clear-divider-line" aria-hidden="true"></span>
+                  </div>
+                </div>
+              `;
+            })
+            .join('');
+
           const visLim = getRoomVisibleHistoryLimit(activeRoomId);
-          const hiddenCount = messages.length > visLim ? messages.length - visLim : 0;
-          const visibleMsgs = hiddenCount > 0 ? messages.slice(hiddenCount) : messages;
+          const hiddenCount = liveMsgs.length > visLim ? liveMsgs.length - visLim : 0;
+          const visibleLiveMsgs = hiddenCount > 0 ? liveMsgs.slice(hiddenCount) : liveMsgs;
           const foldBannerHtml =
             hiddenCount > 0
               ? `
@@ -9701,18 +11550,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 </div>
               `
               : '';
-          const renderedMsgs = visibleMsgs
-            .map((m, idx) => {
-              let gapHtml = '';
-              const curTs = Date.parse(m.createdAt || '');
-              const prevTs = idx > 0 ? Date.parse(visibleMsgs[idx - 1]?.createdAt || '') : 0;
-              if (idx > 0 && Number.isFinite(curTs) && Number.isFinite(prevTs) && curTs - prevTs >= 3600000) {
-                gapHtml = `<div class="ac-time-gap">${esc(fmtClock(curTs))}</div>`;
-              }
-              return gapHtml + renderMessageItem(m, rMap);
-            })
-            .join('');
-          return `${foldBannerHtml}${renderedMsgs}`;
+          const liveHtml = renderMsgListWithGaps(visibleLiveMsgs);
+          const freshAfterClearHint =
+            segments.length > 0 && liveMsgs.length === 0
+              ? `<div class="ac-post-clear-hint">上下文已清空，以下发送的消息将开启全新对话段</div>`
+              : '';
+          return `${segmentsHtml}${foldBannerHtml}${liveHtml}${freshAfterClearHint}`;
         })()
       : inAssistant
         ? `<div class="ac-welcome-card">
@@ -9763,6 +11606,43 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
 
     const chiefRoleObj = rMap.get('chief') || { id: 'chief', name: '小黑', avatar: 'chief' };
+    const sessionDispTitle = getSessionDisplayTitle(room);
+    const sessionSwitcherBtnHtml =
+      inAssistant || inDm
+        ? `
+          <button
+            type="button"
+            class="ac-sess-switch-btn ${sessionPopOpen ? 'is-open' : ''}"
+            id="acBtnSessionSwitch"
+            aria-expanded="${String(sessionPopOpen)}"
+            title="切换历史会话或查看归档箱"
+          >
+            <span class="ac-sess-switch-name">${esc(sessionDispTitle)}</span>
+            ${room?.archived ? '<span class="ac-pill warn ac-sess-arch-pill">已归档</span>' : ''}
+            <span class="ac-sess-switch-caret" aria-hidden="true">▾</span>
+          </button>
+        `
+        : '';
+
+    const sessionActionBtnsHtml =
+      inAssistant || inDm
+        ? `
+          <button
+            type="button"
+            class="ac-btn subtle sm ac-stage-sess-btn"
+            data-new-session="1"
+            title="保留当前对话并新建一个空白会话"
+            ${sessionActionBusy ? 'disabled' : ''}
+          ><span>＋ 新会话</span></button>
+          <button
+            type="button"
+            class="ac-btn subtle sm ac-stage-sess-btn"
+            id="acBtnArchiveSession"
+            title="${room?.archived ? '将当前已归档会话恢复为活跃会话' : '归档当前会话并移入归档箱'}"
+            ${sessionActionBusy ? 'disabled' : ''}
+          ><span>${room?.archived ? '↩ 恢复' : '📦 归档'}</span></button>
+        `
+        : '';
 
     const stageHeadHtml = inAssistant
       ? `
@@ -9770,18 +11650,20 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           <div class="ac-stage-head-left">
             ${renderRoleAvatar({ id: 'chief', name: '小黑', avatar: 'chief' }, '')}
             <div class="ac-pane-title">
-              <span>✦ 主助理 · 小黑</span>
+              <span class="ac-stage-role-lbl">✦ 小黑</span>
+              ${sessionSwitcherBtnHtml}
               ${renderRoleModelPillHtml(chiefRoleObj)}
             </div>
           </div>
           <div class="ac-stage-ctx-slot" id="acStageCtxSlot">${stageCtxStripHtml}</div>
           <div class="ac-stage-head-actions">
+            ${sessionActionBtnsHtml}
             <button
               type="button"
               class="ac-btn ${forceSpawnChannel ? 'primary' : 'subtle'} sm"
               id="acBtnSpawnChannel"
               title="下一条消息拉起多角色协作频道"
-            >${AC_ICONS.users}<span>${forceSpawnChannel ? '派生多角色频道 · 已开' : '派生多角色频道'}</span></button>
+            >${AC_ICONS.users}<span>${forceSpawnChannel ? '派生频道 · 已开' : '派生频道'}</span></button>
             <span class="ac-stage-act-sep" aria-hidden="true"></span>
             ${renderStageRightToolsHtml()}
           </div>
@@ -9793,12 +11675,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           <div class="ac-stage-head-left">
             ${renderRoleAvatar(dmRole, '')}
             <div class="ac-pane-title">
-              <span>${esc(dmRole?.name || room?.name || '角色')}</span>
+              <span class="ac-stage-role-lbl">${esc(dmRole?.name || room?.name || '角色')}</span>
+              ${sessionSwitcherBtnHtml}
               ${renderRoleModelPillHtml(dmRole)}
             </div>
           </div>
           <div class="ac-stage-ctx-slot" id="acStageCtxSlot">${stageCtxStripHtml}</div>
           <div class="ac-stage-head-actions">
+            ${sessionActionBtnsHtml}
             <button type="button" class="ac-btn subtle sm" data-goto-role-settings="${esc(dmRole?.id || '')}">角色配置 ↗</button>
             <span class="ac-stage-act-sep" aria-hidden="true"></span>
             ${renderStageRightToolsHtml()}
@@ -9847,6 +11731,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         </div>
       `;
 
+    const archivedBannerHtml = room?.archived
+      ? `
+        <div class="ac-archived-banner" id="acArchivedBanner">
+          <span class="ac-archived-banner-txt">📦 当前正在查看已归档会话（只读存档状态，发消息或点击恢复可重新激活）</span>
+          <button type="button" class="ac-btn primary sm" id="acBtnRestoreArchivedRoom">恢复为活跃会话</button>
+        </div>
+      `
+      : '';
+
     const streamAnimCls = roomSwapAnimPending ? 'is-room-swapping' : '';
     const rightPaneAnimCls = rightPaneAnimPending ? 'is-pane-enter' : '';
     roomSwapAnimPending = false;
@@ -9858,7 +11751,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         <section class="ac-pane ac-pane-chat">
           ${stageHeadHtml}
 
+          ${
+            inAssistant || inDm
+              ? `<div class="ac-session-pop ${sessionPopOpen ? 'open' : ''}" id="acSessionPop">${sessionPopOpen ? renderSessionPopoverInnerHtml() : ''}</div>`
+              : ''
+          }
+
           <div id="acSubagentSlot">${subagentBarHtml}</div>
+
+          ${archivedBannerHtml}
 
           <div class="ac-stream-shell">
             <div class="ac-stream ${streamAnimCls}" id="acStream" data-room-id="${esc(activeRoomId)}">
@@ -9872,6 +11773,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </div>
 
           <div id="acActivitySlot">${activityBannerHtml}</div>
+
+          ${renderBtwWidgetHtml()}
 
           <div class="ac-composer-wrap" id="acComposerWrap">
             <div class="ac-mention-pop ${mentionOpen ? 'open' : ''}" id="acMentionPop">
@@ -9907,10 +11810,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 spellcheck="false"
                 data-placeholder="${
                   inAssistant
-                    ? '向小黑发问，支持粘贴截图、拖拽文件或输入 / 技能…'
+                    ? '向小黑发问，输入 / 使用内置指令或技能，支持粘贴截图、拖拽文件…'
                     : inDm
-                      ? `与 ${esc(dmRole?.name || '角色')} 对话，支持粘贴截图或拖拽文件…`
-                      : '输入需求，@ 点名角色、/ 调用技能，支持粘贴截图或拖拽文件…'
+                      ? `与 ${esc(dmRole?.name || '角色')} 对话，输入 / 使用指令，支持粘贴截图或拖拽文件…`
+                      : '输入需求，@ 点名角色、/ 调用指令与技能，支持粘贴截图或拖拽文件…'
                 }"
               >${composerHtml}</div>
               <div class="ac-composer-foot">
@@ -9926,17 +11829,23 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                       id="acBtnForceSpawnComposer"
                       title="本条消息新建多角色协作频道"
                     >${AC_ICONS.users}<span>${forceSpawnChannel ? '多角色建频道 · 已开' : '多角色建频道'}</span></button>
-                    <button type="button" class="ac-btn ${skillMenuOpen ? 'primary' : 'subtle'} sm" id="acBtnSkill" title="调用 /Skill">${AC_ICONS.sparkles}<span>技能</span></button>
+                    <button type="button" class="ac-btn ${skillMenuOpen ? 'primary' : 'subtle'} sm" id="acBtnSkill" title="调用 /指令 与 Skill">${AC_ICONS.sparkles}<span>指令/技能</span></button>
                   `
                       : inDm
                         ? `
-                    <button type="button" class="ac-btn ${skillMenuOpen ? 'primary' : 'subtle'} sm" id="acBtnSkill" title="调用 /Skill">${AC_ICONS.sparkles}<span>技能</span></button>
+                    <button type="button" class="ac-btn ${skillMenuOpen ? 'primary' : 'subtle'} sm" id="acBtnSkill" title="调用 /指令 与 Skill">${AC_ICONS.sparkles}<span>指令/技能</span></button>
                   `
                         : `
                     <button type="button" class="ac-btn subtle sm" id="acBtnAt">${AC_ICONS.atSign}<span>点名角色</span></button>
-                    <button type="button" class="ac-btn ${skillMenuOpen ? 'primary' : 'subtle'} sm" id="acBtnSkill" title="调用 /Skill">${AC_ICONS.sparkles}<span>技能</span></button>
+                    <button type="button" class="ac-btn ${skillMenuOpen ? 'primary' : 'subtle'} sm" id="acBtnSkill" title="调用 /指令 与 Skill">${AC_ICONS.sparkles}<span>指令/技能</span></button>
                   `
                   }
+                  <button
+                    type="button"
+                    class="ac-btn ${btwOpen ? 'primary' : 'subtle'} sm ac-btw-trigger-btn"
+                    id="acBtnBtw"
+                    title="打开 /btw 临时旁白小窗（只读继承上下文，不污染主会话）"
+                  ><span>💬 /btw</span></button>
                 </div>
                 <button type="button" class="ac-btn primary ac-send-btn" id="acBtnSend" ${sending ? 'disabled' : ''}>
                   <span>${sending ? '派发中…' : '发送'}</span>${sending ? '' : AC_ICONS.send}
@@ -12569,6 +14478,42 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   function openScheduleFormModal() {
     const isDshLive = Boolean(connection?.mode === 'live' && connection?.connected);
 
+    const getSchedRolesForSelectedRoom = (roomId) => {
+      if (schedFormDraft.targetType !== 'room_message') {
+        return roles;
+      }
+      const targetRm = rooms.find((rm) => rm.id === roomId) || rooms[0] || null;
+      if (!targetRm) return roles;
+      if (isAssistantRoom(targetRm) || targetRm.id === ASSISTANT_ROOM_ID) {
+        const chiefList = roles.filter((r) => r.id === 'chief');
+        return chiefList.length ? chiefList : roles.filter((r) => r.isSteward).slice(0, 1);
+      }
+      if (isDmRoom(targetRm)) {
+        const dmRid =
+          targetRm.dmRoleId ||
+          targetRm.targetRoleId ||
+          targetRm.defaultRoleId ||
+          (Array.isArray(targetRm.members) && targetRm.members.length === 1 ? targetRm.members[0] : '') ||
+          (String(targetRm.id || '').startsWith('room-dm-') ? String(targetRm.id).slice('room-dm-'.length) : '');
+        return dmRid ? roles.filter((r) => r.id === dmRid) : [];
+      }
+      const memberIds = Array.isArray(targetRm.memberRoleIds)
+        ? targetRm.memberRoleIds
+        : Array.isArray(targetRm.members)
+          ? targetRm.members
+          : null;
+      if (memberIds === null) return roles;
+      const memberSet = new Set(memberIds.filter(Boolean));
+      return roles.filter((r) => memberSet.has(r.id));
+    };
+
+    const formatSchedRoomLabel = (rm) => {
+      if (!rm) return '';
+      if (isAssistantRoom(rm) || rm.id === ASSISTANT_ROOM_ID) return '主助理 · 小黑';
+      if (isDmRoom(rm)) return `💬 ${String(rm.name || '').replace(/^💬\s*/, '')}`;
+      return `# ${rm.name}`;
+    };
+
     const buildFormHtml = () => {
       const curEng = schedFormDraft.engine === 'dsh' ? 'dsh' : 'local';
       const curType =
@@ -12584,6 +14529,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const showDateField = curType === 'once';
       const showCronField = curEng === 'local' && curType === 'cron';
       const showIntervalField = curEng === 'local' && curType === 'interval';
+      const selectedSchedRoomId = schedFormDraft.roomId || activeRoomId || rooms[0]?.id || '';
+      const schedRoleOptions = getSchedRolesForSelectedRoom(selectedSchedRoomId);
+      if (
+        curEng === 'local' &&
+        (schedFormDraft.targetType === 'room_message' || schedFormDraft.targetType === 'dsh_role') &&
+        schedRoleOptions.length > 0 &&
+        !schedRoleOptions.some((r) => r.id === schedFormDraft.roleId)
+      ) {
+        schedFormDraft.roleId = schedRoleOptions[0].id;
+      }
 
       return `
         <form id="acSchedForm" class="ac-sched-modal-form" autocomplete="off">
@@ -12684,13 +14639,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               ${
                 schedFormDraft.targetType === 'room_message'
                   ? `<div><label class="ac-field-label" for="acSchedRoomId">目标频道</label><select class="ac-input" id="acSchedRoomId" data-native-select="true">${rooms
-                      .map((rm) => `<option value="${esc(rm.id)}" ${(schedFormDraft.roomId || activeRoomId) === rm.id ? 'selected' : ''}>${esc(isAssistantRoom(rm) ? '主助理 · 小黑' : `# ${rm.name}`)}</option>`)
+                      .map((rm) => `<option value="${esc(rm.id)}" ${selectedSchedRoomId === rm.id ? 'selected' : ''}>${esc(formatSchedRoomLabel(rm))}</option>`)
                       .join('')}</select></div>`
                   : ''
               }
               ${
                 schedFormDraft.targetType === 'room_message' || schedFormDraft.targetType === 'dsh_role'
-                  ? `<div><label class="ac-field-label" for="acSchedRoleId">承接角色</label><select class="ac-input" id="acSchedRoleId" data-native-select="true">${roles
+                  ? `<div><label class="ac-field-label" for="acSchedRoleId">承接角色</label><select class="ac-input" id="acSchedRoleId" data-native-select="true">${schedRoleOptions
                       .map((r) => `<option value="${esc(r.id)}" ${schedFormDraft.roleId === r.id ? 'selected' : ''}>${esc(r.name)}</option>`)
                       .join('')}</select></div>`
                   : ''
@@ -12810,6 +14765,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             formEl.querySelector('#acSchedTargetType')?.addEventListener('change', (e) => {
               syncSchedDraftFromDom(inner);
               schedFormDraft.targetType = e.target.value;
+              redraw();
+            });
+            formEl.querySelector('#acSchedRoomId')?.addEventListener('change', (e) => {
+              syncSchedDraftFromDom(inner);
+              schedFormDraft.roomId = e.target.value;
               redraw();
             });
             formEl.querySelector('#acSchedKind')?.addEventListener('change', (e) => {
@@ -13795,8 +15755,66 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     `;
   }
 
+  function handleEditUserMessage(msgId) {
+    if (!msgId) return;
+    const msg = messages.find((item) => item && item.id === msgId);
+    if (!msg) return;
+    const rawText = String(msg.content || '');
+    composerText = rawText;
+    composerHtml = esc(rawText).replace(/\r\n?/g, '\n').replace(/\n/g, '<br>');
+
+    const rawAtts = [
+      ...(Array.isArray(msg.meta?.attachments) ? msg.meta.attachments : []),
+      ...(Array.isArray(msg.attachments) ? msg.attachments : []),
+    ];
+    const seenAttIds = new Set();
+    const restoredImgs = [];
+    for (const att of rawAtts) {
+      const aid = att?.id || att?.artifactId;
+      if (!aid || seenAttIds.has(aid)) continue;
+      const isImg = att.category === 'image' || String(att.mimeType || '').startsWith('image/');
+      if (!isImg) continue;
+      seenAttIds.add(aid);
+      restoredImgs.push({
+        id: aid,
+        title: String(att.title || att.filename || att.label || '图片').replace(/^(?:🖼️|📄|📎)\s*/, ''),
+        mimeType: att.mimeType || 'image/png',
+        category: 'image',
+        previewUrl:
+          att.localPreviewUrl ||
+          att.previewUrl ||
+          `/api/agent-chat/artifacts/${encodeURIComponent(aid)}/content`,
+        sizeBytes: att.sizeBytes || 0,
+      });
+    }
+    if (restoredImgs.length > 0) {
+      composerAttachments = restoredImgs;
+      syncComposerAttachTrayInPlace();
+    }
+
+    const comp = hostEl.querySelector('#acComposer');
+    if (comp) {
+      comp.innerHTML = composerHtml;
+      syncRichComposerState(comp);
+      comp.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      focusRichComposerEnd(comp);
+    } else {
+      syncComposerUiInPlace();
+    }
+    toast('已带入输入框，修改后回车发送', 'info');
+  }
+
   function insertAtText(handle) {
     const matched = findRoleByHandle(handle);
+    const mentionableRoles = getMentionableRolesForCurrentRoom();
+    if (matched && !mentionableRoles.some((r) => r.id === matched.id)) {
+      mentionOpen = false;
+      skillMenuOpen = false;
+      hostEl.querySelector('#acMentionPop')?.classList.remove('open');
+      hostEl.querySelector('#acSkillPop')?.classList.remove('open');
+      toast('当前会话仅可 @ 本会话成员', 'info');
+      return;
+    }
     const chipHtml = matched
       ? `<span class="ac-inline-chip is-mention has-av" contenteditable="false" data-mention-role="${esc(matched.id)}" data-mention-name="${esc(matched.name)}"><span class="ac-mention-av">${renderRoleAvatar(matched, 'xs')}</span><span>@${esc(matched.name)}</span></span>`
       : null;
@@ -13838,18 +15856,76 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   }
 
+  function toggleArchivedSegmentInPlace(dividerId) {
+    if (!dividerId) return;
+    const streamEl = hostEl.querySelector('#acStream');
+    const prevBar = streamEl?.querySelector(`.ac-clear-divider-bar[data-msg-id="${CSS.escape(dividerId)}"]`);
+    const prevTop = prevBar ? prevBar.getBoundingClientRect().top : null;
+
+    if (expandedSegmentIds.has(dividerId)) expandedSegmentIds.delete(dividerId);
+    else expandedSegmentIds.add(dividerId);
+
+    updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+
+    if (streamEl && prevTop !== null) {
+      const nextBar = streamEl.querySelector(`.ac-clear-divider-bar[data-msg-id="${CSS.escape(dividerId)}"]`);
+      if (nextBar) {
+        const delta = nextBar.getBoundingClientRect().top - prevTop;
+        streamEl.scrollTop = Math.max(0, streamEl.scrollTop + delta);
+      }
+    }
+  }
+
   function applySkillChoice(skillId) {
-    const sk = getCommandSkills().find((x) => x.id === skillId);
-    if (!sk) return;
-    const chipHtml = `<span class="ac-inline-chip is-skill" contenteditable="false" data-skill-cmd="${esc(sk.command)}" data-skill-id="${esc(sk.id)}">${esc(sk.command)}</span>`;
+    const builtinCmd = BUILTIN_SLASH_COMMANDS.find((x) => x.id === skillId);
     skillMenuOpen = false;
     mentionOpen = false;
     hostEl.querySelector('#acSkillPop')?.classList.remove('open');
     hostEl.querySelector('#acMentionPop')?.classList.remove('open');
     const comp = hostEl.querySelector('#acComposer');
+
+    if (builtinCmd) {
+      const curRaw = comp ? serializeRichComposer(comp).text : composerText;
+      const isOnlySlashToken = !curRaw || /^\/[^\s/]*$/.test(curRaw.trim());
+      if (builtinCmd.command === '/btw') {
+        if (isOnlySlashToken) {
+          clearComposerInPlace();
+          openBtwWidget();
+        } else if (comp) {
+          comp.textContent = '/btw ';
+          syncRichComposerState(comp);
+          focusRichComposerEnd(comp);
+        }
+        return;
+      }
+      clearComposerInPlace();
+      executeBuiltinSlashCommand(builtinCmd.command, '');
+      return;
+    }
+
+    const sk = getCommandSkills().find((x) => x.id === skillId);
+    if (!sk) return;
+    const chipHtml = `<span class="ac-inline-chip is-skill" contenteditable="false" data-skill-cmd="${esc(sk.command)}" data-skill-id="${esc(sk.id)}">${esc(sk.command)}</span>`;
     if (comp) {
       insertInlineChipAtCaret(comp, chipHtml, /(^|\s)\/[^\s/]*$/);
     }
+  }
+
+  function bindSkillPopEvents(scopeEl) {
+    if (!scopeEl) return;
+    scopeEl.querySelectorAll('[data-pick-skill]').forEach((btn) => {
+      btn.addEventListener('click', () => applySkillChoice(btn.getAttribute('data-pick-skill')));
+    });
+    scopeEl.querySelectorAll('[data-open-custom-skills]').forEach((btn) => {
+      btn.addEventListener('click', () => openCustomSkillsModal());
+    });
+    scopeEl.querySelectorAll('[data-open-skill-center]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        skillMenuOpen = false;
+        hostEl.querySelector('#acSkillPop')?.classList.remove('open');
+        ctx?.navigate?.('agent-settings', { section: 'skills' });
+      });
+    });
   }
 
   function bindRightInspectorEvents(scopeEl) {
@@ -13890,7 +15966,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     scopeEl.querySelectorAll('[data-open-art-hub-item]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        ctx?.navigate?.('agent-artifacts');
+        const artId = btn.getAttribute('data-open-art-hub-item') || '';
+        ctx?.navigate?.('agent-artifacts', artId ? { artifactId: artId } : undefined);
+      });
+    });
+
+    scopeEl.querySelectorAll('[data-jump-art-msg]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const msgId = btn.getAttribute('data-jump-art-msg') || '';
+        if (msgId) flashMessageInDom(msgId, { useJumpHighlight: true });
       });
     });
 
@@ -14081,6 +16165,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       btn.addEventListener('click', () => handleUndoDivider(btn.getAttribute('data-undo-divider')));
     });
 
+    streamEl.querySelectorAll('[data-toggle-segment]').forEach((btn) => {
+      if (btn.dataset.segBound) return;
+      btn.dataset.segBound = '1';
+      btn.addEventListener('click', () => {
+        const divId = btn.getAttribute('data-toggle-segment') || '';
+        if (divId) toggleArchivedSegmentInPlace(divId);
+      });
+    });
+
     streamEl.querySelectorAll('[data-reply-msg]').forEach((btn) => {
       btn.addEventListener('click', () => {
         addReplyQuoteInPlace({
@@ -14100,6 +16193,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
 
     streamEl.querySelectorAll('[data-toggle-long-msg]').forEach((btn) => {
+      if (btn.dataset.longToggleBound) return;
+      btn.dataset.longToggleBound = '1';
       btn.addEventListener('click', () => {
         toggleLongMessageInPlace(btn.getAttribute('data-toggle-long-msg') || '', btn);
       });
@@ -14133,11 +16228,24 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
 
     streamEl.querySelectorAll('[data-retry-msg]').forEach((btn) => {
+      if (btn.dataset.retryBound) return;
+      btn.dataset.retryBound = '1';
       btn.addEventListener('click', () => handleRetryMessage(btn.getAttribute('data-retry-msg'), btn));
     });
 
+    streamEl.querySelectorAll('[data-edit-user-msg]').forEach((btn) => {
+      if (btn.dataset.editMsgBound) return;
+      btn.dataset.editMsgBound = '1';
+      btn.addEventListener('click', () => handleEditUserMessage(btn.getAttribute('data-edit-user-msg') || ''));
+    });
+
     streamEl.querySelectorAll('[data-ac-copy]').forEach((btn) => {
-      btn.addEventListener('click', () => copyTextSafe(btn.getAttribute('data-ac-copy') || ''));
+      if (btn.dataset.copyBound) return;
+      btn.dataset.copyBound = '1';
+      btn.addEventListener('click', () => {
+        const msg = btn.getAttribute('data-ac-copy-msg') || '已复制到剪贴板';
+        copyTextSafe(btn.getAttribute('data-ac-copy') || '', msg);
+      });
     });
     hydrateHtmlPreviewCards(streamEl);
 
@@ -15290,12 +17398,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     });
 
-    hostEl.querySelector('#acBtnConnConfig')?.addEventListener('click', () => {
-      if (typeof ctx?.navigate === 'function') {
-        ctx.navigate('agent-settings', { section: 'dsh' });
-      }
-    });
-
     hostEl.querySelector('#acBtnNewRoom')?.addEventListener('click', openCreateRoomModal);
     hostEl.querySelector('#acBtnNewRole')?.addEventListener('click', openCreateRoleModal);
     hostEl.querySelector('#acBtnStudioAddRole')?.addEventListener('click', openCreateRoleModal);
@@ -15597,7 +17699,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     hostEl.querySelectorAll('[data-open-art-hub-item]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        ctx?.navigate?.('agent-artifacts');
+        const artId = btn.getAttribute('data-open-art-hub-item') || '';
+        ctx?.navigate?.('agent-artifacts', artId ? { artifactId: artId } : undefined);
+      });
+    });
+
+    hostEl.querySelectorAll('[data-jump-art-msg]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const msgId = btn.getAttribute('data-jump-art-msg') || '';
+        if (msgId) flashMessageInDom(msgId, { useJumpHighlight: true });
       });
     });
 
@@ -15762,6 +17872,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
 
     hostEl.querySelectorAll('[data-toggle-long-msg]').forEach((btn) => {
+      if (btn.dataset.longToggleBound) return;
+      btn.dataset.longToggleBound = '1';
       btn.addEventListener('click', () => {
         toggleLongMessageInPlace(btn.getAttribute('data-toggle-long-msg') || '', btn);
       });
@@ -15791,22 +17903,53 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     });
 
-    const bindSkillPopEvents = (scopeEl) => {
-      if (!scopeEl) return;
-      scopeEl.querySelectorAll('[data-pick-skill]').forEach((btn) => {
-        btn.addEventListener('click', () => applySkillChoice(btn.getAttribute('data-pick-skill')));
+    hostEl.querySelectorAll('[data-toggle-segment]').forEach((btn) => {
+      if (btn.dataset.segBound) return;
+      btn.dataset.segBound = '1';
+      btn.addEventListener('click', () => {
+        const divId = btn.getAttribute('data-toggle-segment') || '';
+        if (divId) toggleArchivedSegmentInPlace(divId);
       });
-      scopeEl.querySelectorAll('[data-open-custom-skills]').forEach((btn) => {
-        btn.addEventListener('click', () => openCustomSkillsModal());
+    });
+
+    hostEl.querySelector('#acBtnOpenHistorySearch')?.addEventListener('click', () => {
+      openHistorySearchModal();
+    });
+
+    hostEl.querySelector('#acBtnSessionSwitch')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleSessionPopover();
+    });
+
+    hostEl.querySelectorAll('.ac-stage-head-actions [data-new-session]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        handleCreateNewSession({});
       });
-      scopeEl.querySelectorAll('[data-open-skill-center]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          skillMenuOpen = false;
-          hostEl.querySelector('#acSkillPop')?.classList.remove('open');
-          ctx?.navigate?.('agent-settings', { section: 'skills' });
-        });
-      });
-    };
+    });
+
+    hostEl.querySelector('#acBtnArchiveSession')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const rm = activeRoom();
+      if (!rm) return;
+      handleArchiveSession(rm.id, !rm.archived);
+    });
+
+    hostEl.querySelector('#acBtnRestoreArchivedRoom')?.addEventListener('click', () => {
+      const rm = activeRoom();
+      if (!rm) return;
+      handleArchiveSession(rm.id, false);
+    });
+
+    if (sessionPopOpen) {
+      bindSessionPopoverEvents(hostEl.querySelector('#acSessionPop'));
+    }
+
+    hostEl.querySelector('#acBtnBtw')?.addEventListener('click', () => {
+      if (btwOpen) closeBtwWidget();
+      else openBtwWidget();
+    });
+    bindBtwWidgetEvents();
 
     hostEl.querySelectorAll('[data-pick-mention]').forEach((btn) => {
       btn.addEventListener('click', () => applyMentionChoice(btn.getAttribute('data-pick-mention')));
@@ -15855,10 +17998,20 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
 
     hostEl.querySelectorAll('[data-retry-msg]').forEach((btn) => {
+      if (btn.dataset.retryBound) return;
+      btn.dataset.retryBound = '1';
       btn.addEventListener('click', () => handleRetryMessage(btn.getAttribute('data-retry-msg'), btn));
     });
 
+    hostEl.querySelectorAll('[data-edit-user-msg]').forEach((btn) => {
+      if (btn.dataset.editMsgBound) return;
+      btn.dataset.editMsgBound = '1';
+      btn.addEventListener('click', () => handleEditUserMessage(btn.getAttribute('data-edit-user-msg') || ''));
+    });
+
     hostEl.querySelectorAll('[data-ac-copy]').forEach((btn) => {
+      if (btn.dataset.copyBound) return;
+      btn.dataset.copyBound = '1';
       btn.addEventListener('click', () => {
         const msg = btn.getAttribute('data-ac-copy-msg') || '已复制到剪贴板';
         copyTextSafe(btn.getAttribute('data-ac-copy') || '', msg);
@@ -16010,13 +18163,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           mentionOpen = false;
           hostEl.querySelector('#acMentionPop')?.classList.remove('open');
           const q = skm[1].toLowerCase();
-          skillCandidates = getCommandSkills().filter(
-            (sk) =>
-              !q ||
-              sk.command.toLowerCase().includes(q) ||
-              sk.title.toLowerCase().includes(q) ||
-              sk.prompt.toLowerCase().includes(q)
-          );
+          skillCandidates = computeSlashCandidates(q);
           skillMenuIdx = 0;
           skillMenuOpen = true;
           const skPop = hostEl.querySelector('#acSkillPop');
@@ -16080,6 +18227,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               skillMenuIdx = (skillMenuIdx + 1) % skillCandidates.length;
               hostEl.querySelectorAll('#acSkillPop .ac-mention-opt').forEach((el, i) => {
                 el.classList.toggle('selected', i === skillMenuIdx);
+                if (i === skillMenuIdx) el.scrollIntoView({ block: 'nearest' });
               });
               return;
             }
@@ -16088,6 +18236,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               skillMenuIdx = (skillMenuIdx - 1 + skillCandidates.length) % skillCandidates.length;
               hostEl.querySelectorAll('#acSkillPop .ac-mention-opt').forEach((el, i) => {
                 el.classList.toggle('selected', i === skillMenuIdx);
+                if (i === skillMenuIdx) el.scrollIntoView({ block: 'nearest' });
               });
               return;
             }
@@ -16145,7 +18294,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     hostEl.querySelector('#acBtnSkill')?.addEventListener('click', () => {
       mentionOpen = false;
       hostEl.querySelector('#acMentionPop')?.classList.remove('open');
-      skillCandidates = getCommandSkills();
+      skillCandidates = computeSlashCandidates('');
       skillMenuIdx = 0;
       skillMenuOpen = !skillMenuOpen;
       const skPop = hostEl.querySelector('#acSkillPop');
@@ -16304,6 +18453,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
 
     bindEvents();
+    requestAnimationFrame(() => syncLeftRailEnhancements());
 
     const nextStream = hostEl.querySelector('#acStream');
     if (nextStream) {
@@ -16362,15 +18512,41 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   hostEl.addEventListener('compositionend', onCompEnd);
 
   const onDocClick = (e) => {
-    if (!ctxPopoverOpen) return;
-    if (e.target?.closest?.('.ac-ctx-wrap')) return;
-    ctxPopoverOpen = false;
-    hostEl.querySelector('#acCtxPopover')?.classList.remove('open');
-  };
-  const onDocKeydown = (e) => {
-    if (e.key === 'Escape' && ctxPopoverOpen) {
+    if (ctxPopoverOpen && !e.target?.closest?.('.ac-ctx-wrap')) {
       ctxPopoverOpen = false;
       hostEl.querySelector('#acCtxPopover')?.classList.remove('open');
+    }
+    if (
+      sessionPopOpen &&
+      !e.target?.closest?.('#acSessionPop') &&
+      !e.target?.closest?.('#acBtnSessionSwitch')
+    ) {
+      sessionPopOpen = false;
+      syncSessionPopoverInPlace();
+    }
+  };
+  const onDocKeydown = (e) => {
+    if ((e.metaKey || e.ctrlKey) && String(e.key || '').toLowerCase() === 'k') {
+      if (!document.getElementById('activeModalBackdrop')) {
+        e.preventDefault();
+        openHistorySearchModal();
+        return;
+      }
+    }
+    if (e.key === 'Escape') {
+      if (sessionPopOpen) {
+        sessionPopOpen = false;
+        syncSessionPopoverInPlace();
+        return;
+      }
+      if (btwOpen && !document.getElementById('activeModalBackdrop')) {
+        closeBtwWidget();
+        return;
+      }
+      if (ctxPopoverOpen) {
+        ctxPopoverOpen = false;
+        hostEl.querySelector('#acCtxPopover')?.classList.remove('open');
+      }
     }
   };
   document.addEventListener('click', onDocClick);
@@ -16408,7 +18584,35 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (destroyed || pageMode !== 'chat') return;
     const detail = e?.detail || {};
     if (detail.roomId) {
-      selectChannelInPlace(String(detail.roomId), {
+      let targetId = String(detail.roomId);
+      // Hybrid Left Rail model: clicking 小黑助手 selects current active assistant session or most recently updated non-archived assistant session
+      if (targetId === ASSISTANT_ROOM_ID && !detail.explicitSession) {
+        const curRm = activeRoom();
+        if (isAssistantRoom(curRm) && !curRm.archived) {
+          targetId = curRm.id;
+        } else {
+          const remembered = lastActiveSessionByGroup.get(ASSISTANT_SESSION_GROUP_ID);
+          const rememberedRoom = remembered ? rooms.find((r) => r.id === remembered && !r.archived) : null;
+          if (rememberedRoom) {
+            targetId = rememberedRoom.id;
+          } else {
+            const latestAsst = rooms
+              .filter((r) => isAssistantRoom(r) && !r.archived)
+              .sort((a, b) => (Date.parse(b.updatedAt || b.createdAt || '') || 0) - (Date.parse(a.updatedAt || a.createdAt || '') || 0))[0];
+            if (latestAsst) targetId = latestAsst.id;
+          }
+        }
+      } else {
+        // Hybrid Left Rail DM model: if clicking a DM group's role, return to its remembered active session if still active
+        const targetRoom = rooms.find((r) => r.id === targetId);
+        if (targetRoom && isDmRoom(targetRoom) && !detail.explicitSession) {
+          const sg = getRoomSessionGroupId(targetRoom);
+          const remembered = sg ? lastActiveSessionByGroup.get(sg) : '';
+          const rememberedRoom = remembered ? rooms.find((r) => r.id === remembered && !r.archived) : null;
+          if (rememberedRoom) targetId = rememberedRoom.id;
+        }
+      }
+      selectChannelInPlace(targetId, {
         jumpMsgId: detail.jumpMsgId || '',
         focusComposer: Boolean(detail.focusComposer),
       });
@@ -16568,6 +18772,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   return () => {
     destroyed = true;
+    document.getElementById('acSidebarSearchBtn')?.remove();
+    document.getElementById('acSidebarAsstSessCount')?.remove();
     closeRoleAssignPopover();
     closeModelPickerPopover();
     closeMcpAddRolePopover();

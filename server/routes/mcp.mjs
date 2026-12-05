@@ -203,6 +203,7 @@ export function ensureMcpSchema(db) {
       token_hash TEXT NOT NULL UNIQUE,
       token_prefix TEXT NOT NULL,
       scopes_json TEXT NOT NULL,
+      bound_role_id TEXT NOT NULL DEFAULT '',
       enabled INTEGER NOT NULL DEFAULT 1,
       last_used_at TEXT,
       call_count INTEGER NOT NULL DEFAULT 0,
@@ -225,6 +226,15 @@ export function ensureMcpSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_agent_mcp_calls_created
       ON agent_mcp_call_logs(created_at DESC);
   `);
+
+  try {
+    const tokenCols = db.db.prepare('PRAGMA table_info(agent_mcp_tokens)').all();
+    if (Array.isArray(tokenCols) && !tokenCols.some((c) => c.name === 'bound_role_id')) {
+      db.db.exec("ALTER TABLE agent_mcp_tokens ADD COLUMN bound_role_id TEXT NOT NULL DEFAULT ''");
+    }
+  } catch {
+    // ignore if column already exists or schema check unsupported
+  }
 
   initializedMcpDbs.add(db.db);
 }
@@ -251,6 +261,16 @@ function normalizeScopes(rawScopes) {
   return unique;
 }
 
+function normalizeBoundRoleId(raw) {
+  if (raw === undefined || raw === null) return '';
+  const role = String(raw).trim();
+  if (!role) return '';
+  if (!SAFE_MCP_ROLE_ID_RE.test(role)) {
+    throw makeHttpError(400, `无效的绑定角色 ID: ${role.slice(0, 40)}`);
+  }
+  return role;
+}
+
 function mapTokenRow(row) {
   if (!row) return null;
   let scopes = [];
@@ -265,6 +285,7 @@ function mapTokenRow(row) {
     name: row.name,
     tokenPrefix: row.token_prefix,
     scopes,
+    boundRoleId: typeof row.bound_role_id === 'string' ? row.bound_role_id.trim() : '',
     enabled: Boolean(row.enabled),
     lastUsedAt: row.last_used_at || null,
     callCount: Number(row.call_count || 0),
@@ -280,13 +301,14 @@ export function listMcpTokens(db) {
   return rows.map(mapTokenRow);
 }
 
-export function createMcpToken(db, { name, scopes = ['read'] } = {}) {
+export function createMcpToken(db, { name, scopes = ['read'], boundRoleId = '' } = {}) {
   ensureMcpSchema(db);
   const cleanName = String(name ?? '').trim();
   if (!cleanName || cleanName.length > 64) {
     throw makeHttpError(400, '令牌名称必填且不超过 64 个字符');
   }
   const validScopes = normalizeScopes(scopes);
+  const cleanBoundRoleId = normalizeBoundRoleId(boundRoleId);
 
   const rawHex = crypto.randomBytes(24).toString('hex'); // 48 hex chars
   const rawToken = `hm_mcp_${rawHex}`;
@@ -299,11 +321,11 @@ export function createMcpToken(db, { name, scopes = ['read'] } = {}) {
   db.db
     .prepare(`
       INSERT INTO agent_mcp_tokens (
-        id, name, token_hash, token_prefix, scopes_json,
+        id, name, token_hash, token_prefix, scopes_json, bound_role_id,
         enabled, last_used_at, call_count, created_at
-      ) VALUES (?, ?, ?, ?, ?, 1, NULL, 0, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, 1, NULL, 0, ?)
     `)
-    .run(id, cleanName, tokenHash, tokenPrefix, JSON.stringify(validScopes), ts);
+    .run(id, cleanName, tokenHash, tokenPrefix, JSON.stringify(validScopes), cleanBoundRoleId, ts);
 
   const saved = db.db.prepare('SELECT * FROM agent_mcp_tokens WHERE id = ?').get(id);
   return {
@@ -333,6 +355,12 @@ export function updateMcpToken(db, id, patch = {}) {
     const validScopes = normalizeScopes(patch.scopes);
     sets.push('scopes_json = ?');
     params.push(JSON.stringify(validScopes));
+  }
+  if (patch.boundRoleId !== undefined || patch.bound_role_id !== undefined) {
+    const rawBound = patch.boundRoleId !== undefined ? patch.boundRoleId : patch.bound_role_id;
+    const cleanBoundRoleId = normalizeBoundRoleId(rawBound);
+    sets.push('bound_role_id = ?');
+    params.push(cleanBoundRoleId);
   }
   if (patch.enabled !== undefined) {
     sets.push('enabled = ?');
@@ -463,15 +491,36 @@ function verifyMcpBearerToken(db, rawToken) {
   if (!matchedRow) return null;
   const mapped = mapTokenRow(matchedRow);
   return {
+    type: 'token',
     kind: 'mcp_token',
     tokenId: mapped.id,
     tokenName: mapped.name,
     auditActor: `mcp:${mapped.name}`,
+    boundRoleId: mapped.boundRoleId || '',
     scopes: new Set(mapped.scopes),
     lockActor: {
       id: `mcp_token:${mapped.id}`,
       sessionToken: `mcp_token:${mapped.id}`,
       username: `mcp:${mapped.name}`,
+    },
+  };
+}
+
+function buildAdminSessionPrincipal(user) {
+  if (!user || user.role !== 'admin') return null;
+  const adminKey = String(user.sessionToken || user.id || `admin:${user.username || 'admin'}`);
+  return {
+    type: 'admin_session',
+    kind: 'admin_user',
+    tokenId: 'admin',
+    tokenName: user.username || 'admin',
+    auditActor: user.username || 'admin',
+    boundRoleId: '',
+    scopes: new Set(MCP_SCOPES),
+    lockActor: {
+      id: adminKey,
+      sessionToken: user.sessionToken || adminKey,
+      username: user.username || 'admin',
     },
   };
 }
@@ -486,22 +535,34 @@ function resolveMcpPrincipal(ctx) {
   if (authHeader && !ctx.user) {
     return null;
   }
-  if (ctx.user) {
-    const adminKey = String(ctx.user.sessionToken || ctx.user.id || `admin:${ctx.user.username || 'admin'}`);
-    return {
-      kind: 'admin_user',
-      tokenId: 'admin',
-      tokenName: ctx.user.username || 'admin',
-      auditActor: ctx.user.username || 'admin',
-      scopes: new Set(MCP_SCOPES),
-      lockActor: {
-        id: adminKey,
-        sessionToken: ctx.user.sessionToken || adminKey,
-        username: ctx.user.username || 'admin',
-      },
-    };
+  if (ctx.user?.role === 'admin') {
+    return buildAdminSessionPrincipal(ctx.user);
   }
   return null;
+}
+
+function checkPrincipalHomenetRoleAccess(db, principal) {
+  if (!principal) {
+    return { allowed: false, reason: '未认证的 MCP 访问主体' };
+  }
+  if (principal.type === 'admin_session' || principal.kind === 'admin_user') {
+    return { allowed: true, reason: '' };
+  }
+  const allowedRoles = readHomenetAllowedRoles(db);
+  if (!Array.isArray(allowedRoles) || allowedRoles.length === 0) {
+    return {
+      allowed: false,
+      reason: '权限不足：Kuro Hub 内置 MCP 当前未向任何角色开放授权（allowedRoles 为空）',
+    };
+  }
+  const boundRoleId = String(principal.boundRoleId || '').trim();
+  if (boundRoleId && !isRoleAllowedForHomenetMcp(db, boundRoleId)) {
+    return {
+      allowed: false,
+      reason: `权限不足：当前 MCP 令牌绑定角色 "${boundRoleId}" 未在 Kuro Hub 内置 MCP 授权白名单中`,
+    };
+  }
+  return { allowed: true, reason: '' };
 }
 
 // =============================================================================
@@ -1837,7 +1898,7 @@ const MCP_TOOLS = [
         payload: { type: 'object', description: '网关模型新增/更新字段（modelName, providerModel, apiBase, apiKey 等）' },
       },
     },
-    async handler(args, ctx) {
+    async handler(args, ctx, principal) {
       const { db, dsh, chatDispatchHook } = ctx;
       const action = String(args.action || 'send_room_message').trim().toLowerCase();
 
@@ -1860,8 +1921,20 @@ const MCP_TOOLS = [
         throw makeHttpError(400, `未知的 chat_dispatch action: ${action}`);
       }
 
+      const boundRoleId = String(principal?.boundRoleId || '').trim();
+      const requestedRoleId = String(args.roleId ?? '').trim();
+      if (boundRoleId && requestedRoleId && requestedRoleId !== boundRoleId) {
+        throw makeHttpError(
+          403,
+          `权限不足：当前 MCP 令牌仅绑定角色 "${boundRoleId}"，禁止以角色 "${requestedRoleId}" 派发消息`
+        );
+      }
+
       if (typeof chatDispatchHook === 'function') {
-        return chatDispatchHook(args);
+        const effectiveArgs = boundRoleId && !requestedRoleId
+          ? { ...args, roleId: boundRoleId }
+          : args;
+        return chatDispatchHook(effectiveArgs);
       }
 
       ensureAgentChatSchema(db);
@@ -1874,7 +1947,7 @@ const MCP_TOOLS = [
       if (!content) {
         throw makeHttpError(400, 'content 不能为空');
       }
-      const roleId = String(args.roleId || roomRow.default_role_id || 'developer').trim();
+      const roleId = boundRoleId || String(args.roleId || roomRow.default_role_id || 'developer').trim();
       const ts = nowIso();
       const userMsgId = generateId('msg');
       const agentMsgId = generateId('msg');
@@ -2821,6 +2894,33 @@ async function executeMcpToolCall(ctx, principal, toolName, rawArgs) {
   const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
   const argsSummary = summarizeArgsText(args);
 
+  const roleAccess = checkPrincipalHomenetRoleAccess(ctx.db, principal);
+  if (!roleAccess.allowed) {
+    const durationMs = Date.now() - startMs;
+    const denyMsg = roleAccess.reason;
+    recordMcpCallLog(ctx.db, {
+      tokenId: principal?.tokenId || '',
+      tokenName: principal?.tokenName || '',
+      toolName: tool.name,
+      scopeRequired: tool.scope,
+      status: 'denied',
+      durationMs,
+      argsSummary,
+      error: denyMsg,
+    });
+    return {
+      unknownTool: false,
+      isError: true,
+      durationMs,
+      payload: {
+        ok: false,
+        denied: true,
+        scopeRequired: tool.scope,
+        error: denyMsg,
+      },
+    };
+  }
+
   if (!principal.scopes.has(tool.scope)) {
     const durationMs = Date.now() - startMs;
     const denyMsg = `权限不足：当前 MCP 令牌未勾选 "${tool.scope}" 权限域，禁止调用工具 "${tool.name}"`;
@@ -2944,6 +3044,10 @@ const MCP_RESOURCES = [
 ];
 
 async function readMcpResource(uri, ctx, principal) {
+  const roleAccess = checkPrincipalHomenetRoleAccess(ctx.db, principal);
+  if (!roleAccess.allowed) {
+    throw makeHttpError(403, roleAccess.reason);
+  }
   if (!principal.scopes.has('read')) {
     throw makeHttpError(403, '读取资源需要 read 权限域');
   }
@@ -3059,6 +3163,10 @@ async function handleSingleJsonRpcMessage(msg, ctx, principal, sessionMeta) {
   }
 
   if (method === 'tools/list') {
+    const roleAccess = checkPrincipalHomenetRoleAccess(ctx.db, principal);
+    if (!roleAccess.allowed) {
+      return makeJsonRpcResult(msg.id, { tools: [] });
+    }
     const visibleTools = MCP_TOOLS.filter((t) => principal.scopes.has(t.scope)).map((t) => ({
       name: t.name,
       description: t.description,
@@ -3097,7 +3205,8 @@ async function handleSingleJsonRpcMessage(msg, ctx, principal, sessionMeta) {
   }
 
   if (method === 'resources/list') {
-    const resources = principal.scopes.has('read') ? MCP_RESOURCES : [];
+    const roleAccess = checkPrincipalHomenetRoleAccess(ctx.db, principal);
+    const resources = roleAccess.allowed && principal.scopes.has('read') ? MCP_RESOURCES : [];
     return makeJsonRpcResult(msg.id, { resources });
   }
 
@@ -3193,7 +3302,10 @@ export async function handleMcpProtocolRoutes(ctx) {
       return true;
     }
 
-    const visibleCount = MCP_TOOLS.filter((t) => principal.scopes.has(t.scope)).length;
+    const roleAccess = checkPrincipalHomenetRoleAccess(db, principal);
+    const visibleCount = roleAccess.allowed
+      ? MCP_TOOLS.filter((t) => principal.scopes.has(t.scope)).length
+      : 0;
     sendJson(res, 200, {
       ok: true,
       server: 'homenet-hub-mcp',
@@ -3289,14 +3401,18 @@ const SAFE_MCP_AUTH_HEADER_RE = /^[A-Za-z0-9-]{1,64}$/;
 const BUILTIN_OR_REMOTE_MCP_IDS = new Set([
   'homenet',
   'fnos',
+  'gitlab',
+  'github',
+  'gmail',
   'home-assets',
-  'connected-services',
   'dsh-remote-mcp',
 ]);
 const REMOTE_MCP_SERVER_PRIORITY = new Map([
   ['fnos', 0],
-  ['home-assets', 1],
-  ['connected-services', 2],
+  ['gitlab', 1],
+  ['github', 2],
+  ['gmail', 3],
+  ['home-assets', 4],
 ]);
 
 function normalizeMcpServerId(raw) {
@@ -3699,6 +3815,15 @@ function readHomenetAllowedRoles(db) {
   return clean.includes('*') ? ['*'] : clean;
 }
 
+export function isRoleAllowedForHomenetMcp(db, roleId) {
+  const allowed = readHomenetAllowedRoles(db);
+  if (!Array.isArray(allowed) || allowed.length === 0) {
+    return false;
+  }
+  const cleanRole = String(roleId ?? '').trim();
+  return allowed.includes('*') || (Boolean(cleanRole) && allowed.includes(cleanRole));
+}
+
 function writeHomenetAllowedRoles(db, roles) {
   if (!db?.db) {
     throw makeHttpError(500, '数据库未初始化，无法保存角色授权');
@@ -3826,9 +3951,10 @@ function normalizeRemoteMcpServer(raw) {
   const id = String(raw.id || '').trim();
   if (!id) return null;
   const allowedRaw = raw.allowedRoles ?? raw.allowed_roles;
-  const allowedRoles = Array.isArray(allowedRaw)
+  const parsedAllowedRoles = Array.isArray(allowedRaw)
     ? [...new Set(allowedRaw.map((r) => String(r ?? '').trim()).filter(Boolean))]
     : [];
+  const allowedRoles = parsedAllowedRoles.includes('*') ? ['*'] : parsedAllowedRoles;
   const toolsRaw = raw.toolsSummary ?? raw.tools_summary;
   const toolsSummary = Array.isArray(toolsRaw)
     ? toolsRaw.map((t) => String(t ?? '').trim()).filter(Boolean)
@@ -3836,6 +3962,8 @@ function normalizeRemoteMcpServer(raw) {
   const status = String(raw.status || 'online').trim() || 'online';
   const defaultNameMap = {
     fnos: '飞牛 NAS（fnOS）',
+    gitlab: 'GitLab 代码托管',
+    github: 'GitHub 代码托管',
     'home-assets': '家庭资产库',
     'connected-services': '已连接服务',
   };
@@ -3844,7 +3972,7 @@ function normalizeRemoteMcpServer(raw) {
       ? raw.editableRoles
       : typeof raw.editable_roles === 'boolean'
         ? raw.editable_roles
-        : id === 'fnos';
+        : ['fnos', 'gitlab', 'github'].includes(id);
 
   return {
     ...raw,
@@ -4046,6 +4174,9 @@ export async function handleMcpAdminRoutes(ctx) {
   if (!user) {
     return sendError(res, 401, 'Authentication required');
   }
+  if (user.role !== 'admin') {
+    return sendError(res, 403, '需要管理员权限');
+  }
 
   ensureMcpSchema(db);
   const method = String(req.method || 'GET').toUpperCase();
@@ -4243,17 +4374,56 @@ export async function handleMcpAdminRoutes(ctx) {
       });
     }
 
-    if (serverId === 'fnos') {
-      const allowed_roles = cleanRoles.includes('*') ? [...STANDARD_DSH_ROLES] : cleanRoles;
+    if (
+      serverId === 'fnos' ||
+      serverId === 'gitlab' ||
+      serverId === 'github' ||
+      serverId === 'gmail'
+    ) {
+      let allowed_roles;
+      if (cleanRoles.includes('*')) {
+        if (serverId === 'gitlab' || serverId === 'github' || serverId === 'gmail') {
+          allowed_roles = ['*'];
+        } else {
+          let expandedRoles = [];
+          if (typeof ctx.dsh?.fetchRoles === 'function') {
+            try {
+              const liveRoles = await ctx.dsh.fetchRoles({ includeRemote: true });
+              if (Array.isArray(liveRoles)) {
+                expandedRoles = [
+                  ...new Set(
+                    liveRoles
+                      .map((r) => String(r?.id ?? '').trim())
+                      .filter((r) => r && SAFE_MCP_ROLE_ID_RE.test(r))
+                  ),
+                ];
+              }
+            } catch {
+              expandedRoles = [];
+            }
+          }
+          allowed_roles = expandedRoles.length > 0 ? expandedRoles : [...STANDARD_DSH_ROLES];
+        }
+      } else {
+        allowed_roles = cleanRoles;
+      }
+      const label =
+        serverId === 'fnos'
+          ? 'fnOS'
+          : serverId === 'gitlab'
+            ? 'GitLab'
+            : serverId === 'github'
+              ? 'GitHub'
+              : 'Gmail';
       const { dshUrl, dshToken } = resolveDshMcpConnection(ctx);
       if (!dshUrl || !dshToken) {
-        return sendError(res, 400, '尚未配置 12 号机 DSH 地址或 API Token，无法更新 fnOS 角色授权');
+        return sendError(res, 400, `尚未配置 12 号机 DSH 地址或 API Token，无法更新 ${label} 角色授权`);
       }
       let hostname = '';
       try {
         hostname = new URL(dshUrl).hostname;
       } catch {
-        return sendError(res, 400, '12 号机 DSH 地址格式无效，无法更新 fnOS 角色授权');
+        return sendError(res, 400, `12 号机 DSH 地址格式无效，无法更新 ${label} 角色授权`);
       }
 
       let resp;
@@ -4261,7 +4431,7 @@ export async function handleMcpAdminRoutes(ctx) {
         resp = await requestDshMcpControlPlane({
           hostname,
           method: 'PUT',
-          apiPath: '/v1/mcp/fnos/roles',
+          apiPath: `/v1/mcp/${serverId}/roles`,
           token: dshToken,
           body: { allowed_roles },
           timeoutMs: 4000,
@@ -4270,7 +4440,7 @@ export async function handleMcpAdminRoutes(ctx) {
         return sendError(
           res,
           502,
-          `连接 12 号机 MCP 控制面失败，无法同步 fnOS 角色授权：${err?.message || '网络异常'}`
+          `连接 12 号机 MCP 控制面失败，无法同步 ${label} 角色授权：${err?.message || '网络异常'}`
         );
       }
 
@@ -4283,7 +4453,7 @@ export async function handleMcpAdminRoutes(ctx) {
         return sendError(
           res,
           502,
-          `12 号机更新 fnOS 角色授权失败（HTTP ${resp.statusCode}）：${detail}`
+          `12 号机更新 ${label} 角色授权失败（HTTP ${resp.statusCode}）：${detail}`
         );
       }
 
@@ -4291,15 +4461,15 @@ export async function handleMcpAdminRoutes(ctx) {
         actor: user.username,
         module: 'mcp',
         action: 'update_mcp_server_roles',
-        target: 'fnos',
+        target: serverId,
         detail: `allowed_roles=[${allowed_roles.join(',')}]`,
         status: 'ok',
       });
 
       const mcpServers = await listInstalledMcpServers(ctx);
       const server =
-        mcpServers.find((item) => item.id === 'fnos') ||
-        normalizeRemoteMcpServer(resp.data?.server || { id: 'fnos', allowed_roles });
+        mcpServers.find((item) => item.id === serverId) ||
+        normalizeRemoteMcpServer(resp.data?.server || { id: serverId, allowed_roles });
       return sendJson(res, 200, {
         ok: true,
         server,
@@ -4347,7 +4517,7 @@ export async function handleMcpAdminRoutes(ctx) {
     return sendError(
       res,
       400,
-      `MCP 服务 "${serverId}" 不支持修改角色授权（仅支持 homenet、fnos 与自定义 MCP 服务）`
+      `MCP 服务 "${serverId}" 不支持修改角色授权（仅支持 homenet、fnos、gitlab、github 与自定义 MCP 服务）`
     );
   }
 
@@ -4493,6 +4663,7 @@ export async function handleMcpAdminRoutes(ctx) {
     const created = createMcpToken(db, {
       name: body.name,
       scopes: body.scopes || ['read'],
+      boundRoleId: body.boundRoleId ?? body.bound_role_id ?? '',
     });
     db.addAudit({
       actor: user.username,
@@ -4564,7 +4735,10 @@ export async function handleMcpAdminRoutes(ctx) {
         ? body.arguments
         : {};
 
-    const principal = resolveMcpPrincipal(ctx);
+    const principal = buildAdminSessionPrincipal(ctx.user);
+    if (!principal) {
+      return sendError(res, 401, '需要管理员权限');
+    }
     const outcome = await executeMcpToolCall(ctx, principal, toolName, toolArgs);
     if (outcome.unknownTool) {
       return sendError(res, 404, outcome.error);

@@ -45,7 +45,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261206v31';
+} from './views/agent-chat.js?v=20261206v35';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v9';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
@@ -255,11 +255,11 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 
 const VIEW_LOADERS = {
   home: () => import('./views/home.js?v=20261205v14'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261206v31'),
-  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v31'),
-  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261205v13'),
-  'agent-usage': () => import('./views/agent-usage.js?v=20261206v31'),
-  'agent-settings': () => import('./views/agent-settings.js?v=20261206v31'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261206v35'),
+  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v35'),
+  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v35'),
+  'agent-usage': () => import('./views/agent-usage.js?v=20261206v35'),
+  'agent-settings': () => import('./views/agent-settings.js?v=20261206v35'),
   homepage: () => import('./views/homepage.js?v=20261205v9'),
   iconhub: () => import('./views/iconhub.js?v=20261205v9'),
   notes: () => import('./views/notes.js?v=20261205v15'),
@@ -639,7 +639,16 @@ async function handleSidebarOpenRoleDm(roleId) {
 function renderSidebarRoleDmRowHtml(role, dmRoom, state) {
   const isChatView = state.currentView === 'agent-chat';
   const expectedDmId = dmRoom?.id || `room-dm-${role.id}`;
-  const isActive = isChatView && state.activeChannelId === expectedDmId;
+  const activeChannelObj = getEffectiveChannelsList(state).find((r) => r.id === state.activeChannelId);
+  const isActive =
+    isChatView &&
+    (state.activeChannelId === expectedDmId ||
+      String(state.activeChannelId || '').startsWith(`room-dm-${role.id}-s-`) ||
+      (activeChannelObj &&
+        isDmRoom(activeChannelObj) &&
+        (activeChannelObj.defaultRoleId === role.id ||
+          activeChannelObj.dmRoleId === role.id ||
+          activeChannelObj.sessionGroupId === `room-dm-${role.id}`)));
   const runningCount = Number(dmRoom?.runningCount || 0);
   const pendingCount = Number(dmRoom?.pendingApprovalCount || 0);
   const unreadCount = isActive ? 0 : Math.max(0, Number(dmRoom?.unreadCount || 0));
@@ -729,7 +738,8 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
   const dmByRoleId = new Map();
   for (const dm of activeDms) {
     const dmRole = resolveDmRoleForRoom(dm, state);
-    if (dmRole?.id && !dmByRoleId.has(dmRole.id)) {
+    if (!dmRole?.id) continue;
+    if (!dmByRoleId.has(dmRole.id) || dm.id === state.activeChannelId) {
       dmByRoleId.set(dmRole.id, dm);
     }
   }
@@ -2516,9 +2526,13 @@ function buildShellHtml(state) {
   const isDark = getTheme() === 'dark';
   const isAiSpace = state.navSpace === 'ai';
   const ctxEnabled = Boolean(state.copilotContextAware);
+  const activeRoomForShell = getEffectiveChannelsList(state).find((r) => r.id === state.activeChannelId);
   const isAssistantActive =
     state.currentView === 'agent-chat' &&
-    (state.activeChannelId === ASSISTANT_ROOM_ID || !state.activeChannelId);
+    (state.activeChannelId === ASSISTANT_ROOM_ID ||
+      !state.activeChannelId ||
+      String(state.activeChannelId || '').startsWith('room-chief-s-') ||
+      isAssistantRoom(activeRoomForShell));
 
   return `
     <div class="app-shell ${state.sidebarCollapsed ? 'sidebar-collapsed' : ''}" id="appShell">
@@ -2926,15 +2940,21 @@ function updateShellChrome(state) {
 
   // Assistant main item active state & live badge
   const asstNavBtn = document.getElementById('navChatAssistantMain');
+  const rooms = getEffectiveChannelsList(state);
+  const activeRoomInNav = rooms.find((r) => r.id === state.activeChannelId);
   const isAsstActive =
     state.currentView === 'agent-chat' &&
-    (state.activeChannelId === ASSISTANT_ROOM_ID || !state.activeChannelId);
+    (state.activeChannelId === ASSISTANT_ROOM_ID ||
+      !state.activeChannelId ||
+      String(state.activeChannelId || '').startsWith('room-chief-s-') ||
+      isAssistantRoom(activeRoomInNav));
   if (asstNavBtn) {
     asstNavBtn.classList.toggle('active', isAsstActive);
   }
 
-  const rooms = getEffectiveChannelsList(state);
-  const asstRoom = rooms.find((r) => isAssistantRoom(r));
+  const asstRoom =
+    (isAssistantRoom(activeRoomInNav) ? activeRoomInNav : null) ||
+    rooms.find((r) => isAssistantRoom(r));
   const asstBadge = document.getElementById('sidebarAssistantBadge');
   const asstUnreadEl = document.getElementById('sidebarAssistantUnread');
   const asstCueEl = document.getElementById('sidebarAssistantCue');

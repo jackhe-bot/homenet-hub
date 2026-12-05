@@ -137,6 +137,12 @@ export function loadConfig(overrides = {}) {
   const dataDir = path.isAbsolute(rawDataDir)
     ? rawDataDir
     : path.resolve(ROOT_DIR, rawDataDir);
+  const rawAgentArtifactsRoot = String(get('AGENT_ARTIFACTS_ROOT', '')).trim();
+  const agentArtifactsRoot = rawAgentArtifactsRoot
+    ? path.isAbsolute(rawAgentArtifactsRoot)
+      ? rawAgentArtifactsRoot
+      : path.resolve(ROOT_DIR, rawAgentArtifactsRoot)
+    : '';
 
   const headscaleApiKeyFile = String(get('HEADSCALE_API_KEY_FILE', '')).trim();
   const headscaleApiKey =
@@ -202,6 +208,7 @@ export function loadConfig(overrides = {}) {
     host,
     port,
     dataDir,
+    agentArtifactsRoot,
     dbPath: path.join(dataDir, 'homenet-hub.sqlite'),
     baseUrl: String(get('BASE_URL', '')).trim().replace(/\/+$/, ''),
     demoMode,
