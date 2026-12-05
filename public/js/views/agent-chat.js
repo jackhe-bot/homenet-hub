@@ -10250,14 +10250,22 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           available: Boolean(enabled) ? item.gatewayBlocked ? false : true : false,
         };
       };
-      if (Array.isArray(res?.catalog)) {
-        if (usageData) usageData = { ...usageData, catalog: res.catalog };
-        models = res.catalog;
+      const nextCatalog = Array.isArray(res?.managedModels)
+        ? res.managedModels
+        : Array.isArray(res?.catalog)
+          ? res.catalog
+          : null;
+      if (nextCatalog) {
+        if (usageData) usageData = { ...usageData, catalog: nextCatalog };
+        models = nextCatalog;
       } else {
         if (usageData && Array.isArray(usageData.catalog)) {
           usageData = { ...usageData, catalog: usageData.catalog.map(applyToggleToItem) };
         }
         models = models.map(applyToggleToItem);
+      }
+      if (res?.config) {
+        config = res.config;
       }
       if (usageData?.gatewayModels && Array.isArray(usageData.gatewayModels.items)) {
         usageData = {
@@ -10272,12 +10280,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
       syncGlobalAiSummary();
       const dispTarget = label || (targetIds.length === 1 ? shortModelName(targetIds[0]) : `${targetIds.length} 个模型`);
-      toast(enabled ? `已启用 ${dispTarget}` : `已停用 ${dispTarget}`, 'ok');
-      render({ preserveFocus: true });
+      toast(res?.message || (enabled ? `已启用 ${dispTarget}` : `已停用 ${dispTarget}`), 'ok');
     } catch (err) {
       if (!destroyed) toast(err?.message || '切换模型启停状态失败', 'danger');
     } finally {
       togglingModelBusy = false;
+      if (!destroyed) render({ preserveFocus: true });
     }
   }
 
