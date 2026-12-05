@@ -1469,6 +1469,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let skillMenuIdx = 0;
   let skillCandidates = [...customSkills];
   let openTraceIds = new Set();
+  const expandedLongMsgIds = new Set();
+  const DEFAULT_VISIBLE_HISTORY = 20;
+  const EXPAND_HISTORY_STEP = 30;
+  const visibleHistoryLimitByRoom = new Map();
   let isImeComposing = false;
 
   // Inline rename states (channel header + spawned channel cards)
@@ -1666,9 +1670,68 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   }
 
+  function getRoomVisibleHistoryLimit(roomId = activeRoomId) {
+    return visibleHistoryLimitByRoom.get(roomId) || DEFAULT_VISIBLE_HISTORY;
+  }
+
+  function handleExpandRoomHistory(mode = 'step') {
+    if (!activeRoomId) return;
+    const streamEl = hostEl.querySelector('#acStream');
+    const prevScrollHeight = streamEl ? streamEl.scrollHeight : 0;
+    const prevScrollTop = streamEl ? streamEl.scrollTop : 0;
+    const curLimit = getRoomVisibleHistoryLimit(activeRoomId);
+    const nextLimit = mode === 'all' ? Math.max(messages.length, 9999) : curLimit + EXPAND_HISTORY_STEP;
+    visibleHistoryLimitByRoom.set(activeRoomId, nextLimit);
+    updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+    if (streamEl) {
+      const delta = streamEl.scrollHeight - prevScrollHeight;
+      streamEl.scrollTop = Math.max(0, prevScrollTop + delta);
+    }
+  }
+
+  function toggleLongMessageInPlace(msgId, triggerBtn = null) {
+    if (!msgId) return;
+    const willExpand = !expandedLongMsgIds.has(msgId);
+    if (willExpand) expandedLongMsgIds.add(msgId);
+    else expandedLongMsgIds.delete(msgId);
+    const wrap = hostEl.querySelector(`[data-long-msg-wrap="${CSS.escape(msgId)}"]`);
+    if (wrap) {
+      wrap.classList.toggle('is-expanded', willExpand);
+      wrap.classList.toggle('is-collapsed', !willExpand);
+    }
+    const btn = triggerBtn || hostEl.querySelector(`[data-toggle-long-msg="${CSS.escape(msgId)}"]`);
+    if (btn) {
+      const meta = btn.getAttribute('data-long-meta') || '';
+      btn.setAttribute('aria-expanded', String(willExpand));
+      btn.textContent = willExpand ? '收起正文 ⌃' : `展开全文（${meta}）⌄`;
+    }
+    if (!willExpand && wrap) {
+      const msgEl = wrap.closest('.ac-msg');
+      const streamEl = hostEl.querySelector('#acStream');
+      if (msgEl && streamEl) {
+        const msgRect = msgEl.getBoundingClientRect();
+        const stRect = streamEl.getBoundingClientRect();
+        if (msgRect.top < stRect.top) {
+          msgEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      }
+    }
+  }
+
   function flashMessageInDom(targetMsgId) {
     if (!targetMsgId) return;
-    const el = hostEl.querySelector(`[data-msg-id="${CSS.escape(targetMsgId)}"]`);
+    let el = hostEl.querySelector(`[data-msg-id="${CSS.escape(targetMsgId)}"]`);
+    if (!el && activeRoomId && Array.isArray(messages) && messages.length > 0) {
+      const idx = messages.findIndex((m) => m.id === targetMsgId);
+      if (idx >= 0) {
+        const needed = messages.length - idx + 2;
+        if (needed > getRoomVisibleHistoryLimit(activeRoomId)) {
+          visibleHistoryLimitByRoom.set(activeRoomId, needed);
+          updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+          el = hostEl.querySelector(`[data-msg-id="${CSS.escape(targetMsgId)}"]`);
+        }
+      }
+    }
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       el.classList.remove('flash');
@@ -6328,7 +6391,41 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 ? `<div class="ac-msg-error-callout">${AC_ICONS.alert}<span>${esc(errorFallbackText)}</span></div>`
                 : ''
             }
-            ${displayContent ? `<div class="ac-msg-text">${renderMarkdownLite(displayContent, { roles })}</div>` : ''}
+            ${
+              displayContent
+                ? (() => {
+                    const isStreaming = m.status === 'running' || m.status === 'queued';
+                    const rawStr = String(displayContent || '');
+                    const charLen = rawStr.length;
+                    const lineCount = rawStr ? rawStr.split('\n').length : 0;
+                    const isLong = !isStreaming && (charLen > 850 || lineCount >= 14);
+                    if (!isLong) {
+                      return `<div class="ac-msg-text">${renderMarkdownLite(displayContent, { roles })}</div>`;
+                    }
+                    const charLabel =
+                      charLen >= 1000
+                        ? `${(charLen / 1000).toFixed(1).replace(/\.0$/, '')}k 字`
+                        : `${charLen} 字`;
+                    const metaLabel = lineCount >= 14 ? `约 ${lineCount} 行 · ${charLabel}` : charLabel;
+                    const isExp = expandedLongMsgIds.has(m.id);
+                    return `
+                      <div class="ac-msg-body-collapsible ${isExp ? 'is-expanded' : 'is-collapsed'}" data-long-msg-wrap="${esc(m.id)}">
+                        <div class="ac-msg-text">${renderMarkdownLite(displayContent, { roles })}</div>
+                        <div class="ac-msg-collapse-fade" aria-hidden="true"></div>
+                      </div>
+                      <div class="ac-msg-collapse-bar">
+                        <button
+                          type="button"
+                          class="ac-msg-collapse-btn"
+                          data-toggle-long-msg="${esc(m.id)}"
+                          data-long-meta="${esc(metaLabel)}"
+                          aria-expanded="${String(isExp)}"
+                        >${isExp ? '收起正文 ⌃' : `展开全文（${esc(metaLabel)}）⌄`}</button>
+                      </div>
+                    `;
+                  })()
+                : ''
+            }
             ${msgAttachmentsHtml}
             ${genUiHtml}
             ${panelCardsHtml}
@@ -7340,7 +7437,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       })
       .join('~');
     const traceOpenSig = Array.from(openTraceIds).sort().join(',');
-    return `${activeRoomId}#${messages.length}#${traceOpenSig}#${editingSpawnCardKey}#${msgSig}`;
+    const visLim = getRoomVisibleHistoryLimit(activeRoomId);
+    return `${activeRoomId}#${messages.length}#lim=${visLim}#${traceOpenSig}#${editingSpawnCardKey}#${msgSig}`;
   }
 
   function addReplyQuoteInPlace(quoteObj) {
@@ -8381,17 +8479,42 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
 
     const streamInnerHtml = messages.length
-      ? messages
-          .map((m, idx) => {
-            let gapHtml = '';
-            const curTs = Date.parse(m.createdAt || '');
-            const prevTs = idx > 0 ? Date.parse(messages[idx - 1]?.createdAt || '') : 0;
-            if (idx > 0 && Number.isFinite(curTs) && Number.isFinite(prevTs) && curTs - prevTs >= 3600000) {
-              gapHtml = `<div class="ac-time-gap">${esc(fmtClock(curTs))}</div>`;
-            }
-            return gapHtml + renderMessageItem(m, rMap);
-          })
-          .join('')
+      ? (() => {
+          const visLim = getRoomVisibleHistoryLimit(activeRoomId);
+          const hiddenCount = messages.length > visLim ? messages.length - visLim : 0;
+          const visibleMsgs = hiddenCount > 0 ? messages.slice(hiddenCount) : messages;
+          const foldBannerHtml =
+            hiddenCount > 0
+              ? `
+                <div class="ac-history-fold-bar" id="acHistoryFoldBar">
+                  <div class="ac-history-fold-pill">
+                    <button type="button" class="ac-history-fold-btn" data-expand-history="step">
+                      <span>展开更早的 ${Math.min(EXPAND_HISTORY_STEP, hiddenCount)} 条历史消息</span>
+                      <span class="mono ac-history-fold-rem">(${hiddenCount})</span>
+                      <span aria-hidden="true">⌃</span>
+                    </button>
+                    ${
+                      hiddenCount > EXPAND_HISTORY_STEP
+                        ? `<span class="ac-history-fold-sep" aria-hidden="true"></span><button type="button" class="ac-history-fold-all" data-expand-history="all">展开全部</button>`
+                        : ''
+                    }
+                  </div>
+                </div>
+              `
+              : '';
+          const renderedMsgs = visibleMsgs
+            .map((m, idx) => {
+              let gapHtml = '';
+              const curTs = Date.parse(m.createdAt || '');
+              const prevTs = idx > 0 ? Date.parse(visibleMsgs[idx - 1]?.createdAt || '') : 0;
+              if (idx > 0 && Number.isFinite(curTs) && Number.isFinite(prevTs) && curTs - prevTs >= 3600000) {
+                gapHtml = `<div class="ac-time-gap">${esc(fmtClock(curTs))}</div>`;
+              }
+              return gapHtml + renderMessageItem(m, rMap);
+            })
+            .join('');
+          return `${foldBannerHtml}${renderedMsgs}`;
+        })()
       : inAssistant
         ? `<div class="ac-welcome-card">
             ${renderRoleAvatar({ id: 'chief', name: '小黑', avatar: 'chief' }, 'xl')}
@@ -12435,14 +12558,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     scopeEl.querySelectorAll('[data-jump-msg]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const targetId = btn.getAttribute('data-jump-msg');
-        const el = hostEl.querySelector(`[data-msg-id="${CSS.escape(targetId)}"]`);
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          el.classList.remove('flash');
-          void el.offsetWidth;
-          el.classList.add('flash');
-        }
+        flashMessageInDom(btn.getAttribute('data-jump-msg'));
       });
     });
 
@@ -12548,17 +12664,21 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     });
 
+    streamEl.querySelectorAll('[data-expand-history]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        handleExpandRoomHistory(btn.getAttribute('data-expand-history') || 'step');
+      });
+    });
+
+    streamEl.querySelectorAll('[data-toggle-long-msg]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        toggleLongMessageInPlace(btn.getAttribute('data-toggle-long-msg') || '', btn);
+      });
+    });
+
     streamEl.querySelectorAll('[data-jump-msg]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const targetId = btn.getAttribute('data-jump-msg');
-        if (!targetId) return;
-        const el = hostEl.querySelector(`[data-msg-id="${CSS.escape(targetId)}"]`);
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          el.classList.remove('flash');
-          void el.offsetWidth;
-          el.classList.add('flash');
-        }
+        flashMessageInDom(btn.getAttribute('data-jump-msg'));
       });
     });
 
@@ -14170,16 +14290,21 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     });
 
+    hostEl.querySelectorAll('[data-expand-history]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        handleExpandRoomHistory(btn.getAttribute('data-expand-history') || 'step');
+      });
+    });
+
+    hostEl.querySelectorAll('[data-toggle-long-msg]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        toggleLongMessageInPlace(btn.getAttribute('data-toggle-long-msg') || '', btn);
+      });
+    });
+
     hostEl.querySelectorAll('[data-jump-msg]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const targetId = btn.getAttribute('data-jump-msg');
-        const el = hostEl.querySelector(`[data-msg-id="${CSS.escape(targetId)}"]`);
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          el.classList.remove('flash');
-          void el.offsetWidth;
-          el.classList.add('flash');
-        }
+        flashMessageInDom(btn.getAttribute('data-jump-msg'));
       });
     });
 
