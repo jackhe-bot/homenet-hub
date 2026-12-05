@@ -10580,7 +10580,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       for (const pf of providerFilters) {
         const rows = filteredModels
           .filter((m) => m.providerMeta.key === pf.key)
-          .sort((a, b) => Number(b.available) - Number(a.available) || a.providerMeta.shortName.localeCompare(b.providerMeta.shortName));
+          .sort((a, b) => a.providerMeta.shortName.localeCompare(b.providerMeta.shortName));
         if (rows.length) {
           const hasAcp = rows.some((r) => r.isAcp);
           const hasGw = rows.some((r) => !r.isAcp);
