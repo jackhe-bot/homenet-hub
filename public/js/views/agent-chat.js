@@ -3793,6 +3793,32 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   }
 
+  async function handleRetryMessage(msgId, triggerBtn = null) {
+    if (!activeRoomId || !msgId) return;
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = '↻ 重试中…';
+    }
+    try {
+      await apiPost(
+        `/api/agent-chat/rooms/${encodeURIComponent(activeRoomId)}/messages/${encodeURIComponent(msgId)}/retry`,
+        {}
+      );
+      if (destroyed) return;
+      toast('已按当前模型重新发起回答', 'ok');
+      await fetchRoomMessages({ silent: true, scrollBottom: true });
+      schedulePoll();
+    } catch (err) {
+      if (!destroyed) {
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = '↻ 重新回答';
+        }
+        toast(err?.message || '重新发起回答失败', 'danger');
+      }
+    }
+  }
+
   async function handleUndoDivider(msgId) {
     if (!activeRoomId || !msgId) return;
     try {
@@ -6274,12 +6300,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${
               !isUser && !isAiUnconfigured && effectiveModel
                 ? (() => {
-                    const shortM = shortModelName(effectiveModel);
+                    const parsed = parseModelEffortVariant(effectiveModel);
                     const catItem = models.find((x) => x && x.id === effectiveModel) || null;
-                    const effList = resolveModelEfforts(effectiveModel, catItem);
-                    const effLbl = formatThoughtShort(effectiveThought);
-                    const showEff = Boolean(effLbl) && effList.length > 0 && !modelNameHasEffortSuffix(shortM);
-                    return `<span class="ac-msg-model" title="${esc(effectiveModel)}">${esc(shortM)}${showEff ? ` · ${esc(effLbl)}` : ''}</span>`;
+                    const effList = parsed.effortSuffix
+                      ? [parsed.effortSuffix]
+                      : resolveModelEfforts(effectiveModel, catItem);
+                    const chosenEff = parsed.effortSuffix || effectiveThought;
+                    const effLbl = formatThoughtShort(chosenEff);
+                    const showEff = Boolean(effLbl) && effList.length > 0;
+                    return `<span class="ac-msg-model" title="${esc(effectiveModel)}">${esc(parsed.baseShort)}${showEff ? ` · ${esc(effLbl)}` : ''}</span>`;
                   })()
                 : ''
             }
@@ -6335,6 +6364,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               data-reply-time="${esc(fmtClock(m.createdAt))}"
               data-reply-role="${esc(m.roleId || '')}"
             >↩ 引用回复</button>
+            ${
+              !isUser && m.status !== 'running' && m.status !== 'queued'
+                ? `<button type="button" class="ac-act-btn ${['error', 'failed', 'expired'].includes(m.status) ? 'is-retry-primary' : ''}" data-retry-msg="${esc(m.id)}" title="使用当前角色模型重新生成此回答">↻ 重新回答</button>`
+                : ''
+            }
             ${!isUser && role && !inAssistant && !isDmRoom(curRoom) ? `<button type="button" class="ac-act-btn" data-insert-at="@${esc(role.name)}">@${esc(role.name)}</button>` : ''}
             ${
               !isUser && (m.status === 'running' || m.status === 'queued')
@@ -6384,6 +6418,61 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     return /-(?:minimal|low|medium|high|xhigh)$/i.test(String(shortName || '').trim());
   }
 
+  function parseModelEffortVariant(rawId) {
+    const idStr = String(rawId || '').trim();
+    const short = shortModelName(idStr);
+    const m = idStr.match(/^(.*?)-(minimal|low|medium|high|xhigh)$/i);
+    if (m && m[1]) {
+      return {
+        baseId: m[1].trim(),
+        baseShort: shortModelName(m[1].trim()),
+        effortSuffix: m[2].toLowerCase(),
+      };
+    }
+    return {
+      baseId: idStr,
+      baseShort: short,
+      effortSuffix: '',
+    };
+  }
+
+  function fmtContextTokens(n) {
+    const num = Math.max(0, Math.round(Number(n || 0)));
+    if (num >= 1000000) {
+      const m = num / 1000000;
+      const s = m >= 10 ? m.toFixed(0) : m.toFixed(1).replace(/\.0$/, '');
+      return `${s}m`;
+    }
+    if (num >= 1000) {
+      const k = num / 1000;
+      const s = k >= 100 ? k.toFixed(0) : k.toFixed(1).replace(/\.0$/, '');
+      return `${s}k`;
+    }
+    return String(num);
+  }
+
+  function resolveRoleContextWindow(roleObj, serverBudget = 0) {
+    const info = resolveRoleDisplayModel(roleObj);
+    const catItem = models.find((x) => x && x.id === info.raw) || null;
+    const catWin = Number(
+      catItem?.maxInputTokens ||
+        catItem?.contextWindow ||
+        catItem?.maxContextTokens ||
+        catItem?.contextLength ||
+        catItem?.gm?.maxInputTokens ||
+        0
+    );
+    if (catWin >= 8000) return catWin;
+    const srvWin = Number(serverBudget || 0);
+    if (srvWin >= 32000) return srvWin;
+    const low = String(info.raw || '').toLowerCase();
+    if (/gemini/.test(low)) return 1000000;
+    if (/gpt-5|gpt-6|codex|\bo3\b|\bo4\b/.test(low)) return 400000;
+    if (/claude/.test(low)) return 200000;
+    if (/deepseek|qwen|glm|kimi/.test(low)) return 128000;
+    return 200000;
+  }
+
   function resolveModelEfforts(modelId, catalogItem = null) {
     if (Array.isArray(catalogItem?.efforts)) {
       const seen = new Set();
@@ -6401,13 +6490,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (!idStr) return ['low', 'medium', 'high'];
     const suffixMatch = idStr.match(/-(minimal|low|medium|high|xhigh)$/);
     if (suffixMatch) return [suffixMatch[1]];
-    if (/deepseek-chat|deepseek-v3|gpt-4o|gpt-4\.1|gpt-4-turbo|gemini-2\.0-flash|gemini-1\.5|qwen-turbo|qwen-plus|glm-4-flash|kimi-k2(?!-thinking)/.test(idStr)) {
+    if (/deepseek-chat|deepseek-flash|deepseek-v3|deepseek-v4|gpt-4o|gpt-4\.1|gpt-4-turbo|gemini-2\.0-flash|gemini-1\.5|qwen-turbo|qwen-plus|glm-4-flash|kimi-k2(?!-thinking)/.test(idStr)) {
       return [];
     }
     if (/deepseek-reasoner|deepseek-r1/.test(idStr)) {
       return ['high'];
     }
-    if (/gpt-5|codex|\bo3\b|\bo4\b|o3-|o4-/.test(idStr)) {
+    if (/gpt-5|gpt-6|codex|\bo3\b|\bo4\b|o3-|o4-/.test(idStr)) {
       return ['low', 'medium', 'high', 'xhigh'];
     }
     if (/claude|antigravity|gemini-2\.5|gemini-3|gemini-4|thinking|reasoner/.test(idStr)) {
@@ -6424,19 +6513,22 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const raw = isFallback
       ? String(config?.defaultAcpModel || 'antigravity/gemini-4-neon').trim()
       : rawDirect;
-    const short = shortModelName(raw);
+    const parsed = parseModelEffortVariant(raw);
     const catItem = models.find((x) => x && x.id === raw) || null;
-    const efforts = resolveModelEfforts(raw, catItem);
+    const efforts = parsed.effortSuffix ? [parsed.effortSuffix] : resolveModelEfforts(raw, catItem);
     const rawThought = String(roleObj?.thoughtLevel || roleObj?.effort || 'auto').trim().toLowerCase();
-    const thoughtLevel = VALID_EFFORT_KEYS.includes(rawThought) ? rawThought : 'auto';
+    const thoughtLevel = parsed.effortSuffix
+      ? parsed.effortSuffix
+      : VALID_EFFORT_KEYS.includes(rawThought)
+        ? rawThought
+        : 'auto';
     const thoughtShort = formatThoughtShort(thoughtLevel);
-    const showThought =
-      Boolean(thoughtShort) &&
-      efforts.length > 0 &&
-      !modelNameHasEffortSuffix(short);
+    const showThought = Boolean(thoughtShort) && efforts.length > 0;
     return {
       raw,
-      short,
+      baseId: parsed.baseId,
+      short: parsed.baseShort,
+      effortSuffix: parsed.effortSuffix,
       isAuto: Boolean(roleObj?.autoModel),
       thoughtLevel,
       thoughtShort,
@@ -6589,8 +6681,40 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
       syncRoleModelPillsInPlace(roleId);
       broadcastChannelsSync('agent-chat');
-      if (pageMode === 'chat' && rightTab === 'members') {
-        updateRightInspectorInPlace({ animate: false });
+      if (pageMode === 'chat') {
+        const ctxSlot = hostEl.querySelector('#acStageCtxSlot');
+        if (ctxSlot) {
+          const parts = renderChatWorkspace({ stagePartsOnly: true });
+          ctxSlot.innerHTML = parts.stageCtxStripHtml;
+          ctxSlot.querySelectorAll('[data-inspect-role-ctx]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const rid = btn.getAttribute('data-inspect-role-ctx') || '';
+              const wasCollapsed = inspectorCollapsed;
+              inspectRoleId = '';
+              rightTab = 'context';
+              highlightedCtxRoleId = rid;
+              updateRightInspectorInPlace({ animate: !wasCollapsed, scrollRoleCtxId: rid });
+              if (wasCollapsed) {
+                requestAnimationFrame(() => {
+                  inspectorCollapsed = false;
+                  const wb = hostEl.querySelector('.ac-workbench');
+                  const rightPane = hostEl.querySelector('.ac-pane-right');
+                  const toggleBtn = hostEl.querySelector('#acBtnToggleRight');
+                  if (wb) wb.classList.remove('inspector-collapsed', 'is-right-collapsed');
+                  if (rightPane) rightPane.setAttribute('aria-hidden', 'false');
+                  if (toggleBtn) {
+                    toggleBtn.classList.remove('is-collapsed');
+                    toggleBtn.setAttribute('title', '折叠右侧栏');
+                    toggleBtn.setAttribute('aria-label', '折叠右侧栏');
+                  }
+                });
+              }
+            });
+          });
+        }
+        if (rightTab === 'members' || rightTab === 'context') {
+          updateRightInspectorInPlace({ animate: false });
+        }
       }
       toast(`已将「${roleName}」思考强度设为 ${formatThoughtLabel(normLevel)}`, 'ok');
     } catch (err) {
@@ -6628,8 +6752,40 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
       syncRoleModelPillsInPlace(roleId);
       broadcastChannelsSync('agent-chat');
-      if (pageMode === 'chat' && rightTab === 'members') {
-        updateRightInspectorInPlace({ animate: false });
+      if (pageMode === 'chat') {
+        const ctxSlot = hostEl.querySelector('#acStageCtxSlot');
+        if (ctxSlot) {
+          const parts = renderChatWorkspace({ stagePartsOnly: true });
+          ctxSlot.innerHTML = parts.stageCtxStripHtml;
+          ctxSlot.querySelectorAll('[data-inspect-role-ctx]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const rid = btn.getAttribute('data-inspect-role-ctx') || '';
+              const wasCollapsed = inspectorCollapsed;
+              inspectRoleId = '';
+              rightTab = 'context';
+              highlightedCtxRoleId = rid;
+              updateRightInspectorInPlace({ animate: !wasCollapsed, scrollRoleCtxId: rid });
+              if (wasCollapsed) {
+                requestAnimationFrame(() => {
+                  inspectorCollapsed = false;
+                  const wb = hostEl.querySelector('.ac-workbench');
+                  const rightPane = hostEl.querySelector('.ac-pane-right');
+                  const toggleBtn = hostEl.querySelector('#acBtnToggleRight');
+                  if (wb) wb.classList.remove('inspector-collapsed', 'is-right-collapsed');
+                  if (rightPane) rightPane.setAttribute('aria-hidden', 'false');
+                  if (toggleBtn) {
+                    toggleBtn.classList.remove('is-collapsed');
+                    toggleBtn.setAttribute('title', '折叠右侧栏');
+                    toggleBtn.setAttribute('aria-label', '折叠右侧栏');
+                  }
+                });
+              }
+            });
+          });
+        }
+        if (rightTab === 'members' || rightTab === 'context') {
+          updateRightInspectorInPlace({ animate: false });
+        }
       }
       toast(
         autoModel
@@ -6673,17 +6829,73 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const groupMap = new Map();
     for (const m of enabledModels) {
       const pm = resolveModelProviderMetaShared(m);
-      if (!groupMap.has(pm.key)) groupMap.set(pm.key, { meta: pm, items: [] });
-      groupMap.get(pm.key).items.push({ ...m, pm });
+      const parsed = parseModelEffortVariant(m.id);
+      if (!groupMap.has(pm.key)) {
+        groupMap.set(pm.key, { meta: pm, entryMap: new Map() });
+      }
+      const grpObj = groupMap.get(pm.key);
+      const entryKey = parsed.baseId.toLowerCase();
+      if (!grpObj.entryMap.has(entryKey)) {
+        grpObj.entryMap.set(entryKey, {
+          key: entryKey,
+          baseId: parsed.baseId,
+          displayName: parsed.baseShort,
+          baseDirectId: '',
+          variantByEffort: {},
+          allIds: new Set(),
+          sampleModel: m,
+        });
+      }
+      const ent = grpObj.entryMap.get(entryKey);
+      ent.allIds.add(m.id);
+      if (parsed.effortSuffix) {
+        ent.variantByEffort[parsed.effortSuffix] = m.id;
+      } else {
+        ent.baseDirectId = m.id;
+        ent.sampleModel = m;
+      }
     }
-    const groups = Array.from(groupMap.values()).sort((a, b) => {
-      const ia = ORDER.indexOf(a.meta.key);
-      const ib = ORDER.indexOf(b.meta.key);
-      if (ia >= 0 && ib >= 0) return ia - ib;
-      if (ia >= 0) return -1;
-      if (ib >= 0) return 1;
-      return a.meta.label.localeCompare(b.meta.label);
-    });
+
+    const entryByKey = new Map();
+    const groups = Array.from(groupMap.values())
+      .map((g) => {
+        const entries = Array.from(g.entryMap.values())
+          .map((ent) => {
+            const variantEffs = VALID_EFFORT_KEYS.filter((k) => Boolean(ent.variantByEffort[k]));
+            const isVariantFamily = variantEffs.length > 0;
+            const efforts = isVariantFamily
+              ? variantEffs
+              : resolveModelEfforts(ent.baseDirectId || ent.sampleModel.id, ent.sampleModel);
+            const normalized = {
+              ...ent,
+              isVariantFamily,
+              efforts,
+            };
+            entryByKey.set(ent.key, normalized);
+            return normalized;
+          })
+          .sort((a, b) => a.displayName.localeCompare(b.displayName));
+        return { meta: g.meta, entries };
+      })
+      .sort((a, b) => {
+        const ia = ORDER.indexOf(a.meta.key);
+        const ib = ORDER.indexOf(b.meta.key);
+        if (ia >= 0 && ib >= 0) return ia - ib;
+        if (ia >= 0) return -1;
+        if (ib >= 0) return 1;
+        return a.meta.label.localeCompare(b.meta.label);
+      });
+
+    const findEntryForModelId = (rawModelId) => {
+      if (!rawModelId) return null;
+      const p = parseModelEffortVariant(rawModelId);
+      const direct = entryByKey.get(p.baseId.toLowerCase());
+      if (direct) return direct;
+      for (const ent of entryByKey.values()) {
+        if (ent.allIds.has(rawModelId)) return ent;
+      }
+      return null;
+    };
 
     // Two-level accordion state: ALL providers collapsed by default!
     let expandedProviderKey = '';
@@ -6696,7 +6908,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     const renderThoughtSectionInner = () => {
       const curInfo = resolveRoleDisplayModel(getRole());
-      const effs = curInfo.isAuto ? ['low', 'medium', 'high'] : curInfo.efforts;
+      const activeEntry = !curInfo.isAuto ? findEntryForModelId(curInfo.raw) : null;
+      const effs = curInfo.isAuto
+        ? ['low', 'medium', 'high']
+        : activeEntry
+          ? activeEntry.efforts
+          : curInfo.efforts;
+
       if (!effs.length) {
         return `
           <div class="ac-mp-thought-head">
@@ -6714,11 +6932,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </div>
         `;
       }
+
+      const includeAuto = curInfo.isAuto || !activeEntry?.isVariantFamily || Boolean(activeEntry?.baseDirectId);
       const segOpts = [
-        { key: 'auto', label: '自动' },
+        ...(includeAuto ? [{ key: 'auto', label: '自动' }] : []),
         ...effs.map((k) => ({ key: k, label: formatThoughtShort(k) || k })),
       ];
-      const activeKey = segOpts.some((o) => o.key === curInfo.thoughtLevel) ? curInfo.thoughtLevel : 'auto';
+      const activeKey = segOpts.some((o) => o.key === curInfo.thoughtLevel)
+        ? curInfo.thoughtLevel
+        : segOpts[0]?.key || 'auto';
+
       return `
         <div class="ac-mp-thought-head">
           <span class="ac-mp-thought-lbl">思考强度</span>
@@ -6776,7 +6999,28 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             b.classList.toggle('active', on);
             b.setAttribute('aria-pressed', String(on));
           });
-          await handleQuickSwitchRoleThought(roleId, lvl);
+          const curInfo = resolveRoleDisplayModel(getRole());
+          const activeEntry = !curInfo.isAuto ? findEntryForModelId(curInfo.raw) : null;
+          if (activeEntry?.isVariantFamily) {
+            if (lvl === 'auto' && activeEntry.baseDirectId) {
+              await handleQuickSwitchRoleModel(roleId, {
+                modelId: activeEntry.baseDirectId,
+                autoModel: false,
+                thoughtLevel: 'auto',
+              });
+            } else if (activeEntry.variantByEffort[lvl]) {
+              await handleQuickSwitchRoleModel(roleId, {
+                modelId: activeEntry.variantByEffort[lvl],
+                autoModel: false,
+                thoughtLevel: lvl,
+              });
+            } else {
+              await handleQuickSwitchRoleThought(roleId, lvl);
+            }
+            refreshSelectionBadgesInPlace();
+          } else {
+            await handleQuickSwitchRoleThought(roleId, lvl);
+          }
         });
       });
     };
@@ -6795,6 +7039,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const refreshSelectionBadgesInPlace = () => {
       const curInfo = resolveRoleDisplayModel(getRole());
       const curProvKey = !curInfo.isAuto ? resolveModelProviderMetaShared(curInfo.raw).key : '';
+      const activeEntry = !curInfo.isAuto ? findEntryForModelId(curInfo.raw) : null;
       const autoBtn = pop.querySelector('[data-mp-auto]');
       if (autoBtn) {
         autoBtn.classList.toggle('is-bound', curInfo.isAuto);
@@ -6810,9 +7055,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         const badge = grpEl.querySelector('.ac-mp-prov-cur');
         if (badge) badge.style.display = pk === curProvKey ? '' : 'none';
       });
-      pop.querySelectorAll('[data-mp-model]').forEach((mBtn) => {
-        const mid = mBtn.getAttribute('data-mp-model') || '';
-        const sel = !curInfo.isAuto && curInfo.raw === mid;
+      pop.querySelectorAll('[data-mp-entry]').forEach((mBtn) => {
+        const ek = mBtn.getAttribute('data-mp-entry') || '';
+        const sel = !curInfo.isAuto && activeEntry?.key === ek;
         mBtn.classList.toggle('is-bound', sel);
         const chk = mBtn.querySelector('.ac-rap-check');
         if (sel && !chk) {
@@ -6825,6 +7070,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     const curInfoInit = resolveRoleDisplayModel(getRole());
     const curProvKeyInit = !curInfoInit.isAuto ? resolveModelProviderMetaShared(curInfoInit.raw).key : '';
+    const activeEntryInit = !curInfoInit.isAuto ? findEntryForModelId(curInfoInit.raw) : null;
 
     pop.innerHTML = `
       <div class="ac-rap-head">
@@ -6862,24 +7108,24 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                       >
                         <i class="ac-prov-dot" style="background:${esc(grp.meta.color)};"></i>
                         <span class="ac-mp-prov-name">${esc(grp.meta.label)}</span>
-                        <span class="ac-mp-prov-cnt mono">${grp.items.length}</span>
+                        <span class="ac-mp-prov-cnt mono">${grp.entries.length}</span>
                         <span class="ac-pill indigo ac-mp-prov-cur" style="height:17px;padding:0 5px;font-size:9.5px;${isCurProv ? '' : 'display:none;'}">当前</span>
                         <span class="ac-mp-chevron" aria-hidden="true">›</span>
                       </button>
                       <div class="ac-mp-prov-collapse">
                         <div class="ac-mp-prov-models">
-                          ${grp.items
-                            .map((m) => {
-                              const isSelected = !curInfoInit.isAuto && curInfoInit.raw === m.id;
+                          ${grp.entries
+                            .map((ent) => {
+                              const isSelected = !curInfoInit.isAuto && activeEntryInit?.key === ent.key;
                               return `
                                 <button
                                   type="button"
                                   class="ac-rap-item ac-mp-model-item ${isSelected ? 'is-bound' : ''}"
                                   role="menuitem"
-                                  data-mp-model="${esc(m.id)}"
+                                  data-mp-entry="${esc(ent.key)}"
                                 >
                                   <span class="ac-rap-info">
-                                    <span class="ac-rap-name mono">${esc(m.pm.shortName)}</span>
+                                    <span class="ac-rap-name mono">${esc(ent.displayName)}</span>
                                   </span>
                                   ${isSelected ? '<span class="ac-rap-check" aria-hidden="true">✓</span>' : ''}
                                 </button>
@@ -6926,26 +7172,42 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       refreshThoughtSectionInPlace();
     });
 
-    pop.querySelectorAll('[data-mp-model]').forEach((btn) => {
+    pop.querySelectorAll('[data-mp-entry]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const mid = btn.getAttribute('data-mp-model') || '';
-        if (!mid) return;
-        const catItem = enabledModels.find((x) => x.id === mid) || null;
-        const newEffs = resolveModelEfforts(mid, catItem);
+        const ek = btn.getAttribute('data-mp-entry') || '';
+        const ent = entryByKey.get(ek);
+        if (!ent) return;
         const curThought = resolveRoleDisplayModel(getRole()).thoughtLevel;
-        let nextThought;
-        if (newEffs.length === 0) {
-          nextThought = 'auto';
-        } else if (newEffs.length === 1) {
-          nextThought = newEffs[0];
-        } else if (curThought !== 'auto' && !newEffs.includes(curThought)) {
-          nextThought = 'auto';
+        if (ent.isVariantFamily) {
+          // Pick matching variant if role's current effort exists, else prefer medium -> high -> low -> first
+          const preferredOrder = [curThought, 'medium', 'high', 'low', 'xhigh', 'minimal'];
+          const chosenEff =
+            preferredOrder.find((k) => k && ent.variantByEffort[k]) ||
+            ent.efforts[0] ||
+            '';
+          const chosenId = (chosenEff && ent.variantByEffort[chosenEff]) || ent.baseDirectId || ent.sampleModel.id;
+          await handleQuickSwitchRoleModel(roleId, {
+            modelId: chosenId,
+            autoModel: false,
+            ...(chosenEff ? { thoughtLevel: chosenEff } : {}),
+          });
+        } else {
+          const mid = ent.baseDirectId || ent.sampleModel.id;
+          const newEffs = ent.efforts;
+          let nextThought;
+          if (newEffs.length === 0) {
+            nextThought = 'auto';
+          } else if (newEffs.length === 1) {
+            nextThought = newEffs[0];
+          } else if (curThought !== 'auto' && !newEffs.includes(curThought)) {
+            nextThought = 'auto';
+          }
+          await handleQuickSwitchRoleModel(roleId, {
+            modelId: mid,
+            autoModel: false,
+            ...(nextThought !== undefined ? { thoughtLevel: nextThought } : {}),
+          });
         }
-        await handleQuickSwitchRoleModel(roleId, {
-          modelId: mid,
-          autoModel: false,
-          ...(nextThought !== undefined ? { thoughtLevel: nextThought } : {}),
-        });
         refreshSelectionBadgesInPlace();
         refreshThoughtSectionInPlace();
       });
@@ -7805,7 +8067,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           .map((rc) => {
             const rObj = rMap.get(rc.roleId) || { id: rc.roleId, name: rc.roleName || rc.roleId || 'Agent' };
             const used = Number(rc.usedTokens || 0);
-            const bgt = Number(rc.budgetTokens || budgetTok || 4000);
+            const bgt = resolveRoleContextWindow(rObj, rc.maxInputTokens || rc.contextWindow || rc.budgetTokens || budgetTok);
             const sysT = Number(rc.systemTokens || 0);
             const sumT = Number(rc.summaryTokens || 0);
             const toolT = Number(rc.toolTokens || 0);
@@ -7813,12 +8075,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               rc.dialogueTokens !== undefined && rc.dialogueTokens !== null
                 ? Number(rc.dialogueTokens || 0)
                 : Math.max(0, used - sysT - sumT - toolT);
-            const pctVal =
-              rc.pct !== undefined && rc.pct !== null
-                ? Math.min(100, Math.max(0, Math.round(Number(rc.pct))))
-                : bgt > 0
-                  ? Math.min(100, Math.round((used / bgt) * 100))
-                  : 0;
+            const pctVal = bgt > 0 ? Math.min(100, Math.round((used / bgt) * 100)) : 0;
             const rawCache = rc.cacheHitRate !== undefined && rc.cacheHitRate !== null ? hitRatePct(rc.cacheHitRate) : null;
             return {
               roleId: rc.roleId || rObj.id,
@@ -7860,7 +8117,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           summaryTokens: 0,
           dialogueTokens: 0,
           toolTokens: 0,
-          budgetTokens: budgetTok || 4000,
+          budgetTokens: resolveRoleContextWindow(r, budgetTok),
           activeMessageCount: 0,
           cachedTokens: 0,
           inputTokens: 0,
@@ -7882,7 +8139,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             summaryTokens: 0,
             dialogueTokens: 0,
             toolTokens: 0,
-            budgetTokens: budgetTok || 4000,
+            budgetTokens: resolveRoleContextWindow(rObj, budgetTok),
             activeMessageCount: 0,
             cachedTokens: 0,
             inputTokens: 0,
@@ -7927,32 +8184,60 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     })();
 
     const renderStageCtxStripHtml = () => {
-      const stripItems = inAssistant
-        ? roleCtxItems.filter((x) => x.roleId === 'chief').slice(0, 1)
-        : inDm && dmRole?.id
-          ? roleCtxItems.filter((x) => x.roleId === dmRole.id).slice(0, 1)
-          : roleCtxItems.slice(0, 3);
-      const effectiveItems = stripItems.length ? stripItems : roleCtxItems.slice(0, 1);
+      if (inAssistant || inDm) {
+        const targetId = inAssistant ? 'chief' : dmRole?.id || '';
+        const rc = roleCtxItems.find((x) => x.roleId === targetId) || roleCtxItems[0];
+        if (!rc) return '';
+        const toneCls = rc.pct >= 90 ? 'is-danger' : rc.pct >= 75 ? 'is-warn' : '';
+        const isSelected = rightTab === 'context' && highlightedCtxRoleId === rc.roleId;
+        const barW = rc.usedTokens > 0 ? Math.max(3, rc.pct) : 0;
+        const usedDisp = fmtContextTokens(rc.usedTokens);
+        const maxDisp = fmtContextTokens(rc.budgetTokens);
+        const tip = `${rc.roleName} · 上下文 ${usedDisp} / ${maxDisp} (${rc.pct}%) — 点击查看 4 层明细`;
+        return `
+          <div class="ac-stage-ctx-strip" aria-label="上下文占用">
+            <button
+              type="button"
+              class="ac-ctx-bar-pill ${toneCls} ${isSelected ? 'is-active' : ''}"
+              data-inspect-role-ctx="${esc(rc.roleId)}"
+              title="${esc(tip)}"
+            >
+              <span class="ac-ctx-bar-lbl">上下文</span>
+              <span class="ac-ctx-bar-track">
+                <span class="ac-ctx-bar-fill ${toneCls}" style="width:${barW}%;"></span>
+              </span>
+              <span class="ac-ctx-bar-val mono">${esc(usedDisp)} / ${esc(maxDisp)}</span>
+            </button>
+          </div>
+        `;
+      }
+
+      // Multi-role channel: sleek compact role avatar + micro context bar chips (up to 3 + overflow)
+      const effectiveItems = roleCtxItems.slice(0, 3);
       if (!effectiveItems.length) return '';
-      const overflowCount = !inAssistant && !inDm ? Math.max(0, roleCtxItems.length - effectiveItems.length) : 0;
+      const overflowCount = Math.max(0, roleCtxItems.length - effectiveItems.length);
       return `
         <div class="ac-stage-ctx-strip" aria-label="各角色上下文占用">
           ${effectiveItems
             .map((rc) => {
-              const chipTone = rc.pct >= 90 ? 'is-danger' : rc.pct >= 75 ? 'is-warn' : '';
+              const toneCls = rc.pct >= 90 ? 'is-danger' : rc.pct >= 75 ? 'is-warn' : '';
               const isSelected = rightTab === 'context' && highlightedCtxRoleId === rc.roleId;
-              const tokDisp = fmtTokens(rc.usedTokens);
-              const tip = `${rc.roleName} · 上下文 ${tokDisp} / ${fmtTokens(rc.budgetTokens)} (${rc.pct}%) — 点击查看 4 层详情`;
+              const barW = rc.usedTokens > 0 ? Math.max(4, rc.pct) : 0;
+              const usedDisp = fmtContextTokens(rc.usedTokens);
+              const maxDisp = fmtContextTokens(rc.budgetTokens);
+              const tip = `${rc.roleName} · 上下文 ${usedDisp} / ${maxDisp} (${rc.pct}%) — 点击查看 4 层明细`;
               return `
                 <button
                   type="button"
-                  class="ac-stage-ctx-chip ${chipTone} ${isSelected ? 'is-active' : ''}"
+                  class="ac-ctx-bar-pill is-channel-chip ${toneCls} ${isSelected ? 'is-active' : ''}"
                   data-inspect-role-ctx="${esc(rc.roleId)}"
                   title="${esc(tip)}"
                 >
                   <span class="ac-stage-ctx-av">${renderRoleAvatar(rc.role, 'xs')}</span>
-                  <span class="ac-stage-ctx-num mono">${esc(tokDisp)}</span>
-                  <span class="ac-stage-ctx-pct mono">${rc.pct}%</span>
+                  <span class="ac-ctx-bar-track is-mini">
+                    <span class="ac-ctx-bar-fill ${toneCls}" style="width:${barW}%;"></span>
+                  </span>
+                  <span class="ac-ctx-bar-val mono">${esc(usedDisp)}/${esc(maxDisp)}</span>
                 </button>
               `;
             })
@@ -7975,7 +8260,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           <div class="ac-ctx-mgr-top">
             <div style="min-width:0;">
               <div class="ac-ctx-mgr-title">各角色独立上下文</div>
-              <div class="ac-ctx-mgr-sub-note mono">${roleCtxItems.length} 位角色 · 4 层独立窗口</div>
+              <div class="ac-ctx-mgr-sub-note mono">${roleCtxItems.length} 位角色 · 独立窗口</div>
             </div>
             <button
               type="button"
@@ -7992,19 +8277,20 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             roleCtxItems.length
               ? roleCtxItems
                   .map((rc) => {
-                    const toneCls = rc.pct >= 90 ? 'danger' : rc.pct >= 75 ? 'warn' : 'ok';
                     const isBusy = compactingKey === rc.roleId || isCompactingAll;
                     const disabled = isBusy || !rc.canCompact;
                     const isHighlighted = highlightedCtxRoleId === rc.roleId;
+                    const usedDisp = fmtContextTokens(rc.usedTokens);
+                    const maxDisp = fmtContextTokens(rc.budgetTokens);
                     const denom = Math.max(
                       1,
                       rc.budgetTokens,
                       rc.systemTokens + rc.summaryTokens + rc.dialogueTokens + rc.toolTokens
                     );
-                    let sysW = rc.systemTokens > 0 ? Math.max(1.6, (rc.systemTokens / denom) * 100) : 0;
-                    let sumW = rc.summaryTokens > 0 ? Math.max(1.6, (rc.summaryTokens / denom) * 100) : 0;
-                    let dlgW = rc.dialogueTokens > 0 ? Math.max(1.6, (rc.dialogueTokens / denom) * 100) : 0;
-                    let toolW = rc.toolTokens > 0 ? Math.max(1.6, (rc.toolTokens / denom) * 100) : 0;
+                    let sysW = rc.systemTokens > 0 ? Math.max(1.2, (rc.systemTokens / denom) * 100) : 0;
+                    let sumW = rc.summaryTokens > 0 ? Math.max(1.2, (rc.summaryTokens / denom) * 100) : 0;
+                    let dlgW = rc.dialogueTokens > 0 ? Math.max(1.2, (rc.dialogueTokens / denom) * 100) : 0;
+                    let toolW = rc.toolTokens > 0 ? Math.max(1.2, (rc.toolTokens / denom) * 100) : 0;
                     const sumWAll = sysW + sumW + dlgW + toolW;
                     if (sumWAll > 100) {
                       const scale = 100 / sumWAll;
@@ -8019,7 +8305,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                         : `<span class="ac-role-cache-pill">缓存命中 —</span>`;
                     const compactStatHtml =
                       rc.compactCount > 0
-                        ? `<span class="ac-role-compact-stat mono">已压缩 ${rc.compactCount} 次${rc.savedTokensTotal > 0 ? ` · 省 ${esc(fmtTokens(rc.savedTokensTotal))}` : ''}</span>`
+                        ? `<span class="ac-role-compact-stat mono">已压缩 ${rc.compactCount} 次${rc.savedTokensTotal > 0 ? ` · 省 ${esc(fmtContextTokens(rc.savedTokensTotal))}` : ''}</span>`
                         : `<span class="ac-role-compact-stat mono">尚未压缩</span>`;
                     return `
                       <div class="ac-role-ctx-card ${isHighlighted ? 'is-highlighted' : ''}" data-role-ctx-card="${esc(rc.roleId)}">
@@ -8027,9 +8313,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                           ${renderRoleAvatar(rc.role, 'sm')}
                           <div class="ac-role-ctx-id">
                             <div class="ac-role-ctx-name">${esc(rc.roleName)}</div>
-                            <div class="ac-role-ctx-usage mono">
-                              <span class="ac-ctx-pct-txt is-${toneCls}">${esc(fmtTokens(rc.usedTokens))} / ${esc(fmtTokens(rc.budgetTokens))} (${rc.pct}%)</span>
-                            </div>
                           </div>
                           <button
                             type="button"
@@ -8039,28 +8322,32 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                             title="${rc.canCompact ? `单独压缩「${rc.roleName}」的独立上下文` : '该角色上下文已精简'}"
                           >${isBusy ? '压缩中…' : rc.canCompact ? '压缩' : '已精简'}</button>
                         </div>
-                        <div class="ac-role-ctx-stack" title="人设与技能 ${esc(fmtTokens(rc.systemTokens))} · 冻结摘要 ${esc(fmtTokens(rc.summaryTokens))} · 近期对话 ${esc(fmtTokens(rc.dialogueTokens))} · 工具输出 ${esc(fmtTokens(rc.toolTokens))}">
-                          ${sysW > 0 ? `<span class="ac-ctx-seg-bar is-sys" style="width:${sysW.toFixed(2)}%;"></span>` : ''}
-                          ${sumW > 0 ? `<span class="ac-ctx-seg-bar is-sum" style="width:${sumW.toFixed(2)}%;"></span>` : ''}
-                          ${dlgW > 0 ? `<span class="ac-ctx-seg-bar is-dlg" style="width:${dlgW.toFixed(2)}%;"></span>` : ''}
-                          ${toolW > 0 ? `<span class="ac-ctx-seg-bar is-tool" style="width:${toolW.toFixed(2)}%;"></span>` : ''}
+                        <div class="ac-role-ctx-meter-row" title="人设与技能 ${esc(fmtContextTokens(rc.systemTokens))} · 冻结摘要 ${esc(fmtContextTokens(rc.summaryTokens))} · 近期对话 ${esc(fmtContextTokens(rc.dialogueTokens))} · 工具输出 ${esc(fmtContextTokens(rc.toolTokens))}">
+                          <span class="ac-ctx-bar-lbl">上下文</span>
+                          <div class="ac-role-ctx-stack is-inline">
+                            ${sysW > 0 ? `<span class="ac-ctx-seg-bar is-sys" style="width:${sysW.toFixed(2)}%;"></span>` : ''}
+                            ${sumW > 0 ? `<span class="ac-ctx-seg-bar is-sum" style="width:${sumW.toFixed(2)}%;"></span>` : ''}
+                            ${dlgW > 0 ? `<span class="ac-ctx-seg-bar is-dlg" style="width:${dlgW.toFixed(2)}%;"></span>` : ''}
+                            ${toolW > 0 ? `<span class="ac-ctx-seg-bar is-tool" style="width:${toolW.toFixed(2)}%;"></span>` : ''}
+                          </div>
+                          <span class="ac-ctx-bar-val mono">${esc(usedDisp)} / ${esc(maxDisp)}</span>
                         </div>
                         <div class="ac-role-ctx-grid">
                           <div class="ac-role-ctx-cell">
                             <span class="ac-ctx-cell-lbl"><i class="ac-ctx-dot is-sys"></i>人设与技能</span>
-                            <strong class="ac-ctx-cell-val mono">${esc(fmtTokens(rc.systemTokens))}</strong>
+                            <strong class="ac-ctx-cell-val mono">${esc(fmtContextTokens(rc.systemTokens))}</strong>
                           </div>
                           <div class="ac-role-ctx-cell">
                             <span class="ac-ctx-cell-lbl"><i class="ac-ctx-dot is-sum"></i>冻结摘要</span>
-                            <strong class="ac-ctx-cell-val mono">${esc(fmtTokens(rc.summaryTokens))}</strong>
+                            <strong class="ac-ctx-cell-val mono">${esc(fmtContextTokens(rc.summaryTokens))}</strong>
                           </div>
                           <div class="ac-role-ctx-cell">
                             <span class="ac-ctx-cell-lbl"><i class="ac-ctx-dot is-dlg"></i>近期对话(${rc.activeMessageCount}条)</span>
-                            <strong class="ac-ctx-cell-val mono">${esc(fmtTokens(rc.dialogueTokens))}</strong>
+                            <strong class="ac-ctx-cell-val mono">${esc(fmtContextTokens(rc.dialogueTokens))}</strong>
                           </div>
                           <div class="ac-role-ctx-cell">
                             <span class="ac-ctx-cell-lbl"><i class="ac-ctx-dot is-tool"></i>工具输出</span>
-                            <strong class="ac-ctx-cell-val mono">${esc(fmtTokens(rc.toolTokens))}</strong>
+                            <strong class="ac-ctx-cell-val mono">${esc(fmtContextTokens(rc.toolTokens))}</strong>
                           </div>
                         </div>
                         <div class="ac-role-ctx-foot">
@@ -12296,6 +12583,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       btn.addEventListener('click', () => handleCancelSubagent(btn.getAttribute('data-cancel-msg')));
     });
 
+    streamEl.querySelectorAll('[data-retry-msg]').forEach((btn) => {
+      btn.addEventListener('click', () => handleRetryMessage(btn.getAttribute('data-retry-msg'), btn));
+    });
+
     streamEl.querySelectorAll('[data-ac-copy]').forEach((btn) => {
       btn.addEventListener('click', () => copyTextSafe(btn.getAttribute('data-ac-copy') || ''));
     });
@@ -13971,6 +14262,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     hostEl.querySelectorAll('[data-cancel-msg]').forEach((btn) => {
       btn.addEventListener('click', () => handleCancelSubagent(btn.getAttribute('data-cancel-msg')));
+    });
+
+    hostEl.querySelectorAll('[data-retry-msg]').forEach((btn) => {
+      btn.addEventListener('click', () => handleRetryMessage(btn.getAttribute('data-retry-msg'), btn));
     });
 
     hostEl.querySelectorAll('[data-ac-copy]').forEach((btn) => {

@@ -164,6 +164,9 @@ const VS_SVG_ALERT = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none
 const VS_SVG_GLOBE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
 const VS_SVG_BOX = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>';
 const VS_SVG_SPARK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>';
+const VS_SVG_GEAR = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+const VS_SVG_EYE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+const VS_SVG_EYE_OFF = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
 
 function getClientAppMeta(device) {
   const app = String(device?.clientApp || '').trim();
@@ -206,6 +209,174 @@ function ensureSpinKeyframes() {
   style.id = 'hnh-spin-keyframes';
   style.textContent = '@keyframes hnhSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }';
   document.head.appendChild(style);
+}
+
+function ensureSubSettingsStyles() {
+  if (document.getElementById('hnh-sub-settings-styles')) return;
+  const style = document.createElement('style');
+  style.id = 'hnh-sub-settings-styles';
+  style.textContent = `
+    .vs-mac-drawer {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .vs-mac-section {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .vs-mac-section-title {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.025em;
+      color: var(--text-muted);
+      padding: 0 0 0 6px;
+      margin: 0;
+    }
+    .vs-mac-card {
+      display: flex;
+      flex-direction: column;
+      border-radius: 16px;
+      overflow: hidden;
+      background: rgba(255, 255, 255, 0.84);
+      border: 1px solid rgba(15, 23, 42, 0.085);
+      box-shadow:
+        0 2px 10px -4px rgba(15, 23, 42, 0.06),
+        inset 0 1px 0 rgba(255, 255, 255, 0.92);
+    }
+    [data-theme="dark"] .vs-mac-card {
+      background: rgba(255, 255, 255, 0.045);
+      border-color: rgba(255, 255, 255, 0.085);
+      box-shadow:
+        0 6px 20px -10px rgba(0, 0, 0, 0.48),
+        inset 0 1px 0 rgba(255, 255, 255, 0.055);
+    }
+    .vs-mac-row {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 13px 16px;
+      background: transparent;
+      transition: background-color 150ms ease;
+    }
+    .vs-mac-row:hover {
+      background: rgba(37, 99, 235, 0.025);
+    }
+    [data-theme="dark"] .vs-mac-row:hover {
+      background: rgba(255, 255, 255, 0.028);
+    }
+    .vs-mac-row:not(:last-child)::after {
+      content: "";
+      position: absolute;
+      left: 16px;
+      right: 16px;
+      bottom: 0;
+      height: 1px;
+      background: rgba(15, 23, 42, 0.068);
+      pointer-events: none;
+    }
+    [data-theme="dark"] .vs-mac-row:not(:last-child)::after {
+      background: rgba(255, 255, 255, 0.068);
+    }
+    .vs-mac-row:has(+ .vs-mac-disclosure)::after {
+      display: none;
+    }
+    .vs-mac-row.vs-mac-row-stack {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 9px;
+    }
+    .vs-mac-row-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .vs-mac-secret-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      flex: 1;
+      min-width: 0;
+    }
+    .vs-mac-secret-input {
+      width: 100%;
+      padding-right: 36px !important;
+    }
+    .vs-mac-secret-input.is-masked {
+      -webkit-text-security: disc;
+      text-security: disc;
+    }
+    .vs-mac-secret-input.is-revealed {
+      -webkit-text-security: none;
+      text-security: none;
+    }
+    .vs-mac-secret-eye {
+      position: absolute;
+      right: 6px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+      background: transparent;
+      border: 0;
+      cursor: pointer;
+      transition: background-color 140ms ease, color 140ms ease;
+    }
+    .vs-mac-secret-eye:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+    .vs-mac-disclosure {
+      margin: 0 14px 14px;
+      padding: 13px 15px;
+      border-radius: 12px;
+      background: rgba(241, 246, 254, 0.78);
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    [data-theme="dark"] .vs-mac-disclosure {
+      background: rgba(255, 255, 255, 0.035);
+      border-color: rgba(255, 255, 255, 0.085);
+    }
+    @media (max-width: 520px) {
+      .vs-mac-row:not(.vs-mac-row-stack) {
+        flex-wrap: wrap;
+      }
+      .vs-mac-card .codex-select {
+        min-width: 170px;
+        width: 100%;
+      }
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+function maskSecretPreview(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '<YOUR_WEBHOOK_SECRET>';
+  if (s.length <= 8) return '••••••••';
+  return `${s.slice(0, 3)}••••••${s.slice(-3)}`;
+}
+
+function vsIosSwitchHtml(id, checked) {
+  return `
+    <label class="ios-switch" style="position:relative;">
+      <input id="${esc(id)}" type="checkbox" ${checked ? 'checked' : ''} />
+      <span class="ios-switch-track"><span class="ios-switch-thumb"></span></span>
+    </label>
+  `;
 }
 
 function getPublicBaseUrl() {
@@ -493,6 +664,7 @@ function downloadTextFile(filename, content, mime = 'text/yaml;charset=utf-8') {
 export async function renderView(containerEl, ctx = {}) {
   const pageMemory={};
   ensureSpinKeyframes();
+  ensureSubSettingsStyles();
 
   let destroyed = false;
   let shellMounted = false;
@@ -711,6 +883,9 @@ export async function renderView(containerEl, ctx = {}) {
             <button type="button" class="${state.activeTab === 'templates' ? 'active' : ''}" data-main-tab="templates">规则与模板</button>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-tonal btn-sm" id="btn-sub-settings" style="display:inline-flex;align-items:center;gap:6px;">
+              ${VS_SVG_GEAR}<span>订阅设置</span>
+            </button>
             <button type="button" class="btn btn-tonal btn-sm" id="btn-refresh-vps-sub">↻ 刷新数据</button>
           </div>
         </div>
@@ -819,6 +994,7 @@ export async function renderView(containerEl, ctx = {}) {
       });
     });
 
+    containerEl.querySelector('#btn-sub-settings')?.addEventListener('click', () => openSubSettingsDrawer());
     containerEl.querySelector('#btn-refresh-vps-sub')?.addEventListener('click', () => fetchAll(false));
     containerEl.querySelector('#btn-probe-all')?.addEventListener('click', handleProbeAll);
     containerEl.querySelector('#btn-add-node')?.addEventListener('click', () => openNodeDrawer(null));
@@ -3197,7 +3373,595 @@ export async function renderView(containerEl, ctx = {}) {
     });
   }
 
+  function sanitizeSubSettingsPayload(draft) {
+    const parsedInterval = Number(draft.profileUpdateInterval);
+    const profileUpdateInterval =
+      Number.isFinite(parsedInterval) && parsedInterval >= 1
+        ? Math.min(168, Math.round(parsedInterval))
+        : 12;
+
+    const parsedProbe = Number(draft.probeIntervalMin);
+    const probeIntervalMin =
+      Number.isFinite(parsedProbe) && parsedProbe >= 1
+        ? Math.min(1440, Math.round(parsedProbe))
+        : 15;
+
+    const parsedDeviceWindow =
+      draft.deviceWindowHours === '' || draft.deviceWindowHours === undefined
+        ? 24
+        : Number(draft.deviceWindowHours);
+    const deviceWindowHours =
+      Number.isFinite(parsedDeviceWindow) && parsedDeviceWindow >= 0
+        ? Math.min(720, Math.floor(parsedDeviceWindow))
+        : 24;
+
+    const payload = {
+      baseUrl: String(draft.baseUrl || '').trim().replace(/\/+$/, ''),
+      profileUpdateInterval,
+      deviceWindowHours,
+      sendUserInfoHeader: Boolean(draft.sendUserInfoHeader),
+      autoCircuitBreak: Boolean(draft.autoCircuitBreak),
+      blockedSubBehavior: draft.blockedSubBehavior === 'notice' ? 'notice' : 'reject',
+      probeIntervalMin,
+    };
+
+    if (
+      draft.defaultRuleTemplate &&
+      state.ruleTemplates.some((item) => item.id === draft.defaultRuleTemplate)
+    ) {
+      payload.defaultRuleTemplate = String(draft.defaultRuleTemplate);
+    }
+
+    return payload;
+  }
+
+  function openSubSettingsDrawer() {
+    let drawerAlive = true;
+    let savingSettings = false;
+    let testingWebhook = false;
+    let webhookDocOpen = false;
+    let webhookSecretRevealed = false;
+    let webhookSecretDraft = '';
+    let webhookStatusInfo = null; // { tone: 'ok' | 'warn' | 'danger' | 'neutral', text: string }
+
+    let draft = {
+      baseUrl: '',
+      profileUpdateInterval: 12,
+      deviceWindowHours: 24,
+      sendUserInfoHeader: true,
+      autoCircuitBreak: true,
+      blockedSubBehavior: 'reject',
+      probeIntervalMin: 15,
+      defaultRuleTemplate: state.defaultTemplateId || 'standard',
+    };
+
+    const resolveEffectiveBase = (rawBase) => {
+      const cleaned = safeUrl(String(rawBase || '').trim());
+      return (cleaned || window.location.origin).replace(/\/+$/, '');
+    };
+
+    const buildWebhookCurlText = (base, secretForCopy) => {
+      const sec = String(secretForCopy || '').trim() || '<YOUR_WEBHOOK_SECRET>';
+      return `curl -sS -X POST "${base}/api/webhook/usage" \\\n  -H "Content-Type: application/json" \\\n  -H "X-Webhook-Secret: ${sec}" \\\n  -d '{\n    "email": "user@example.com",\n    "uploadBytes": 104857600,\n    "downloadBytes": 524288000\n  }'`;
+    };
+
+    const loadingHtml = `
+      <div class="vs-mac-drawer">
+        ${skeletonCardsHtml(3, 'list')}
+      </div>
+    `;
+
+    openDrawer({
+      title: '订阅与探针设置',
+      subtitle: '分发策略、超额熔断、后台巡检与流量 Webhook',
+      width: 560,
+      contentHtml: loadingHtml,
+      onMount(drawerEl) {
+        function renderDrawerForm() {
+          if (!drawerAlive) return;
+          const effBase = resolveEffectiveBase(draft.baseUrl);
+          const webhookEndpoint = `${effBase}/api/webhook/usage`;
+          const maskedCurlPreview = buildWebhookCurlText(effBase, maskSecretPreview(webhookSecretDraft));
+          const hasTemplates = Array.isArray(state.ruleTemplates) && state.ruleTemplates.length > 0;
+
+          drawerEl.innerHTML = `
+            <form id="vs-sub-settings-form" class="vs-mac-drawer" novalidate>
+              <!-- 卡片 1 · 订阅分发 -->
+              <section class="vs-mac-section">
+                <h3 class="vs-mac-section-title">订阅分发</h3>
+                <div class="vs-mac-card">
+                  <div class="vs-mac-row vs-mac-row-stack">
+                    <div class="vs-mac-row-info codex-settings-row-info">
+                      <label class="codex-settings-row-title" for="vsCfgBaseUrl">
+                        <span>订阅基准地址 (Base URL)</span>
+                        ${badgeHtml('支持脱敏分享页', 'neutral')}
+                      </label>
+                      <div class="codex-settings-row-desc">
+                        留空时自动跟随当前访问域名生成 <code class="mono">/sub/:token</code> 与公开脱敏状态页 <code class="mono">/share/:token</code>
+                      </div>
+                    </div>
+                    <div style="display:flex;flex-direction:column;gap:6px;">
+                      <input
+                        class="codex-input mono"
+                        style="width:100%;"
+                        id="vsCfgBaseUrl"
+                        type="url"
+                        autocomplete="off"
+                        placeholder="https://hub.example.com（留空跟随当前访问域名）"
+                        value="${esc(draft.baseUrl)}"
+                      />
+                      <div class="muted mono" id="vsCfgBasePreview" style="font-size:11px;word-break:break-all;">
+                        当前生效基址：${esc(effBase)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="vs-mac-row">
+                    <div class="codex-settings-row-info">
+                      <label class="codex-settings-row-title" for="vsCfgProfileInterval">客户端刷新间隔</label>
+                      <div class="codex-settings-row-desc">向 Clash Verge / Mihomo 下发 Profile-Update-Interval 周期（1~168 小时）</div>
+                    </div>
+                    <div class="codex-settings-row-ctrl">
+                      <div class="codex-num-group">
+                        <input
+                          class="codex-input codex-input-num"
+                          id="vsCfgProfileInterval"
+                          type="number"
+                          min="1"
+                          max="168"
+                          step="1"
+                          value="${esc(draft.profileUpdateInterval)}"
+                        />
+                        <span class="codex-unit">小时</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="vs-mac-row">
+                    <div class="codex-settings-row-info">
+                      <div class="codex-settings-row-title">下发 Subscription-Userinfo 头</div>
+                      <div class="codex-settings-row-desc">让 Clash Verge / Shadowrocket 实时展示剩余流量与到期日</div>
+                    </div>
+                    <div class="codex-settings-row-ctrl">
+                      ${vsIosSwitchHtml('vsCfgSendUserInfo', draft.sendUserInfoHeader)}
+                    </div>
+                  </div>
+
+                  ${
+                    hasTemplates
+                      ? `
+                    <div class="vs-mac-row">
+                      <div class="codex-settings-row-info">
+                        <label class="codex-settings-row-title" for="vsCfgDefaultTemplate">新订阅默认分流模板</label>
+                        <div class="codex-settings-row-desc">新建订阅时默认预选的权威 Clash 分流规则模板</div>
+                      </div>
+                      <div class="codex-settings-row-ctrl">
+                        <select class="codex-select" id="vsCfgDefaultTemplate" style="min-width:176px;">
+                          ${state.ruleTemplates
+                            .map(
+                              (tpl) =>
+                                `<option value="${esc(tpl.id)}" ${tpl.id === draft.defaultRuleTemplate ? 'selected' : ''}>${esc(tpl.name)}</option>`
+                            )
+                            .join('')}
+                        </select>
+                      </div>
+                    </div>
+                  `
+                      : ''
+                  }
+                </div>
+              </section>
+
+              <!-- 卡片 2 · 超额与熔断保护 -->
+              <section class="vs-mac-section">
+                <h3 class="vs-mac-section-title">超额与熔断保护</h3>
+                <div class="vs-mac-card">
+                  <div class="vs-mac-row">
+                    <div class="codex-settings-row-info">
+                      <div class="codex-settings-row-title">启用超额自动熔断保护</div>
+                      <div class="codex-settings-row-desc">Webhook 或记账达到订阅 100% 配额阈值时自动切换为 exhausted</div>
+                    </div>
+                    <div class="codex-settings-row-ctrl">
+                      ${vsIosSwitchHtml('vsCfgAutoBreak', draft.autoCircuitBreak)}
+                    </div>
+                  </div>
+
+                  <div class="vs-mac-row">
+                    <div class="codex-settings-row-info">
+                      <label class="codex-settings-row-title" for="vsCfgBlockedBehavior">超额 / 停用订阅策略</label>
+                      <div class="codex-settings-row-desc">订阅被熔断、停用、过期或并发设备超限时拉取接口的返回行为</div>
+                    </div>
+                    <div class="codex-settings-row-ctrl">
+                      <select class="codex-select" id="vsCfgBlockedBehavior">
+                        <option value="reject" ${draft.blockedSubBehavior !== 'notice' ? 'selected' : ''}>返回 HTTP 403 拒绝拉取</option>
+                        <option value="notice" ${draft.blockedSubBehavior === 'notice' ? 'selected' : ''}>返回熔断提示占位 YAML</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div class="vs-mac-row">
+                    <div class="codex-settings-row-info">
+                      <label class="codex-settings-row-title" for="vsCfgDeviceWindowHours">设备活跃窗口</label>
+                      <div class="codex-settings-row-desc">统计并发活跃设备槽位的时间窗口（0~720 小时，0 表示持久绑定）</div>
+                    </div>
+                    <div class="codex-settings-row-ctrl">
+                      <div class="codex-num-group">
+                        <input
+                          class="codex-input codex-input-num"
+                          id="vsCfgDeviceWindowHours"
+                          type="number"
+                          min="0"
+                          max="720"
+                          step="1"
+                          value="${esc(draft.deviceWindowHours)}"
+                        />
+                        <span class="codex-unit">小时</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- 卡片 3 · 巡检与流量 Webhook -->
+              <section class="vs-mac-section">
+                <h3 class="vs-mac-section-title">巡检与流量 Webhook</h3>
+                <div class="vs-mac-card">
+                  <div class="vs-mac-row">
+                    <div class="codex-settings-row-info">
+                      <label class="codex-settings-row-title" for="vsCfgProbeInterval">后台探针巡检周期</label>
+                      <div class="codex-settings-row-desc">定期探测已启用 VPS 节点连通性与延迟的时间间隔（1~1440 分钟）</div>
+                    </div>
+                    <div class="codex-settings-row-ctrl">
+                      <div class="codex-num-group">
+                        <input
+                          class="codex-input codex-input-num"
+                          id="vsCfgProbeInterval"
+                          type="number"
+                          min="1"
+                          max="1440"
+                          step="1"
+                          value="${esc(draft.probeIntervalMin)}"
+                        />
+                        <span class="codex-unit">分钟</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="vs-mac-row vs-mac-row-stack">
+                    <div class="vs-mac-row-head">
+                      <div class="codex-settings-row-info">
+                        <div class="codex-settings-row-title">
+                          <span>Webhook 流量上报接口</span>
+                          ${badgeHtml('POST /api/webhook/usage', 'accent')}
+                        </div>
+                        <div class="codex-settings-row-desc">节点采集脚本定时上报增量字节并联动超额自动熔断</div>
+                      </div>
+                      <button type="button" class="btn btn-ghost btn-sm" id="btnCopyWebhookEndpoint" style="display:inline-flex;align-items:center;gap:5px;">
+                        ${ICONS.copy}<span>复制地址</span>
+                      </button>
+                    </div>
+                    <input
+                      class="codex-input mono"
+                      id="vsWebhookEndpointDisplay"
+                      type="text"
+                      readonly
+                      style="width:100%;color:var(--text-secondary);cursor:default;"
+                      value="${esc(webhookEndpoint)}"
+                    />
+                  </div>
+
+                  <div class="vs-mac-row vs-mac-row-stack">
+                    <div class="vs-mac-row-head">
+                      <div class="codex-settings-row-info">
+                        <label class="codex-settings-row-title" for="vsWebhookSecretInput">
+                          <span>鉴权密钥请求头</span>
+                          <code class="mono" style="font-size:11.5px;color:var(--accent-text);">X-Webhook-Secret</code>
+                        </label>
+                        <div class="codex-settings-row-desc">
+                          服务端密钥由环境变量 <code class="mono">WEBHOOK_SECRET</code> 管控；在此填入可执行无副作用连通探测或复制 cURL
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <div class="vs-mac-secret-wrap">
+                        <input
+                          id="vsWebhookSecretInput"
+                          type="text"
+                          inputmode="text"
+                          autocomplete="off"
+                          autocapitalize="off"
+                          autocorrect="off"
+                          spellcheck="false"
+                          data-lpignore="true"
+                          data-1p-ignore="true"
+                          class="codex-input mono vs-mac-secret-input ${webhookSecretRevealed ? 'is-revealed' : 'is-masked'}"
+                          placeholder="输入 X-Webhook-Secret 用于校验连通或生成 cURL"
+                          value="${esc(webhookSecretDraft)}"
+                        />
+                        <button
+                          type="button"
+                          class="vs-mac-secret-eye"
+                          id="btnToggleWebhookSecret"
+                          title="${webhookSecretRevealed ? '隐藏密钥' : '显示密钥'}"
+                          aria-label="${webhookSecretRevealed ? '隐藏密钥' : '显示密钥'}"
+                        >${webhookSecretRevealed ? VS_SVG_EYE_OFF : VS_SVG_EYE}</button>
+                      </div>
+                      <button type="button" class="btn btn-tonal btn-sm" id="btnTestWebhook" ${testingWebhook ? 'disabled' : ''}>
+                        ${testingWebhook ? '校验中…' : '连通测试'}
+                      </button>
+                    </div>
+
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                      <div id="vsWebhookStatusHost" style="min-height:22px;display:flex;align-items:center;">
+                        ${webhookStatusInfo ? badgeHtml(webhookStatusInfo.text, webhookStatusInfo.tone) : '<span class="muted" style="font-size:11.5px;">未存储明文 · 空探针测试不会产生流量记账</span>'}
+                      </div>
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <button type="button" class="btn btn-ghost btn-sm" id="btnCopyWebhookCurl">复制 cURL</button>
+                        <button type="button" class="btn btn-tonal btn-sm" id="btnToggleWebhookDoc">${webhookDocOpen ? '收起文档' : '接口文档'}</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  ${
+                    webhookDocOpen
+                      ? `
+                    <div class="vs-mac-disclosure">
+                      <div class="codex-disclosure-meta">
+                        <span>鉴权请求头：</span><code class="mono" id="vsWebhookHeaderPreview">X-Webhook-Secret: ${esc(maskSecretPreview(webhookSecretDraft))}</code>
+                      </div>
+                      <div class="muted" style="font-size:11.5px;line-height:1.55;">
+                        增量上报字段：<code class="mono">email</code> / <code class="mono">subscriptionId</code> / <code class="mono">nodeId</code>（匹配对象）、<code class="mono">uploadBytes</code>（增量上传字节）、<code class="mono">downloadBytes</code>（增量下载字节）；累计快照接口为 <code class="mono">POST /api/webhook/usage-snapshot</code>。
+                      </div>
+                      <pre class="code-block codex-code-block" id="vsWebhookCurlPreview">${esc(maskedCurlPreview)}</pre>
+                    </div>
+                  `
+                      : ''
+                  }
+                </div>
+              </section>
+
+              <div class="drawer-foot" style="margin:4px -20px -18px;">
+                <button type="button" class="btn btn-tonal" id="btnCancelSubSettings">取消</button>
+                <button type="submit" class="btn btn-primary" id="btnSaveSubSettings" ${savingSettings ? 'disabled' : ''}>
+                  ${savingSettings ? '保存中…' : '保存设置'}
+                </button>
+              </div>
+            </form>
+          `;
+
+          bindDrawerEvents();
+        }
+
+        function bindDrawerEvents() {
+          const form = drawerEl.querySelector('#vs-sub-settings-form');
+          const baseInput = drawerEl.querySelector('#vsCfgBaseUrl');
+          const basePreview = drawerEl.querySelector('#vsCfgBasePreview');
+          const endpointInput = drawerEl.querySelector('#vsWebhookEndpointDisplay');
+          const curlPreview = drawerEl.querySelector('#vsWebhookCurlPreview');
+          const headerPreview = drawerEl.querySelector('#vsWebhookHeaderPreview');
+          const intervalInput = drawerEl.querySelector('#vsCfgProfileInterval');
+          const sendUserInfoInput = drawerEl.querySelector('#vsCfgSendUserInfo');
+          const tplSelect = drawerEl.querySelector('#vsCfgDefaultTemplate');
+          const autoBreakInput = drawerEl.querySelector('#vsCfgAutoBreak');
+          const blockedSelect = drawerEl.querySelector('#vsCfgBlockedBehavior');
+          const devWindowInput = drawerEl.querySelector('#vsCfgDeviceWindowHours');
+          const probeInput = drawerEl.querySelector('#vsCfgProbeInterval');
+          const secretInput = drawerEl.querySelector('#vsWebhookSecretInput');
+          const secretEyeBtn = drawerEl.querySelector('#btnToggleWebhookSecret');
+
+          const syncDerivedUrls = () => {
+            const effBase = resolveEffectiveBase(draft.baseUrl);
+            if (basePreview) basePreview.textContent = `当前生效基址：${effBase}`;
+            if (endpointInput) endpointInput.value = `${effBase}/api/webhook/usage`;
+            if (curlPreview) {
+              curlPreview.textContent = buildWebhookCurlText(effBase, maskSecretPreview(webhookSecretDraft));
+            }
+          };
+
+          baseInput?.addEventListener('input', () => {
+            draft.baseUrl = baseInput.value;
+            syncDerivedUrls();
+          });
+          intervalInput?.addEventListener('input', () => {
+            draft.profileUpdateInterval = intervalInput.value;
+          });
+          sendUserInfoInput?.addEventListener('change', () => {
+            draft.sendUserInfoHeader = Boolean(sendUserInfoInput.checked);
+          });
+          tplSelect?.addEventListener('change', () => {
+            draft.defaultRuleTemplate = tplSelect.value;
+          });
+          autoBreakInput?.addEventListener('change', () => {
+            draft.autoCircuitBreak = Boolean(autoBreakInput.checked);
+          });
+          blockedSelect?.addEventListener('change', () => {
+            draft.blockedSubBehavior = blockedSelect.value;
+          });
+          devWindowInput?.addEventListener('input', () => {
+            draft.deviceWindowHours = devWindowInput.value;
+          });
+          probeInput?.addEventListener('input', () => {
+            draft.probeIntervalMin = probeInput.value;
+          });
+
+          secretInput?.addEventListener('input', () => {
+            webhookSecretDraft = secretInput.value;
+            const masked = maskSecretPreview(webhookSecretDraft);
+            if (headerPreview) {
+              headerPreview.textContent = `X-Webhook-Secret: ${masked}`;
+            }
+            if (curlPreview) {
+              const effBase = resolveEffectiveBase(draft.baseUrl);
+              curlPreview.textContent = buildWebhookCurlText(effBase, masked);
+            }
+          });
+
+          secretEyeBtn?.addEventListener('click', () => {
+            webhookSecretRevealed = !webhookSecretRevealed;
+            if (secretInput) {
+              secretInput.classList.toggle('is-revealed', webhookSecretRevealed);
+              secretInput.classList.toggle('is-masked', !webhookSecretRevealed);
+            }
+            const label = webhookSecretRevealed ? '隐藏密钥' : '显示密钥';
+            secretEyeBtn.title = label;
+            secretEyeBtn.setAttribute('aria-label', label);
+            secretEyeBtn.innerHTML = webhookSecretRevealed ? VS_SVG_EYE_OFF : VS_SVG_EYE;
+          });
+
+          drawerEl.querySelector('#btnCopyWebhookEndpoint')?.addEventListener('click', () => {
+            const effBase = resolveEffectiveBase(draft.baseUrl);
+            copyText(`${effBase}/api/webhook/usage`, 'Webhook 上报地址已复制');
+          });
+
+          drawerEl.querySelector('#btnCopyWebhookCurl')?.addEventListener('click', () => {
+            const effBase = resolveEffectiveBase(draft.baseUrl);
+            const curlText = buildWebhookCurlText(effBase, webhookSecretDraft);
+            copyText(
+              curlText,
+              webhookSecretDraft.trim() ? '已复制包含密钥的 Webhook cURL 命令' : 'Webhook cURL 示例已复制'
+            );
+          });
+
+          drawerEl.querySelector('#btnToggleWebhookDoc')?.addEventListener('click', () => {
+            webhookDocOpen = !webhookDocOpen;
+            renderDrawerForm();
+          });
+
+          drawerEl.querySelector('#btnTestWebhook')?.addEventListener('click', async () => {
+            if (testingWebhook) return;
+            const trimmedSecret = String(webhookSecretDraft || '').trim();
+            if (!trimmedSecret) {
+              webhookStatusInfo = { tone: 'warn', text: '请先输入待校验的 X-Webhook-Secret' };
+              renderDrawerForm();
+              drawerEl.querySelector('#vsWebhookSecretInput')?.focus();
+              toast('请先填写 X-Webhook-Secret 再执行连通测试', 'warn');
+              return;
+            }
+            testingWebhook = true;
+            renderDrawerForm();
+            try {
+              // Use raw fetch so HTTP 401 from X-Webhook-Secret check never broadcasts global session expiry
+              const res = await fetch('/api/webhook/usage', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                  Accept: 'application/json',
+                  'Content-Type': 'application/json',
+                  'X-Webhook-Secret': trimmedSecret,
+                },
+                body: JSON.stringify({}),
+              });
+              if (res.status === 404 || res.status === 200) {
+                webhookStatusInfo = { tone: 'ok', text: '鉴权通过 · Webhook 接口就绪' };
+                toast('Webhook 接口连通且 X-Webhook-Secret 校验通过', 'ok');
+              } else if (res.status === 401) {
+                webhookStatusInfo = { tone: 'danger', text: '401 鉴权未通过 · 密钥不匹配或服务端未配置' };
+                toast('鉴权未通过：密钥不匹配或服务端未设置 WEBHOOK_SECRET', 'warn');
+              } else {
+                webhookStatusInfo = { tone: 'warn', text: `接口返回 HTTP ${res.status}` };
+                toast(`Webhook 探测返回状态码 ${res.status}`, 'warn');
+              }
+            } catch (err) {
+              webhookStatusInfo = { tone: 'danger', text: '网络请求异常 · 无法连接接口' };
+              toast(err?.message || 'Webhook 连通测试失败', 'danger');
+            } finally {
+              testingWebhook = false;
+              if (drawerAlive) renderDrawerForm();
+            }
+          });
+
+          drawerEl.querySelector('#btnCancelSubSettings')?.addEventListener('click', () => {
+            drawerAlive = false;
+            closeDrawer(false);
+          });
+
+          form?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (savingSettings) return;
+
+            const rawBase = String(draft.baseUrl || '').trim();
+            if (rawBase && !safeUrl(rawBase)) {
+              toast('订阅基准地址须为有效的 http:// 或 https:// 地址，或留空跟随当前域名', 'warn');
+              baseInput?.focus();
+              return;
+            }
+
+            savingSettings = true;
+            const saveBtn = drawerEl.querySelector('#btnSaveSubSettings');
+            if (saveBtn) {
+              saveBtn.disabled = true;
+              saveBtn.textContent = '保存中…';
+            }
+
+            try {
+              const payload = sanitizeSubSettingsPayload(draft);
+              const res = await apiPatch('/api/settings', payload);
+              if (res?.settings) {
+                if (res.settings.defaultRuleTemplate) {
+                  state.defaultTemplateId = res.settings.defaultRuleTemplate;
+                }
+              } else if (payload.defaultRuleTemplate) {
+                state.defaultTemplateId = payload.defaultRuleTemplate;
+              }
+              await ctx?.refreshAuth?.();
+              if (!destroyed && shellMounted) {
+                renderKpis();
+                renderStage();
+              }
+              toast('订阅与探针设置已保存并生效', 'ok');
+              drawerAlive = false;
+              closeDrawer(false);
+            } catch (err) {
+              toast(err?.message || '保存订阅与探针设置失败', 'danger');
+              savingSettings = false;
+              if (drawerAlive && saveBtn) {
+                saveBtn.disabled = false;
+                saveBtn.textContent = '保存设置';
+              }
+            }
+          });
+        }
+
+        async function loadDrawerSettings() {
+          try {
+            const res = await apiGet('/api/settings');
+            if (!drawerAlive || destroyed) return;
+            const s = res?.settings || {};
+            draft = {
+              baseUrl: s.baseUrl || '',
+              profileUpdateInterval: s.profileUpdateInterval ?? 12,
+              deviceWindowHours: s.deviceWindowHours ?? 24,
+              sendUserInfoHeader: s.sendUserInfoHeader !== false,
+              autoCircuitBreak: s.autoCircuitBreak !== false,
+              blockedSubBehavior: s.blockedSubBehavior === 'notice' ? 'notice' : 'reject',
+              probeIntervalMin: s.probeIntervalMin ?? 15,
+              defaultRuleTemplate: s.defaultRuleTemplate || state.defaultTemplateId || 'standard',
+            };
+            renderDrawerForm();
+          } catch (err) {
+            if (!drawerAlive || destroyed) return;
+            drawerEl.innerHTML = emptyStateHtml({
+              title: '加载订阅与探针设置失败',
+              desc: err?.message || '无法读取 /api/settings，请稍后重试',
+              actionHtml: '<button type="button" class="btn btn-primary btn-sm" id="btnRetrySubSettings">重新加载</button>',
+            });
+            drawerEl.querySelector('#btnRetrySubSettings')?.addEventListener('click', () => {
+              drawerEl.innerHTML = loadingHtml;
+              loadDrawerSettings();
+            });
+          }
+        }
+
+        loadDrawerSettings();
+      },
+    });
+  }
+
   await fetchAll(false);
+  if (!destroyed && (ctx?.sub === 'settings' || ctx?.openSettings === true)) {
+    openSubSettingsDrawer();
+  }
 
   return () => {
     destroyed = true;

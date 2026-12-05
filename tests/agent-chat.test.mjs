@@ -3555,3 +3555,500 @@ test('Model alignment (effectiveModel & same-family ACP fallback), PATCH role au
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Per-role thoughtLevel persistence & dispatch, model efforts/defaultEffort normalization, suffix alignment & legacy failed row fallback', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'homenet-thought-level-'));
+  const app = createTestApp(dir, { DEMO_MODE: 'false' });
+  const { port } = await app.start();
+
+  const mockRequests = [];
+  let seq = 0;
+  const mockDshServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const chunks = [];
+    for await (const ch of req) chunks.push(ch);
+    const raw = Buffer.concat(chunks).toString('utf8');
+    const body = raw ? JSON.parse(raw) : {};
+    mockRequests.push({ method: req.method, path: url.pathname + url.search, body });
+
+    const reply = (status, data) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+    };
+
+    if (req.method === 'POST' && url.pathname === '/v1/tasks/desk') {
+      const { op } = body;
+      if (op === 'bootstrap') return reply(200, { pending: 0, tasks: [], chats: [] });
+      if (op === 'plan-models') {
+        return reply(200, {
+          goalLimit: 6000,
+          options: [
+            { id: 'antigravity/gemini-3.8-flash-high', provider: 'antigravity', executor: 'google', available: true },
+            { id: 'antigravity/gemini-2.5-pro', provider: 'antigravity', executor: 'google', available: true },
+            { id: 'openai/gpt-5-codex', provider: 'openai', executor: 'opencode', available: true },
+            { id: 'deepseek/deepseek-chat', provider: 'deepseek', executor: 'litellm', available: true },
+          ],
+        });
+      }
+      if (op === 'profiles-list') return reply(200, []);
+      if (op === 'profile-save') return reply(200, { ok: true });
+      return reply(200, { ok: true });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/v1/tasks') {
+      seq += 1;
+      return reply(200, { id: `t-tl-${seq}`, status: 'queued' });
+    }
+    if (req.method === 'GET' && /^\/v1\/tasks\/[^/]+$/.test(url.pathname)) {
+      return reply(200, { id: url.pathname.split('/').pop(), status: 'completed', result: { answer: 'ok' } });
+    }
+    if (req.method === 'GET' && /^\/v1\/tasks\/[^/]+\/(events|artifacts)$/.test(url.pathname)) {
+      return reply(200, []);
+    }
+    if (req.method === 'GET' && /^\/v1\/tasks\/[^/]+\/usage$/.test(url.pathname)) {
+      return reply(200, { totalTokens: 60 });
+    }
+    return reply(404, { error: 'not found' });
+  });
+
+  await new Promise((resolve) => mockDshServer.listen(0, '127.0.0.1', resolve));
+  const mockDshPort = mockDshServer.address().port;
+
+  try {
+    const cookie = await loginSession(port);
+    const authHeaders = { Cookie: cookie };
+
+    const cfgRes = await sendHttp(port, {
+      method: 'PUT',
+      path: '/api/agent-chat/config',
+      headers: authHeaders,
+      body: {
+        url: `http://127.0.0.1:${mockDshPort}`,
+        apiToken: 'test-token-tl',
+        executionMode: 'dsh_acp',
+      },
+    });
+    assert.equal(cfgRes.status, 200);
+
+    // 1) Verify model efforts & defaultEffort normalization across /bootstrap, /models, /usage
+    for (const ep of ['/api/agent-chat/bootstrap', '/api/agent-chat/models', '/api/agent-chat/usage?days=7']) {
+      const r = await sendHttp(port, { path: ep, headers: authHeaders });
+      assert.equal(r.status, 200);
+      const list = r.json.managedModels || r.json.models || [];
+      const flashHigh = list.find((m) => m.id === 'antigravity/gemini-3.8-flash-high');
+      const gemPro = list.find((m) => m.id === 'antigravity/gemini-2.5-pro');
+      const codex = list.find((m) => m.id === 'openai/gpt-5-codex');
+      const dsChat = list.find((m) => m.id === 'deepseek/deepseek-chat');
+
+      assert.deepEqual(flashHigh.efforts, ['high'], `${ep} flash-high efforts`);
+      assert.equal(flashHigh.defaultEffort, 'high', `${ep} flash-high defaultEffort`);
+      assert.deepEqual(gemPro.efforts, ['low', 'medium', 'high'], `${ep} gemini-2.5-pro efforts`);
+      assert.equal(gemPro.defaultEffort, 'medium', `${ep} gemini-2.5-pro defaultEffort`);
+      assert.deepEqual(codex.efforts, ['low', 'medium', 'high', 'xhigh'], `${ep} codex efforts`);
+      assert.equal(codex.defaultEffort, 'medium', `${ep} codex defaultEffort`);
+      assert.deepEqual(dsChat.efforts, [], `${ep} deepseek-chat efforts`);
+      assert.equal(dsChat.defaultEffort, '', `${ep} deepseek-chat defaultEffort`);
+    }
+
+    // 2) Auto mode with suffix-based model (gemini-3.8-flash-high) MUST align thoughtLevel='high' on short "你好"
+    const dmRes = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/dm',
+      headers: authHeaders,
+      body: { roleId: 'developer' },
+    });
+    assert.equal(dmRes.status, 201);
+    const dmRoomId = dmRes.json.room.id;
+
+    const suffixHi = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages`,
+      headers: authHeaders,
+      body: { content: '你好' },
+    });
+    assert.equal(suffixHi.status, 201);
+    assert.equal(suffixHi.json.agentMessages[0].modelUsed, 'antigravity/gemini-3.8-flash-high');
+    assert.equal(suffixHi.json.agentMessages[0].thoughtLevel, 'high');
+    await sendHttp(port, { path: `/api/agent-chat/rooms/${dmRoomId}/messages`, headers: authHeaders });
+
+    // 3) PATCH /roles/developer: pin gemini-2.5-pro + manual thoughtLevel='high' -> short "你好" MUST run 'high'
+    const patchHigh = await sendHttp(port, {
+      method: 'PATCH',
+      path: '/api/agent-chat/roles/developer',
+      headers: authHeaders,
+      body: { defaultModel: 'antigravity/gemini-2.5-pro', thoughtLevel: 'high' },
+    });
+    assert.equal(patchHigh.status, 200);
+    assert.equal(patchHigh.json.role.thoughtLevel, 'high');
+    assert.equal(patchHigh.json.role.effectiveModel, 'antigravity/gemini-2.5-pro');
+
+    const hiHigh = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages`,
+      headers: authHeaders,
+      body: { content: '你好' },
+    });
+    assert.equal(hiHigh.status, 201);
+    assert.equal(hiHigh.json.agentMessages[0].thoughtLevel, 'high');
+    assert.equal(mockRequests.filter((r) => r.method === 'POST' && r.path === '/v1/tasks').at(-1).body.scheduled_model.effort, 'high');
+    await sendHttp(port, { path: `/api/agent-chat/rooms/${dmRoomId}/messages`, headers: authHeaders });
+
+    // 4) PATCH /roles/developer -> thoughtLevel='low', even complex architectural prompt honors manual 'low'
+    const patchLow = await sendHttp(port, {
+      method: 'PATCH',
+      path: '/api/agent-chat/roles/developer',
+      headers: authHeaders,
+      body: { thoughtLevel: 'low' },
+    });
+    assert.equal(patchLow.status, 200);
+    assert.equal(patchLow.json.role.thoughtLevel, 'low');
+
+    const complexLow = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages`,
+      headers: authHeaders,
+      body: { content: '请做一次完整的系统架构与根因深度分析并给出重构方案' },
+    });
+    assert.equal(complexLow.status, 201);
+    assert.equal(complexLow.json.agentMessages[0].thoughtLevel, 'low');
+    await sendHttp(port, { path: `/api/agent-chat/rooms/${dmRoomId}/messages`, headers: authHeaders });
+
+    // 5) PATCH /roles/developer -> thoughtLevel='xhigh' on codex persists & invalid value falls back to 'auto'
+    const patchXhigh = await sendHttp(port, {
+      method: 'PATCH',
+      path: '/api/agent-chat/roles/developer',
+      headers: authHeaders,
+      body: { defaultModel: 'openai/gpt-5-codex', thoughtLevel: 'xhigh' },
+    });
+    assert.equal(patchXhigh.status, 200);
+    assert.equal(patchXhigh.json.role.thoughtLevel, 'xhigh');
+
+    const patchInvalid = await sendHttp(port, {
+      method: 'PATCH',
+      path: '/api/agent-chat/roles/developer',
+      headers: authHeaders,
+      body: { thoughtLevel: 'ultra-invalid' },
+    });
+    assert.equal(patchInvalid.status, 200);
+    assert.equal(patchInvalid.json.role.thoughtLevel, 'auto');
+
+    // 6) Legacy failed row in DB with placeholder content & empty meta.error -> GET /messages extracts trace error & replaces placeholder
+    const legacyId = 'msg-legacy-failed-placeholder';
+    const ts = new Date().toISOString();
+    app.db.db
+      .prepare(`
+        INSERT INTO agent_chat_messages (
+          id, room_id, sender_type, sender_id, sender_name, role_id, subagent_seq,
+          content, status, reply_to_msg_id, reply_quote_json, route_mode, route_reason,
+          dsh_task_id, dsh_team, review_mode, traces_json, approval_json, review_card_json,
+          usage_json, meta_json, created_at, updated_at
+        ) VALUES (?, ?, 'agent', 'developer', '开发员', 'developer', 1, '开发员 正在思考与执行…', 'failed', '', 'null', 'dm', 'dm', '', 0, '', ?, 'null', 'null', 'null', '{}', ?, ?)
+      `)
+      .run(
+        legacyId,
+        dmRoomId,
+        JSON.stringify([{ id: 'tr-legacy-1', tool: 'error', output: 'legacy upstream timeout 504', at: ts }]),
+        ts,
+        ts
+      );
+
+    const legacyRead = await sendHttp(port, {
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages`,
+      headers: authHeaders,
+    });
+    assert.equal(legacyRead.status, 200);
+    const legacyMsg = legacyRead.json.messages.find((m) => m.id === legacyId);
+    assert.equal(legacyMsg.status, 'failed');
+    assert.equal(legacyMsg.error, 'legacy upstream timeout 504');
+    assert.equal(legacyMsg.content.includes('正在思考与执行'), false);
+    assert.match(legacyMsg.content, /执行失败：legacy upstream timeout 504/);
+  } finally {
+    await new Promise((resolve) => mockDshServer.close(resolve));
+    await app.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('DSH 12 real contract: preserve upstream efforts:[], effort=null for antigravity/* & deepseek-*, effort=high for gpt-6-luna, and suffixed auto-tier match', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'homenet-dsh12-contract-'));
+  const app = createTestApp(dir, { DEMO_MODE: 'false' });
+  const { port } = await app.start();
+
+  const dshPlanOptions = [
+    { id: 'antigravity/claude-opus-5-5-high', provider: 'antigravity', available: true, efforts: [] },
+    { id: 'antigravity/gemini-4-carbon-high', provider: 'antigravity', available: true, efforts: [] },
+    { id: 'antigravity/gemini-4-neon-high', provider: 'antigravity', available: true, efforts: [] },
+    { id: 'antigravity/gemini-4-neon-medium', provider: 'antigravity', available: true, efforts: [] },
+    { id: 'deepseek-flash', provider: 'deepseek', available: true, efforts: [] },
+    { id: 'deepseek-v4-pro', provider: 'deepseek', available: true, efforts: [] },
+    { id: 'gpt-5.6-luna', provider: 'openai', available: true, efforts: ['low', 'medium', 'high', 'xhigh'] },
+    { id: 'gpt-6-luna', provider: 'openai', available: true, efforts: ['low', 'medium', 'high', 'xhigh'] },
+  ];
+  const optionById = new Map(dshPlanOptions.map((o) => [o.id, o]));
+  const postedTasks = [];
+  let seq = 0;
+
+  const mockDsh12 = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const chunks = [];
+    for await (const ch of req) chunks.push(ch);
+    const raw = Buffer.concat(chunks).toString('utf8');
+    const body = raw ? JSON.parse(raw) : {};
+    const reply = (status, data) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+    };
+
+    if (req.method === 'POST' && url.pathname === '/v1/tasks/desk') {
+      if (body.op === 'bootstrap') return reply(200, { pending: 0, tasks: [], chats: [] });
+      if (body.op === 'plan-models') return reply(200, { goalLimit: 6000, options: dshPlanOptions });
+      if (body.op === 'profiles-list') return reply(200, []);
+      if (body.op === 'profile-save') return reply(200, { ok: true });
+      return reply(200, { ok: true });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/v1/tasks') {
+      // Enforce real DSH 12 scheduled_model validation strictly!
+      const sm = body.scheduled_model;
+      if (!sm || typeof sm !== 'object' || !Object.prototype.hasOwnProperty.call(sm, 'effort')) {
+        return reply(400, { error: 'invalid request: scheduled_model.effort is required' });
+      }
+      const catalogEntry = optionById.get(sm.model);
+      if (!catalogEntry) {
+        return reply(400, { error: `schedule model unavailable: ${sm.model}` });
+      }
+      if (catalogEntry.efforts.length === 0) {
+        if (sm.effort !== null) {
+          return reply(400, { error: 'schedule model unavailable' });
+        }
+      } else if (!catalogEntry.efforts.includes(sm.effort)) {
+        return reply(400, { error: 'schedule model unavailable' });
+      }
+      seq += 1;
+      const tid = `t-dsh12-${seq}`;
+      postedTasks.push({ tid, body });
+      return reply(200, { id: tid, status: 'queued' });
+    }
+
+    if (req.method === 'GET' && /^\/v1\/tasks\/[^/]+$/.test(url.pathname)) {
+      return reply(200, { id: url.pathname.split('/').pop(), status: 'completed', result: { answer: 'OK' } });
+    }
+    if (req.method === 'GET' && /^\/v1\/tasks\/[^/]+\/(events|artifacts)$/.test(url.pathname)) {
+      return reply(200, []);
+    }
+    if (req.method === 'GET' && /^\/v1\/tasks\/[^/]+\/usage$/.test(url.pathname)) {
+      return reply(200, { totalTokens: 40 });
+    }
+    return reply(404, { error: 'not found' });
+  });
+
+  await new Promise((resolve) => mockDsh12.listen(0, '127.0.0.1', resolve));
+  const dsh12Port = mockDsh12.address().port;
+
+  try {
+    const cookie = await loginSession(port);
+    const authHeaders = { Cookie: cookie };
+
+    const cfgRes = await sendHttp(port, {
+      method: 'PUT',
+      path: '/api/agent-chat/config',
+      headers: authHeaders,
+      body: {
+        url: `http://127.0.0.1:${dsh12Port}`,
+        apiToken: 'token-dsh12',
+        executionMode: 'dsh_acp',
+      },
+    });
+    assert.equal(cfgRes.status, 200);
+
+    // 1) Upstream efforts: [] MUST be preserved verbatim (never overwritten with ['high'] or ['low','medium','high'])
+    const bootRes = await sendHttp(port, { path: '/api/agent-chat/bootstrap', headers: authHeaders });
+    assert.equal(bootRes.status, 200);
+    const carbonModel = bootRes.json.models.find((m) => m.id === 'antigravity/gemini-4-carbon-high');
+    const dsFlashModel = bootRes.json.models.find((m) => m.id === 'deepseek-flash');
+    const gpt6Model = bootRes.json.models.find((m) => m.id === 'gpt-6-luna');
+    assert.deepEqual(carbonModel.efforts, []);
+    assert.equal(carbonModel.defaultEffort, '');
+    assert.deepEqual(dsFlashModel.efforts, []);
+    assert.equal(dsFlashModel.defaultEffort, '');
+    assert.deepEqual(gpt6Model.efforts, ['low', 'medium', 'high', 'xhigh']);
+    assert.equal(gpt6Model.defaultEffort, 'medium');
+
+    // Chief's unsuffixed default (antigravity/gemini-4-neon) resolves to antigravity/gemini-4-neon-high
+    const chiefBoot = bootRes.json.roles.find((r) => r.id === 'chief');
+    assert.equal(chiefBoot.effectiveModel, 'antigravity/gemini-4-neon-high');
+
+    // 2) Auto-tier chief message -> matches antigravity/gemini-4-neon-high with effort: null -> 200 OK
+    const chiefMsg = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
+      headers: authHeaders,
+      body: { content: '你好', disableAutoSpawn: true },
+    });
+    assert.equal(chiefMsg.status, 201);
+    assert.equal(chiefMsg.json.agentMessages[0].status, 'queued');
+    assert.equal(chiefMsg.json.agentMessages[0].modelUsed, 'antigravity/gemini-4-neon-high');
+    assert.deepEqual(postedTasks.at(-1).body.scheduled_model, {
+      model: 'antigravity/gemini-4-neon-high',
+      effort: null,
+    });
+
+    // 3) Deep architectural prompt to developer -> selectAcpTier('gemini-4-carbon', 'high') matches
+    //    antigravity/gemini-4-carbon-high and sends effort: null -> 200 OK
+    const dmRes = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/dm',
+      headers: authHeaders,
+      body: { roleId: 'developer' },
+    });
+    assert.equal(dmRes.status, 201);
+    const dmRoomId = dmRes.json.room.id;
+
+    const deepDev = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages`,
+      headers: authHeaders,
+      body: { content: '请做一次完整的系统架构与根因深度分析并输出优化设计方案' },
+    });
+    assert.equal(deepDev.status, 201);
+    assert.equal(deepDev.json.agentMessages[0].status, 'queued');
+    assert.equal(deepDev.json.agentMessages[0].modelUsed, 'antigravity/gemini-4-carbon-high');
+    assert.deepEqual(postedTasks.at(-1).body.scheduled_model, {
+      model: 'antigravity/gemini-4-carbon-high',
+      effort: null,
+    });
+    await sendHttp(port, { path: `/api/agent-chat/rooms/${dmRoomId}/messages`, headers: authHeaders });
+
+    // 4) Pin developer to deepseek-flash (efforts: []) -> dispatches via DSH with effort: null -> 200 OK
+    const patchDs = await sendHttp(port, {
+      method: 'PATCH',
+      path: '/api/agent-chat/roles/developer',
+      headers: authHeaders,
+      body: { defaultModel: 'deepseek-flash' },
+    });
+    assert.equal(patchDs.status, 200);
+    assert.equal(patchDs.json.role.effectiveModel, 'deepseek-flash');
+
+    const dsMsg = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages`,
+      headers: authHeaders,
+      body: { content: '测试 deepseek-flash 连通性' },
+    });
+    assert.equal(dsMsg.status, 201);
+    assert.equal(dsMsg.json.agentMessages[0].status, 'queued');
+    assert.equal(dsMsg.json.agentMessages[0].modelUsed, 'deepseek-flash');
+    assert.deepEqual(postedTasks.at(-1).body.scheduled_model, {
+      model: 'deepseek-flash',
+      effort: null,
+    });
+    await sendHttp(port, { path: `/api/agent-chat/rooms/${dmRoomId}/messages`, headers: authHeaders });
+
+    // 5) Pin developer to gpt-6-luna + thoughtLevel='high' -> dispatches via DSH with effort: 'high' -> 200 OK
+    const patchGpt6 = await sendHttp(port, {
+      method: 'PATCH',
+      path: '/api/agent-chat/roles/developer',
+      headers: authHeaders,
+      body: { defaultModel: 'gpt-6-luna', thoughtLevel: 'high' },
+    });
+    assert.equal(patchGpt6.status, 200);
+    assert.equal(patchGpt6.json.role.effectiveModel, 'gpt-6-luna');
+    assert.equal(patchGpt6.json.role.thoughtLevel, 'high');
+
+    const gpt6Msg = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages`,
+      headers: authHeaders,
+      body: { content: '测试 gpt-6-luna high 档位' },
+    });
+    assert.equal(gpt6Msg.status, 201);
+    assert.equal(gpt6Msg.json.agentMessages[0].status, 'queued');
+    assert.equal(gpt6Msg.json.agentMessages[0].modelUsed, 'gpt-6-luna');
+    assert.equal(gpt6Msg.json.agentMessages[0].thoughtLevel, 'high');
+    assert.deepEqual(postedTasks.at(-1).body.scheduled_model, {
+      model: 'gpt-6-luna',
+      effort: 'high',
+    });
+
+    // 6) One-click retry (POST /rooms/:id/messages/:msgId/retry):
+    //    a) Retry a failed agent message after switching developer to deepseek-flash -> uses latest model, cleans dead failed shell, zero duplicate user msg!
+    await sendHttp(port, { path: `/api/agent-chat/rooms/${dmRoomId}/messages`, headers: authHeaders });
+    const origUserMsgId = gpt6Msg.json.userMessage.id;
+    const deadFailedId = 'msg-dead-failed-retry';
+    const tsFail = new Date().toISOString();
+    app.db.db
+      .prepare(`
+        INSERT INTO agent_chat_messages (
+          id, room_id, sender_type, sender_id, sender_name, role_id, subagent_seq,
+          content, status, reply_to_msg_id, reply_quote_json, route_mode, route_reason,
+          dsh_task_id, dsh_team, review_mode, traces_json, approval_json, review_card_json,
+          usage_json, meta_json, created_at, updated_at
+        ) VALUES (?, ?, 'agent', 'developer', '开发员', 'developer', 1, '执行失败：old failure', 'failed', ?, 'null', 'dm', 'dm', '', 0, '', '[]', 'null', 'null', 'null', ?, ?, ?)
+      `)
+      .run(deadFailedId, dmRoomId, origUserMsgId, JSON.stringify({ triggerMessageId: origUserMsgId, error: 'old failure' }), tsFail, tsFail);
+
+    // Switch developer to deepseek-flash before retrying
+    const switchBeforeRetry = await sendHttp(port, {
+      method: 'PATCH',
+      path: '/api/agent-chat/roles/developer',
+      headers: authHeaders,
+      body: { defaultModel: 'deepseek-flash' },
+    });
+    assert.equal(switchBeforeRetry.status, 200);
+
+    const beforeRetryCount = (await sendHttp(port, { path: `/api/agent-chat/rooms/${dmRoomId}/messages`, headers: authHeaders }))
+      .json.messages.filter((m) => m.senderType === 'user').length;
+
+    const retryFailedRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages/${deadFailedId}/retry`,
+      headers: authHeaders,
+      body: {},
+    });
+    assert.equal(retryFailedRes.status, 200);
+    assert.equal(retryFailedRes.json.ok, true);
+    assert.equal(retryFailedRes.json.retriedFromMsgId, deadFailedId);
+    assert.equal(retryFailedRes.json.triggerMessageId, origUserMsgId);
+    assert.equal(retryFailedRes.json.cleanedFailedMsgId, deadFailedId);
+    assert.equal(retryFailedRes.json.agentMessages.length, 1);
+    assert.equal(retryFailedRes.json.agentMessages[0].modelUsed, 'deepseek-flash');
+    assert.deepEqual(postedTasks.at(-1).body.scheduled_model, { model: 'deepseek-flash', effort: null });
+
+    const afterRetryMsgs = (await sendHttp(port, { path: `/api/agent-chat/rooms/${dmRoomId}/messages`, headers: authHeaders })).json.messages;
+    // Dead failed message cleaned up; no duplicate user message inserted!
+    assert.equal(afterRetryMsgs.some((m) => m.id === deadFailedId), false);
+    assert.equal(afterRetryMsgs.filter((m) => m.senderType === 'user').length, beforeRetryCount);
+
+    //    b) Retry a completed agent message -> keeps original completed answer & appends a new answer
+    const completedAgentId = retryFailedRes.json.agentMessages[0].id;
+    const retryCompletedRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages/${completedAgentId}/retry`,
+      headers: authHeaders,
+      body: {},
+    });
+    assert.equal(retryCompletedRes.status, 200);
+    assert.equal(retryCompletedRes.json.cleanedFailedMsgId, '');
+    assert.equal(retryCompletedRes.json.triggerMessageId, origUserMsgId);
+    const afterCompletedRetry = (await sendHttp(port, { path: `/api/agent-chat/rooms/${dmRoomId}/messages`, headers: authHeaders })).json.messages;
+    assert.equal(afterCompletedRetry.some((m) => m.id === completedAgentId), true);
+    assert.equal(afterCompletedRetry.some((m) => m.id === retryCompletedRes.json.agentMessages[0].id), true);
+
+    //    c) Retry directly on a user message -> re-dispatches without duplicating the user message
+    const retryUserRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages/${origUserMsgId}/retry`,
+      headers: authHeaders,
+      body: {},
+    });
+    assert.equal(retryUserRes.status, 200);
+    assert.equal(retryUserRes.json.triggerMessageId, origUserMsgId);
+    assert.equal(retryUserRes.json.agentMessages.length, 1);
+    const afterUserRetry = (await sendHttp(port, { path: `/api/agent-chat/rooms/${dmRoomId}/messages`, headers: authHeaders })).json.messages;
+    assert.equal(afterUserRetry.filter((m) => m.senderType === 'user').length, beforeRetryCount);
+  } finally {
+    await new Promise((resolve) => mockDsh12.close(resolve));
+    await app.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

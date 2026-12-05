@@ -262,10 +262,10 @@ const VIEW_LOADERS = {
   'agent-settings': () => import('./views/agent-settings.js?v=20261205v12'),
   homepage: () => import('./views/homepage.js?v=20261205v9'),
   iconhub: () => import('./views/iconhub.js?v=20261205v9'),
-  notes: () => import('./views/notes.js?v=20261205v9'),
+  notes: () => import('./views/notes.js?v=20261205v13'),
   ledger: () => import('./views/ledger.js?v=20261205v9'),
   pve: () => import('./views/pve.js?v=20261205v9'),
-  'vps-sub': () => import('./views/vps-sub.js?v=20261205v9'),
+  'vps-sub': () => import('./views/vps-sub.js?v=20261205v12'),
   mesh: () => import('./views/mesh.js?v=20261205v9'),
   openlucky: () => import('./views/openlucky.js?v=20261205v12'),
   logs: () => import('./views/logs.js?v=20261205v9'),
@@ -1654,6 +1654,13 @@ function renderAssistantMessageHtml(m, rMap) {
       ${unconfiguredCtaHtml}
       ${spawnedHtml}
       ${approvalHtml}
+      ${
+        !isRun && !isAiUnconfigured
+          ? `<div class="ac-msg-actions" style="margin-top:6px;">
+              <button type="button" class="ac-act-btn ${m.status === 'failed' || m.status === 'error' || m.status === 'expired' ? 'is-retry-primary' : ''}" data-ad-retry-msg="${esc(m.id)}">↻ 重新回答</button>
+            </div>`
+          : ''
+      }
     </div>
   `;
 }
@@ -1739,6 +1746,29 @@ function renderAssistantDrawerStream({ scrollBottom = false, stickIfNearBottom =
       } catch (err) {
         btn.disabled = false;
         toast(err?.message || '审批操作失败', 'danger');
+      }
+    });
+  });
+
+  streamEl.querySelectorAll('[data-ad-retry-msg]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const msgId = btn.getAttribute('data-ad-retry-msg') || '';
+      if (!msgId) return;
+      btn.disabled = true;
+      try {
+        await apiPost(
+          `/api/agent-chat/rooms/${encodeURIComponent(ASSISTANT_ROOM_ID)}/messages/${encodeURIComponent(msgId)}/retry`,
+          {}
+        );
+        toast('已按当前模型重新发起回答', 'info');
+        await fetchAssistantHistory({ silent: true, scrollBottom: true });
+        scheduleAssistantPoll();
+        window.dispatchEvent(
+          new CustomEvent('homenet:assistant-messages-updated', { detail: { source: 'drawer' } })
+        );
+      } catch (err) {
+        btn.disabled = false;
+        toast(err?.message || '重新回答失败', 'danger');
       }
     });
   });

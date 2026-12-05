@@ -166,6 +166,110 @@ export function extractModelSubfamily(entryOrId) {
   return '';
 }
 
+export const VALID_EFFORT_LEVELS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh']);
+const VALID_EFFORT_SET = new Set(VALID_EFFORT_LEVELS);
+export const VALID_ROLE_THOUGHT_LEVELS = Object.freeze(['auto', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+const VALID_ROLE_THOUGHT_SET = new Set(VALID_ROLE_THOUGHT_LEVELS);
+
+export function normalizeRoleThoughtLevel(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  return VALID_ROLE_THOUGHT_SET.has(s) ? s : 'auto';
+}
+
+export function extractModelEffortSuffix(modelId) {
+  const id = String(modelId ?? '').trim().toLowerCase();
+  if (!id) return '';
+  const m = id.match(/(?:^|[-_/.:])(minimal|low|medium|high|xhigh)$/);
+  return m ? m[1] : '';
+}
+
+export function inferModelEfforts(entryOrId) {
+  const entry = entryOrId && typeof entryOrId === 'object' ? entryOrId : { id: String(entryOrId || '') };
+  const explicitArray = Array.isArray(entry.efforts)
+    ? entry.efforts
+    : Array.isArray(entry.reasoning_efforts)
+      ? entry.reasoning_efforts
+      : Array.isArray(entry.reasoningEfforts)
+        ? entry.reasoningEfforts
+        : Array.isArray(entry.supportedEfforts)
+          ? entry.supportedEfforts
+          : null;
+
+  let efforts = [];
+  if (explicitArray !== null) {
+    // Strictly honor explicit upstream arrays (including empty `[]` from DSH plan-models!)
+    const seen = new Set();
+    for (const item of explicitArray) {
+      const clean = String(item ?? '').trim().toLowerCase();
+      if (VALID_EFFORT_SET.has(clean) && !seen.has(clean)) {
+        seen.add(clean);
+        efforts.push(clean);
+      }
+    }
+  } else {
+    const id = String(entry.id || entry.model || entry.modelName || '').trim().toLowerCase();
+    if (id) {
+      // 1) Explicit effort suffix on model ID (e.g. gemini-3.8-flash-high -> ['high'])
+      const suffixEffort = extractModelEffortSuffix(id);
+      if (suffixEffort) {
+        efforts = [suffixEffort];
+      } else if (/(?:^|[/._-])(?:codex|gpt-5|o3|o4)(?:[-._/]|$)/.test(id)) {
+        // 2) OpenAI Codex / GPT-5 / o3 / o4 reasoning models
+        efforts = ['low', 'medium', 'high', 'xhigh'];
+      } else if (
+        (id.includes('claude') && (id.includes('thinking') || /claude-(?:opus|sonnet)-4[-._]6/.test(id))) ||
+        /(?:^|[/._-])gemini-4-/.test(id) ||
+        id.includes('gemini-2.5-pro') ||
+        id.includes('deepseek-reasoner') ||
+        /(?:^|[/._-])deepseek-r1(?:[-._/]|$)/.test(id)
+      ) {
+        // 3) Claude thinking / 4.6, Gemini 4 / 2.5-pro, DeepSeek reasoner
+        efforts = ['low', 'medium', 'high'];
+      } else {
+        // 4) Standard non-reasoning models (deepseek-chat, opencode/*-free, etc.)
+        efforts = [];
+      }
+    }
+  }
+
+  const rawDefault = String(entry.defaultEffort || entry.default_effort || '').trim().toLowerCase();
+  const defaultEffort =
+    efforts.length === 0
+      ? ''
+      : rawDefault && efforts.includes(rawDefault)
+        ? rawDefault
+        : efforts.length === 1
+          ? efforts[0]
+          : efforts.includes('medium')
+            ? 'medium'
+            : efforts[0];
+
+  return { efforts, defaultEffort };
+}
+
+export function matchModelWithEffortSuffix(baseCandidate = '', desiredEffort = '', isUsableFn = () => false) {
+  const clean = String(baseCandidate || '').trim();
+  if (!clean) return '';
+  if (isUsableFn(clean)) return clean;
+
+  // If baseCandidate has no effort suffix (e.g. antigravity/gemini-4-neon), try suffixed variants in catalog
+  if (!extractModelEffortSuffix(clean)) {
+    const cleanDesired = String(desiredEffort || '').trim().toLowerCase();
+    const order = [];
+    if (cleanDesired && VALID_EFFORT_SET.has(cleanDesired)) {
+      order.push(cleanDesired);
+    }
+    for (const fb of ['medium', 'high', 'low', 'xhigh', 'minimal']) {
+      if (!order.includes(fb)) order.push(fb);
+    }
+    for (const eff of order) {
+      const suffixed = `${clean}-${eff}`;
+      if (isUsableFn(suffixed)) return suffixed;
+    }
+  }
+  return '';
+}
+
 export function stripAnsiCodes(text) {
   if (!text) return '';
   return String(text)
@@ -679,12 +783,19 @@ export function decoratePlanModels(rawPlanModels) {
       const id = String(opt.id || opt.model);
       const provider = String(opt.provider || (id.startsWith('antigravity/') ? 'antigravity' : ''));
       const isAcp = isAcpModelEntry({ ...opt, id, provider });
+      const available = opt.available !== false;
+      const isDshSchedulable =
+        opt.isDshSchedulable !== undefined ? Boolean(opt.isDshSchedulable) : available;
+      const { efforts, defaultEffort } = inferModelEfforts({ ...opt, id, provider });
       return {
         ...opt,
         id,
         provider,
         isAcp,
-        available: opt.available !== false,
+        isDshSchedulable,
+        efforts,
+        defaultEffort,
+        available,
       };
     });
 }
@@ -701,12 +812,15 @@ export function pickPreferredAcpModel(models = [], opts = {}) {
     (m) => m.available && !(disabledSet && disabledSet.has(m.id))
   );
   const availableAcp = list.filter((m) => m.isAcp);
-  if (availableAcp.length === 0) return '';
+  const availableSchedulable = list.filter((m) => m.isAcp || m.isDshSchedulable);
+  if (availableSchedulable.length === 0) return '';
 
-  // 1) Same-family available ACP model first (e.g. gemini-* stays on gemini-*, never jumps to claude-*)
+  // 1) Same-family available model first (ACP preferred, then DSH schedulable)
   if (preferredFamily) {
-    const sameFamily = availableAcp.find((m) => extractModelSubfamily(m.id) === preferredFamily);
-    if (sameFamily) return sameFamily.id;
+    const sameFamilyAcp = availableAcp.find((m) => extractModelSubfamily(m.id) === preferredFamily);
+    if (sameFamilyAcp) return sameFamilyAcp.id;
+    const sameFamilySched = availableSchedulable.find((m) => extractModelSubfamily(m.id) === preferredFamily);
+    if (sameFamilySched) return sameFamilySched.id;
   }
 
   // 2) Prefer Gemini ACP models before non-Gemini antigravity models (e.g. antigravity/claude-*)
@@ -719,8 +833,8 @@ export function pickPreferredAcpModel(models = [], opts = {}) {
   );
   if (preferredAntigravity) return preferredAntigravity.id;
 
-  // 4) Any remaining available ACP model
-  return availableAcp[0].id;
+  // 4) Any remaining available ACP or DSH schedulable model
+  return availableAcp[0]?.id || availableSchedulable[0].id;
 }
 
 export function buildAcpTaskSpec({
@@ -1138,6 +1252,7 @@ export class DshAdapter {
           keywords: parseJsonSafe(row.keywords_json, []),
           defaultModel: row.default_model || '',
           autoModel,
+          thoughtLevel: normalizeRoleThoughtLevel(row.thought_level),
           enabled: row.enabled !== 0,
           isCustom: Boolean(row.is_custom),
           updatedAt: row.updated_at || '',
@@ -2605,7 +2720,10 @@ export class DshAdapter {
         prompt: String(spec.prompt || ''),
         scheduled_model: {
           model: modelId,
-          effort: effort === null || effort === '' ? null : String(effort).slice(0, 32),
+          effort:
+            effort === null || effort === '' || effort === undefined || extractModelEffortSuffix(modelId)
+              ? null
+              : String(effort).slice(0, 32),
         },
         ttl: parseIntClamped(spec.ttl, 900, 1, 86400),
       };
@@ -2672,13 +2790,21 @@ export class DshAdapter {
         }
         continue;
       }
+      const gwEff = inferModelEfforts({
+        id: gm.modelName,
+        provider: gm.customLlmProvider || gm.family || 'litellm',
+        ...(Array.isArray(gm.efforts) ? { efforts: gm.efforts } : {}),
+        ...(Array.isArray(gm.reasoning_efforts) ? { reasoning_efforts: gm.reasoning_efforts } : {}),
+      });
       const entry = {
         id: gm.modelName,
         provider: gm.customLlmProvider || gm.family || 'litellm',
         executor: 'litellm',
         available: !isBlocked,
         isAcp: isAcpModelEntry({ id: gm.modelName, provider: gm.customLlmProvider }),
-        efforts: [],
+        isDshSchedulable: false,
+        efforts: gwEff.efforts,
+        defaultEffort: gwEff.defaultEffort,
         reason: isBlocked ? '已在模型网关停用' : '',
         gatewayManaged: true,
         gatewayModelId: gm.id,
@@ -2696,7 +2822,7 @@ export class DshAdapter {
   async fetchModels({ forceRefresh = false } = {}) {
     let baseList;
     if (!this.isLiveReady()) {
-      baseList = DEMO_ACP_MODELS.map((m) => ({ ...m }));
+      baseList = decoratePlanModels(DEMO_ACP_MODELS);
     } else {
       const now = Date.now();
       if (!forceRefresh && this._planModelsCache.options && now - this._planModelsCache.at < 30_000) {
@@ -2732,6 +2858,7 @@ export class DshAdapter {
     roleDefaultModel = '',
     overrideModel = '',
     dynamicModel = '',
+    desiredEffort = '',
     disabledModelIds = null,
     models: preloadedModels = null,
   } = {}) {
@@ -2748,25 +2875,34 @@ export class DshAdapter {
         candidate &&
           !disabledSet.has(candidate) &&
           ACP_MODEL_ID_RE.test(candidate) &&
-          models.some((m) => m.id === candidate && m.available !== false && (m.isAcp || isAcpModelEntry(m)))
+          models.some(
+            (m) =>
+              m.id === candidate &&
+              m.available !== false &&
+              (m.isDshSchedulable === true || m.isAcp || isAcpModelEntry(m))
+          )
       );
 
     const cleanOverride = String(overrideModel || '').trim();
-    if (isUsableAcp(cleanOverride)) {
-      return cleanOverride;
+    const matchedOverride = matchModelWithEffortSuffix(cleanOverride, desiredEffort, isUsableAcp);
+    if (matchedOverride) {
+      return matchedOverride;
     }
     const cleanDynamic = String(dynamicModel || '').trim();
-    if (isUsableAcp(cleanDynamic)) {
-      return cleanDynamic;
+    const matchedDynamic = matchModelWithEffortSuffix(cleanDynamic, desiredEffort, isUsableAcp);
+    if (matchedDynamic) {
+      return matchedDynamic;
     }
     const cleanRoleModel = String(roleDefaultModel || '').trim();
-    if (isUsableAcp(cleanRoleModel)) {
-      return cleanRoleModel;
+    const matchedRoleModel = matchModelWithEffortSuffix(cleanRoleModel, desiredEffort, isUsableAcp);
+    if (matchedRoleModel) {
+      return matchedRoleModel;
     }
     const cfg = this.getEffectiveConfig();
     const cleanDefault = String(cfg.defaultAcpModel || '').trim();
-    if (isUsableAcp(cleanDefault)) {
-      return cleanDefault;
+    const matchedDefault = matchModelWithEffortSuffix(cleanDefault, desiredEffort, isUsableAcp);
+    if (matchedDefault) {
+      return matchedDefault;
     }
 
     const preferredFamily =
@@ -2856,6 +2992,7 @@ export class DshAdapter {
       mergedMap.set(role.id, {
         ...role,
         keywords: [...role.keywords],
+        thoughtLevel: 'auto',
         source: 'builtin',
       });
     }
@@ -2892,6 +3029,7 @@ export class DshAdapter {
               keywords: [],
               defaultModel: DEFAULT_ACP_MODEL,
               autoModel: true,
+              thoughtLevel: 'auto',
               enabled: true,
               source: 'dsh',
             });
@@ -2923,6 +3061,7 @@ export class DshAdapter {
             pref.autoModel !== null && pref.autoModel !== undefined
               ? pref.autoModel
               : !pref.defaultModel || pref.defaultModel === existing.defaultModel,
+          thoughtLevel: normalizeRoleThoughtLevel(pref.thoughtLevel ?? existing.thoughtLevel),
           enabled: pref.enabled,
         });
       } else {
@@ -2943,6 +3082,7 @@ export class DshAdapter {
             pref.autoModel !== null && pref.autoModel !== undefined
               ? pref.autoModel
               : !pref.defaultModel,
+          thoughtLevel: normalizeRoleThoughtLevel(pref.thoughtLevel),
           enabled: pref.enabled,
           source: 'local',
         });

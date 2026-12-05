@@ -12401,3 +12401,315 @@ select.ac-input option {
   border-radius: 999px !important;
   box-shadow: none !important;
 }
+
+/* ============================================================================
+ * Visual Upgrade v9: Two-Level Provider Accordion Model Picker + Dynamic
+ * Thinking Effort Segmented Bar + Effort Pill in Stage Header
+ * ============================================================================ */
+.ac-thought-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 4.5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent-text);
+  font-size: 9.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.ac-mp-done-btn {
+  height: 22px !important;
+  padding: 0 8px !important;
+  font-size: 11px !important;
+  border-radius: 7px !important;
+}
+
+.ac-mp-auto-wrap {
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--ios-divider);
+  margin-bottom: 4px;
+}
+
+.ac-mp-prov-group {
+  border-radius: 10px;
+  transition: background-color 140ms var(--ios-ease);
+}
+
+.ac-mp-prov-group.is-expanded {
+  background: color-mix(in srgb, var(--ios-surface-low) 72%, transparent);
+}
+
+.ac-mp-prov-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 640;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 130ms var(--ios-ease), color 130ms var(--ios-ease);
+}
+
+.ac-mp-prov-row:hover {
+  background: color-mix(in srgb, var(--accent) 8%, var(--ios-surface));
+}
+
+.ac-mp-prov-group.is-expanded > .ac-mp-prov-row {
+  color: var(--accent-text);
+}
+
+.ac-mp-prov-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ac-mp-prov-cnt {
+  font-size: 10.5px;
+  font-weight: 640;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.ac-mp-chevron {
+  font-size: 14px;
+  line-height: 1;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transform: rotate(0deg);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease;
+}
+
+.ac-mp-prov-group.is-expanded .ac-mp-chevron {
+  transform: rotate(90deg);
+  color: var(--accent);
+}
+
+.ac-mp-prov-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ac-mp-prov-group.is-expanded .ac-mp-prov-collapse {
+  grid-template-rows: 1fr;
+}
+
+.ac-mp-prov-models {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 4px 0 14px;
+}
+
+.ac-mp-prov-group.is-expanded .ac-mp-prov-models {
+  padding-bottom: 5px;
+}
+
+.ac-mp-model-item {
+  padding: 5.5px 8px;
+}
+
+.ac-mp-thought-sec {
+  margin-top: 6px;
+  padding: 8px 6px 4px;
+  border-top: 1px solid var(--ios-divider);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+@keyframes acThoughtRefresh {
+  from {
+    opacity: 0.45;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ac-mp-thought-sec.is-refresh {
+  animation: acThoughtRefresh 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ac-mp-thought-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ac-mp-thought-lbl {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.ac-mp-thought-sub {
+  font-size: 10px;
+  color: var(--text-muted);
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ac-mp-thought-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ac-mp-thought-seg {
+  width: 100%;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+}
+
+.ac-mp-thought-seg .ac-seg-btn {
+  height: 26px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  justify-content: center;
+}
+
+/* ============================================================================
+ * Visual Upgrade v9.1: Minimalist Horizontal Context Progress Bar
+ * (`上下文 ━━━━━━━━──── 372k / 1m`) in Stage Header & Right Context Tab
+ * ============================================================================ */
+.ac-ctx-bar-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--ios-divider);
+  background: color-mix(in srgb, var(--ios-surface) 74%, transparent);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition:
+    border-color 150ms var(--ios-ease),
+    background-color 150ms var(--ios-ease),
+    box-shadow 160ms var(--ios-ease),
+    transform 130ms var(--ios-ease);
+}
+
+.ac-ctx-bar-pill.is-channel-chip {
+  height: 26px;
+  padding: 0 8px 0 3px;
+  gap: 6px;
+}
+
+.ac-ctx-bar-pill:hover,
+.ac-ctx-bar-pill.is-active {
+  border-color: var(--accent-border);
+  background: color-mix(in srgb, var(--accent) 6%, var(--ios-surface));
+  color: var(--text-primary);
+  box-shadow: 0 4px 12px -8px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+.ac-ctx-bar-pill.is-warn {
+  border-color: var(--warn-border);
+}
+
+.ac-ctx-bar-pill.is-danger {
+  border-color: var(--danger-border);
+}
+
+.ac-ctx-bar-lbl {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.ac-ctx-bar-track {
+  position: relative;
+  width: 72px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--ios-seg-track);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.ac-ctx-bar-track.is-mini {
+  width: 34px;
+  height: 4.5px;
+}
+
+.ac-ctx-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0ea5e9 0%, #6366f1 100%);
+  transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ac-ctx-bar-fill.is-warn {
+  background: linear-gradient(90deg, #f59e0b 0%, #fb923c 100%);
+}
+
+.ac-ctx-bar-fill.is-danger {
+  background: linear-gradient(90deg, #f43f5e 0%, #ef4444 100%);
+}
+
+.ac-ctx-bar-val {
+  font-size: 11px;
+  font-weight: 640;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+/* Right Context Tab Minimalist Inline Meter Row (`上下文 ━━━━──── 1.2k / 1m`) */
+.ac-role-ctx-meter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  margin: 4px 0 7px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ios-surface-low) 84%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ios-divider) 80%, transparent);
+}
+
+.ac-role-ctx-stack.is-inline {
+  flex: 1;
+  min-width: 48px;
+  height: 6px;
+  margin: 0;
+}
+
+/* Soft Highlighted Retry Button on Failed Assistant Messages */
+.ac-act-btn.is-retry-primary {
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--ios-divider));
+  background: color-mix(in srgb, var(--accent) 11%, var(--ios-surface));
+  color: var(--accent-text);
+  font-weight: 660;
+}
+
+.ac-act-btn.is-retry-primary:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, var(--ios-surface));
+  color: var(--accent-text);
+}

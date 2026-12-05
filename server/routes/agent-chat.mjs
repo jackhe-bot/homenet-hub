@@ -39,9 +39,13 @@ import {
   buildAcpTaskSpec,
   classifyModelFamily,
   decoratePlanModels,
+  extractModelEffortSuffix,
   extractModelSubfamily,
+  inferModelEfforts,
   isAcpModelId,
   makeIdempotencyKey,
+  matchModelWithEffortSuffix,
+  normalizeRoleThoughtLevel,
   pickPreferredAcpModel,
 } from '../adapters/dsh.mjs';
 import {
@@ -79,7 +83,7 @@ const IN_FLIGHT_STATUSES = new Set(['queued', 'running']);
 const VALID_IN_FLIGHT_POLICIES = new Set(['auto', 'interrupt_merge', 'guide', 'parallel']);
 const VALID_EXECUTION_MODES = new Set(['dsh_acp', 'dsh_role', 'local_acp']);
 const VALID_USAGE_DAYS = new Set([7, 30, 90]);
-const VALID_THOUGHT_LEVELS = new Set(['low', 'medium', 'high']);
+const VALID_THOUGHT_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
 const ACP_MODEL_ID_RE = /^[a-zA-Z0-9._:@/+-]{1,128}$/;
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'error', 'denied', 'cancelled', 'expired']);
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,65}$/;
@@ -205,8 +209,11 @@ function annotateModelsWithUserToggle(models = [], disabledSet = new Set()) {
     if (!m || typeof m !== 'object') return m;
     const id = String(m.id || m.modelName || '').trim();
     const userDisabled = Boolean(id && disabledSet.has(id));
+    const { efforts, defaultEffort } = inferModelEfforts(m);
     return {
       ...m,
+      efforts,
+      defaultEffort,
       enabled: !userDisabled,
       userDisabled,
     };
@@ -300,25 +307,32 @@ function formatMultiQuoteBlock(snapshots = []) {
 function resolveRoleEffectiveModelSync(role, models = [], { disabledSet = new Set(), defaultAcpModel = DEFAULT_ACP_MODEL } = {}) {
   const decorated = decoratePlanModels(models);
   const enabledAvailable = decorated.filter((m) => m.available && !disabledSet.has(m.id));
+  const enabledIdSet = new Set(enabledAvailable.map((m) => m.id));
+  const isEnabledAvail = (id) => Boolean(id && !disabledSet.has(id) && enabledIdSet.has(id));
   const rawDefault = String(role?.defaultModel || '').trim();
   const cfgDefault = String(defaultAcpModel || DEFAULT_ACP_MODEL).trim();
+  const roleEffortRaw = String(role?.thoughtLevel || '').trim().toLowerCase();
+  const desiredEffort = VALID_THOUGHT_LEVELS.has(roleEffortRaw)
+    ? roleEffortRaw
+    : role?.id === 'chief'
+      ? 'high'
+      : 'medium';
 
-  // 1) Role's own defaultModel is directly available & enabled -> 100% match
-  if (rawDefault && !disabledSet.has(rawDefault) && enabledAvailable.some((m) => m.id === rawDefault)) {
-    return rawDefault;
+  // 1) Role's own defaultModel (or suffixed variant like antigravity/gemini-4-neon-high) is directly available & enabled
+  const matchedRoleDefault = matchModelWithEffortSuffix(rawDefault, desiredEffort, isEnabledAvail);
+  if (matchedRoleDefault) {
+    return matchedRoleDefault;
   }
 
-  // 2) Global defaultAcpModel is available & enabled (when role uses default or auto)
-  if (
-    cfgDefault &&
-    !disabledSet.has(cfgDefault) &&
-    enabledAvailable.some((m) => m.id === cfgDefault) &&
-    (!rawDefault || rawDefault === cfgDefault || role?.autoModel !== false)
-  ) {
-    return cfgDefault;
+  // 2) Global defaultAcpModel (or suffixed variant) is available & enabled (when role uses default or auto)
+  if (!rawDefault || rawDefault === cfgDefault || role?.autoModel !== false) {
+    const matchedCfgDefault = matchModelWithEffortSuffix(cfgDefault, desiredEffort, isEnabledAvail);
+    if (matchedCfgDefault) {
+      return matchedCfgDefault;
+    }
   }
 
-  // 3) Same-family available ACP model first (matches dsh.resolveAcpModel -> pickPreferredAcpModel)
+  // 3) Same-family available ACP/DSH model first (matches dsh.resolveAcpModel -> pickPreferredAcpModel)
   const preferredFamily = extractModelSubfamily(rawDefault) || extractModelSubfamily(cfgDefault);
   const pickedAcp = pickPreferredAcpModel(decorated, { preferredFamily, disabledSet });
   if (pickedAcp) {
@@ -496,6 +510,7 @@ export function ensureAgentChatSchema(db) {
       keywords_json TEXT NOT NULL DEFAULT '[]',
       default_model TEXT NOT NULL DEFAULT '',
       auto_model INTEGER,
+      thought_level TEXT NOT NULL DEFAULT 'auto',
       enabled INTEGER NOT NULL DEFAULT 1,
       is_custom INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
@@ -818,6 +833,9 @@ export function ensureAgentChatSchema(db) {
   if (!existingRolePrefCols.has('auto_model')) {
     db.db.exec('ALTER TABLE agent_chat_role_prefs ADD COLUMN auto_model INTEGER');
   }
+  if (!existingRolePrefCols.has('thought_level')) {
+    db.db.exec("ALTER TABLE agent_chat_role_prefs ADD COLUMN thought_level TEXT NOT NULL DEFAULT 'auto'");
+  }
 
   const ts = nowIso();
   // Always ensure singleton resident main assistant session exists
@@ -1010,7 +1028,23 @@ function mapMessageRow(row) {
     meta?.replyToSnapshot && typeof meta.replyToSnapshot === 'object'
       ? meta.replyToSnapshot
       : replyToSnapshots[0] || null;
-  const errorMessage = String(meta?.error || meta?.gatewayError || meta?.localAcpError || '').trim();
+  const parsedTraces = parseJsonSafe(row.traces_json, []);
+  const rowStatus = row.status || 'completed';
+  const isFailedRow = rowStatus === 'failed' || rowStatus === 'error' || rowStatus === 'expired';
+  let errorMessage = String(meta?.error || meta?.gatewayError || meta?.localAcpError || '').trim();
+  if (!errorMessage && isFailedRow) {
+    errorMessage = extractDshErrorText(null, parsedTraces);
+  }
+  if (!errorMessage && isFailedRow) {
+    errorMessage =
+      rowStatus === 'expired'
+        ? '任务已过期，请切换模型或稍后重试。'
+        : '上游模型或执行器返回异常，请检查模型可用性或切换模型后重试。';
+  }
+  const displayContent =
+    isFailedRow && isPlaceholderAgentContent(row.content)
+      ? `执行失败：${errorMessage}`
+      : row.content || '';
   return {
     id: row.id,
     roomId: row.room_id,
@@ -1019,8 +1053,8 @@ function mapMessageRow(row) {
     senderName: row.sender_name || '',
     roleId: row.role_id || '',
     subagentSeq: Number(row.subagent_seq || 1),
-    content: row.content || '',
-    status: row.status || 'completed',
+    content: displayContent,
+    status: rowStatus,
     replyToMsgId: primaryReplyId,
     replyToMessageId: primaryReplyId,
     replyToMessageIds,
@@ -1033,7 +1067,7 @@ function mapMessageRow(row) {
     dshTaskId: row.dsh_task_id || '',
     dshTeam: Boolean(row.dsh_team),
     reviewMode: row.review_mode || '',
-    traces: parseJsonSafe(row.traces_json, []),
+    traces: parsedTraces,
     approval: (() => {
       const rawAp =
         parseJsonSafe(row.approval_json, null) ||
@@ -4084,6 +4118,11 @@ async function dispatchRoleMessagesInRoom({
         roleObj.defaultModel.startsWith('antigravity/gemini-4-') ||
         roleObj.defaultModel === DEFAULT_ACP_MODEL);
 
+    const roleManualThoughtRaw = String(roleObj?.thoughtLevel || '').trim().toLowerCase();
+    const roleManualThought = VALID_THOUGHT_LEVELS.has(roleManualThoughtRaw) ? roleManualThoughtRaw : '';
+    const desiredEffortForMatch =
+      roleManualThought || (targetRoleId === 'chief' ? 'high' : tierPlan.thoughtLevel || 'medium');
+
     const disabledModelSet = new Set(getDisabledModelIds(db));
     const effectiveRoleDefaultModel =
       roleObj.defaultModel && !disabledModelSet.has(roleObj.defaultModel)
@@ -4093,12 +4132,20 @@ async function dispatchRoleMessagesInRoom({
       ? dynamicGeminiModel
       : '';
 
+    const isRoleModelDshSchedulable = Boolean(
+      effectiveRoleDefaultModel &&
+        catalogModels.some(
+          (m) => m && m.id === effectiveRoleDefaultModel && m.available !== false && m.isDshSchedulable === true
+        )
+    );
     const shouldUseDshAcp =
       !isUnconfigured &&
       !useModelGateway &&
       !useTeam &&
       !useLocalAcp &&
-      (configuredExecMode === 'dsh_acp' || isAcpModelId(effectiveRoleDefaultModel || roleObj.defaultModel));
+      (configuredExecMode === 'dsh_acp' ||
+        isAcpModelId(effectiveRoleDefaultModel || roleObj.defaultModel) ||
+        isRoleModelDshSchedulable);
     let selectedAcpModel = '';
     let autoModelSelected = false;
     if (!isUnconfigured && (useLocalAcp || shouldUseDshAcp || useModelGateway)) {
@@ -4106,6 +4153,7 @@ async function dispatchRoleMessagesInRoom({
         selectedAcpModel = await dsh.resolveAcpModel({
           dynamicModel: effectiveDynamicModel,
           roleDefaultModel: effectiveRoleDefaultModel,
+          desiredEffort: desiredEffortForMatch,
           disabledModelIds: disabledModelSet,
           models: catalogModels,
         });
@@ -4121,6 +4169,7 @@ async function dispatchRoleMessagesInRoom({
         selectedAcpModel = await dsh.resolveAcpModel({
           overrideModel: effectiveRoleDefaultModel,
           roleDefaultModel: effectiveRoleDefaultModel,
+          desiredEffort: desiredEffortForMatch,
           disabledModelIds: disabledModelSet,
           models: catalogModels,
         });
@@ -4170,20 +4219,44 @@ async function dispatchRoleMessagesInRoom({
         selectedAcpModel = DEFAULT_ACP_MODEL;
       }
     }
+    const modelSuffixEffort = extractModelEffortSuffix(effectiveModelUsed);
     let effectiveThoughtLevel = isUnconfigured
       ? ''
-      : targetRoleId === 'chief'
-        ? 'high'
-        : tierPlan.thoughtLevel || 'medium';
-    if (!isUnconfigured && effectiveThoughtLevel && effectiveModelUsed) {
+      : roleManualThought
+        ? roleManualThought
+        : modelSuffixEffort
+          ? modelSuffixEffort
+          : targetRoleId === 'chief'
+            ? 'high'
+            : tierPlan.thoughtLevel || 'medium';
+    let dshScheduledEffort = null;
+    if (!isUnconfigured && effectiveModelUsed) {
       const matchedCatalogModel = catalogModels.find((m) => m && m.id === effectiveModelUsed);
-      const supportedEfforts = Array.isArray(matchedCatalogModel?.efforts)
-        ? matchedCatalogModel.efforts.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean)
+      const hasExplicitEmptyEfforts = Boolean(
+        matchedCatalogModel &&
+          Array.isArray(matchedCatalogModel.efforts) &&
+          matchedCatalogModel.efforts.length === 0
+      );
+      const { efforts: inferredEfforts } = inferModelEfforts(matchedCatalogModel || effectiveModelUsed);
+      const supportedEfforts = Array.isArray(inferredEfforts)
+        ? inferredEfforts.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean)
         : [];
-      if (supportedEfforts.length > 0 && !supportedEfforts.includes(effectiveThoughtLevel)) {
-        effectiveThoughtLevel = supportedEfforts.includes('medium')
-          ? 'medium'
-          : supportedEfforts[0];
+      if (hasExplicitEmptyEfforts || Boolean(modelSuffixEffort)) {
+        // DSH contract: models with efforts: [] (all antigravity/* & deepseek-*) or baked-in effort suffix
+        // MUST send effort: null in scheduled_model, otherwise DSH rejects with 'schedule model unavailable'.
+        dshScheduledEffort = null;
+        if (hasExplicitEmptyEfforts && !modelSuffixEffort) {
+          effectiveThoughtLevel = '';
+        }
+      } else if (supportedEfforts.length > 0) {
+        if (!effectiveThoughtLevel || !supportedEfforts.includes(effectiveThoughtLevel)) {
+          effectiveThoughtLevel = supportedEfforts.includes('medium')
+            ? 'medium'
+            : supportedEfforts[0];
+        }
+        dshScheduledEffort = effectiveThoughtLevel;
+      } else {
+        dshScheduledEffort = effectiveThoughtLevel || null;
       }
     }
     const acpRunId = useLocalAcp ? `acp-${agentMsgId}` : '';
@@ -4252,7 +4325,7 @@ async function dispatchRoleMessagesInRoom({
             userContent: effectiveUserContent,
             acpModelId: selectedAcpModel,
             ttl: 900,
-            effort: effectiveThoughtLevel,
+            effort: dshScheduledEffort,
           });
         } else if (useTeam) {
           const fullPrompt = `${promptContext}\n\n[当前指令]\n${effectiveUserContent}`.slice(0, 12000);
@@ -4308,6 +4381,7 @@ async function dispatchRoleMessagesInRoom({
           ...(selectedAcpModel && !useModelGateway ? { acpModel: selectedAcpModel } : {}),
           ...(acpRunId ? { acpRunId, acpSessionKey } : {}),
           ...(initialError ? { error: initialError } : {}),
+          ...(userMsgId ? { triggerMessageId: userMsgId } : {}),
           thoughtLevel: effectiveThoughtLevel,
           autoModelSelected,
           tier: tierPlan.tier,
@@ -9744,6 +9818,7 @@ export async function handleAgentChatRoutes(ctx) {
       }
 
       const ts = nowIso();
+      const createThoughtLevel = normalizeRoleThoughtLevel(body.thoughtLevel);
       const createAutoModelInt =
         body.autoModel !== undefined
           ? parseBool(body.autoModel, true)
@@ -9756,8 +9831,8 @@ export async function handleAgentChatRoutes(ctx) {
         .prepare(`
           INSERT INTO agent_chat_role_prefs (
             role_id, name, desc, definition, avatar, color, keywords_json,
-            default_model, auto_model, enabled, is_custom, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+            default_model, auto_model, thought_level, enabled, is_custom, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
           ON CONFLICT(role_id) DO UPDATE SET
             name = excluded.name,
             desc = excluded.desc,
@@ -9767,6 +9842,7 @@ export async function handleAgentChatRoutes(ctx) {
             keywords_json = excluded.keywords_json,
             default_model = excluded.default_model,
             auto_model = excluded.auto_model,
+            thought_level = excluded.thought_level,
             enabled = excluded.enabled,
             updated_at = excluded.updated_at
         `)
@@ -9780,6 +9856,7 @@ export async function handleAgentChatRoutes(ctx) {
           JSON.stringify(keywords),
           defaultModel,
           createAutoModelInt,
+          createThoughtLevel,
           enabled ? 1 : 0,
           ts
         );
@@ -9862,6 +9939,10 @@ export async function handleAgentChatRoutes(ctx) {
         ? (String(rawModelInput).trim() === 'dsh-auto' ? '' : String(rawModelInput).trim().slice(0, 80))
         : existing.defaultModel || '';
     const enabled = body.enabled !== undefined ? parseBool(body.enabled, true) : existing.enabled !== false;
+    const nextThoughtLevel =
+      body.thoughtLevel !== undefined
+        ? normalizeRoleThoughtLevel(body.thoughtLevel)
+        : normalizeRoleThoughtLevel(existing.thoughtLevel);
     const nextAutoModelInt =
       body.autoModel !== undefined
         ? parseBool(body.autoModel, true)
@@ -9882,8 +9963,8 @@ export async function handleAgentChatRoutes(ctx) {
       .prepare(`
         INSERT INTO agent_chat_role_prefs (
           role_id, name, desc, definition, avatar, color, keywords_json,
-          default_model, auto_model, enabled, is_custom, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          default_model, auto_model, thought_level, enabled, is_custom, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(role_id) DO UPDATE SET
           name = excluded.name,
           desc = excluded.desc,
@@ -9893,6 +9974,7 @@ export async function handleAgentChatRoutes(ctx) {
           keywords_json = excluded.keywords_json,
           default_model = excluded.default_model,
           auto_model = excluded.auto_model,
+          thought_level = excluded.thought_level,
           enabled = excluded.enabled,
           updated_at = excluded.updated_at
       `)
@@ -9906,6 +9988,7 @@ export async function handleAgentChatRoutes(ctx) {
         JSON.stringify(keywords),
         defaultModel,
         nextAutoModelInt,
+        nextThoughtLevel,
         enabled ? 1 : 0,
         existing.builtin ? 0 : 1,
         ts
@@ -11204,6 +11287,251 @@ export async function handleAgentChatRoutes(ctx) {
       });
       return true;
     }
+  }
+
+  // 8b. POST /api/agent-chat/rooms/:id/messages/:msgId/retry (one-click re-answer with latest role model/thoughtLevel)
+  const retryMsgMatch = pathname.match(/^\/api\/agent-chat\/rooms\/([^/]+)\/messages\/([^/]+)\/retry$/);
+  if (retryMsgMatch && method === 'POST') {
+    const roomId = safeDecodeURIComponent(retryMsgMatch[1]).trim();
+    const targetMsgId = safeDecodeURIComponent(retryMsgMatch[2]).trim();
+    const room = getRoomById(db, roomId);
+    if (!room) {
+      return sendError(res, 404, `房间 ${roomId} 不存在`);
+    }
+
+    const existingMessages = getRoomMessages(db, roomId);
+    const targetIdx = existingMessages.findIndex((m) => m.id === targetMsgId);
+    if (targetIdx < 0) {
+      return sendError(res, 404, `消息 ${targetMsgId} 不存在`);
+    }
+    const targetMsg = existingMessages[targetIdx];
+    if (targetMsg.senderType === 'divider') {
+      return sendError(res, 400, '分割线消息不支持重新回答');
+    }
+
+    let body = {};
+    try {
+      body = await readJsonBody(req);
+    } catch {
+      body = {};
+    }
+
+    const roles = await dsh.fetchRoles({ includeRemote: true });
+    const roleById = new Map(roles.map((r) => [r.id, r]));
+
+    // Locate the triggering user message
+    let triggerUserMsg = null;
+    if (targetMsg.senderType === 'user') {
+      triggerUserMsg = targetMsg;
+    } else {
+      const candidateTriggerId = String(
+        targetMsg.meta?.triggerMessageId ||
+          targetMsg.meta?.userMessageId ||
+          targetMsg.replyToMsgId ||
+          ''
+      ).trim();
+      if (candidateTriggerId) {
+        triggerUserMsg =
+          existingMessages.find((m) => m.id === candidateTriggerId && m.senderType === 'user') || null;
+      }
+      if (!triggerUserMsg) {
+        for (let i = targetIdx - 1; i >= 0; i--) {
+          if (existingMessages[i].senderType === 'user') {
+            triggerUserMsg = existingMessages[i];
+            break;
+          }
+        }
+      }
+    }
+    if (!triggerUserMsg) {
+      return sendError(res, 404, '找不到触发该回复的原用户消息');
+    }
+
+    const content = String(triggerUserMsg.content || '').trim();
+    if (!content) {
+      return sendError(res, 400, '原用户消息内容为空，无法重新回答');
+    }
+
+    const nowMs =
+      Number.isFinite(Number(body?.nowMs)) && Number(body.nowMs) > 0
+        ? Number(body.nowMs)
+        : Date.now();
+    const replyToMessageIds = Array.isArray(triggerUserMsg.replyToMessageIds)
+      ? triggerUserMsg.replyToMessageIds
+      : triggerUserMsg.replyToMsgId
+        ? [triggerUserMsg.replyToMsgId]
+        : [];
+    const replyToMsgId = replyToMessageIds[0] || '';
+    const replyToSnapshots = Array.isArray(triggerUserMsg.replyToSnapshots)
+      ? triggerUserMsg.replyToSnapshots
+      : [];
+    const pageContext = triggerUserMsg.pageContext || null;
+
+    // Re-hydrate original user attachments (text excerpts + multimodal images) if any
+    const textAttachmentParts = [];
+    const imageDataUrls = [];
+    const origAtts = Array.isArray(triggerUserMsg.attachments) ? triggerUserMsg.attachments : [];
+    for (const att of origAtts) {
+      if (!att?.id) continue;
+      const attRow = db.db.prepare('SELECT * FROM agent_chat_artifacts WHERE id = ?').get(att.id);
+      if (!attRow) continue;
+      const mapped = mapArtifactRow(attRow);
+      if (mapped.category === 'image' && /^image\/(?:png|jpeg|gif|webp)$/i.test(mapped.mimeType)) {
+        if (mapped.sizeBytes <= MAX_MULTIMODAL_IMAGE_BYTES) {
+          try {
+            const imgBuf = await readArtifactBuffer(db, attRow);
+            if (imgBuf.length <= MAX_MULTIMODAL_IMAGE_BYTES) {
+              imageDataUrls.push(`data:${mapped.mimeType};base64,${imgBuf.toString('base64')}`);
+            }
+          } catch {
+            // Ignore unreadable image buffer
+          }
+        }
+      } else if (mapped.excerpt) {
+        textAttachmentParts.push(`[用户引用文件 ${mapped.label} (${mapped.filename})]:\n${mapped.excerpt}`);
+      }
+    }
+    const textAttachmentBlock = textAttachmentParts.join('\n\n');
+
+    const isRetryingFailedAgent =
+      targetMsg.senderType === 'agent' &&
+      ['failed', 'error', 'expired'].includes(String(targetMsg.status || ''));
+
+    // Exclude the dead failed shell from context messages so stale errors don't pollute the fresh retry
+    const dispatchMessages = isRetryingFailedAgent
+      ? existingMessages.filter((m) => m.id !== targetMsg.id)
+      : [...existingMessages];
+
+    let retryRouting;
+    if (targetMsg.senderType === 'agent') {
+      const overrideRoleId = String(body?.roleId || '').trim();
+      const targetRoleId =
+        (overrideRoleId && roleById.has(overrideRoleId) ? overrideRoleId : '') ||
+        targetMsg.roleId ||
+        room.defaultRoleId ||
+        'developer';
+      const targetRoleName = roleById.get(targetRoleId)?.name || targetRoleId;
+      retryRouting = {
+        routeMode: 'retry',
+        routeReason: `重新由「${targetRoleName}」回答`,
+        reason: 'retry',
+        primaryRoleId: targetRoleId,
+        targetRoleIds: [targetRoleId],
+        useTeam: false,
+        reviewMode: '',
+        replyQuote: triggerUserMsg.replyQuote || null,
+      };
+    } else {
+      const explicitRoleIds = Array.isArray(body?.explicitRoleIds)
+        ? body.explicitRoleIds
+        : body?.roleId
+          ? [String(body.roleId).trim()]
+          : [];
+      retryRouting = resolveRouting({
+        room,
+        content,
+        roles,
+        messages: dispatchMessages,
+        explicitRoleIds,
+        replyToMsgId,
+        teamMode: parseBool(body?.teamMode, false),
+        didAutoDivide: false,
+        pageContext,
+        nowMs,
+      });
+    }
+
+    const copilotCtx = buildCopilotCtx(ctx, actor);
+    const isChitchatMsg = isCasualGreetingOrChitchat(content);
+    const activePageSnapshot =
+      !isChitchatMsg && pageContext && pageContext.enabled !== false && pageContext.view
+        ? await extractPageSnapshot(copilotCtx, pageContext.view)
+        : null;
+    const configuredExecMode = getEffectiveExecutionMode(db, dsh);
+    const demoModeFlag = Boolean(ctx?.config?.demoMode);
+
+    const { agentMessages, overallInFlightAction, overallAffectedMsgId } =
+      await dispatchRoleMessagesInRoom({
+        db,
+        dsh,
+        roomId,
+        updatedRoom: room,
+        roles,
+        roleById,
+        existingMessages: dispatchMessages,
+        userMsgId: triggerUserMsg.id,
+        content,
+        routing: retryRouting,
+        rawInFlightPolicy: 'parallel',
+        forceNewSubagent: false,
+        replyToMsgId,
+        replyToMessageIds,
+        replyToSnapshots,
+        currentDividerId: room.dividerMsgId || '',
+        pageContext,
+        activePageSnapshot,
+        copilotCtx,
+        configuredExecMode,
+        demoMode: demoModeFlag,
+        textAttachmentBlock,
+        imageDataUrls,
+        nowMs,
+      });
+
+    // Clean up dead failed agent shell once retry task is successfully created
+    let cleanedFailedMsgId = '';
+    const hasCreatedRetry =
+      Array.isArray(agentMessages) &&
+      agentMessages.some((m) => m && !['failed', 'error'].includes(String(m.status || '')));
+    if (isRetryingFailedAgent && hasCreatedRetry) {
+      db.db
+        .prepare('DELETE FROM agent_chat_messages WHERE id = ? AND room_id = ?')
+        .run(targetMsg.id, roomId);
+      cleanedFailedMsgId = targetMsg.id;
+    }
+
+    db.addAudit({
+      actor,
+      module: 'agent_chat',
+      action: 'retry_message',
+      target: `${roomId}/${targetMsgId}`,
+      detail: `Retried msg=${targetMsgId} from trigger=${triggerUserMsg.id}, roles=[${retryRouting.targetRoleIds.join(',')}], cleanedFailed=${cleanedFailedMsgId || 'none'}`,
+    });
+
+    const finalMessages = enrichMessagesWithSpawnedChannels(db, getRoomMessages(db, roomId));
+    const latestRoom = getRoomById(db, roomId);
+    const { contextStats: baseRetryContextStats } = assembleRoomContext({
+      room: latestRoom,
+      messages: finalMessages,
+      roles,
+      currentQuery: content,
+      replyToMsgId,
+      replyToMessageIds,
+      pageContext,
+      pageSnapshotText: activePageSnapshot?.summaryText || '',
+      nowMs,
+    });
+    const contextStats = enrichContextStatsWithRoles(baseRetryContextStats, {
+      db,
+      room: latestRoom,
+      messages: finalMessages,
+      roles,
+    });
+
+    sendJson(res, 200, {
+      ok: true,
+      retriedFromMsgId: targetMsgId,
+      triggerMessageId: triggerUserMsg.id,
+      cleanedFailedMsgId,
+      agentMessages,
+      room: latestRoom,
+      routing: retryRouting,
+      inFlightAction: overallInFlightAction,
+      affectedMsgId: overallAffectedMsgId,
+      activeSubagents: getActiveSubagents(finalMessages),
+      contextStats,
+    });
+    return true;
   }
 
   // 9. DELETE /api/agent-chat/rooms/:id/divider/:msgId (undo auto-divider)
