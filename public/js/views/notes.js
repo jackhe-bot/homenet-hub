@@ -1,11 +1,13 @@
 /**
  * HomeNet Hub — 随手记 (Personal Notes · Desktop 2-Column Glass Workbench)
  * Left Rail (~296px): Search, Status Switch, Interactive Month Calendar, Markdown/JSON Export
- * Right Stage: Always-on Rich Composer (Text + Options + up to 9 Images) & Timeline Stream
+ * Right Stage: Compact Top Strip + Full-Height Timeline Stream
+ * Right Edge Tab & Top Action: Slide-out Feishu-Style Rich Document Drawer (Create & Edit)
  */
 
 import { apiDelete, apiGet, apiPost, apiPut } from '../api.js';
 import {
+  closeDrawer,
   confirmAction,
   emptyStateHtml,
   esc,
@@ -14,6 +16,7 @@ import {
   safeUrl,
   toast,
 } from '../components.js';
+import { createKuroRichEditor } from '../kuro-rich-editor.js?v=20261205v15';
 import {
   currentYearMonth,
   downloadAuthedFile,
@@ -22,14 +25,753 @@ import {
   localDateTimeValueToIso,
   openImageLightbox,
   todayIsoDate,
-  uploadPersonalImage,
 } from '../personal-utils.js';
 import { bindPager, pageInfo, pagerHtml } from '../pagination.js';
 
-const MAX_NOTE_IMAGES = 9;
+const MAX_NOTE_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_NOTE_VIDEO_BYTES = 100 * 1024 * 1024;
+const ALLOWED_NOTE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const ALLOWED_NOTE_VIDEO_TYPES = new Set(['video/mp4', 'video/webm', 'video/quicktime', 'video/ogg']);
+const ALLOWED_NOTE_VIDEO_EXT_RE = /\.(mp4|webm|mov|ogv)$/i;
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
-const NOTE_SVG_IMAGE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>';
+
+const NOTE_SVG_PEN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
 const NOTE_SVG_PIN = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>';
+const NOTE_SVG_CLOCK = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>';
+const NOTE_SVG_CHECK = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+const NOTE_SVG_COPY = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const NOTE_SVG_VIDEO = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>';
+
+function isVideoMediaRef(altText = '', url = '') {
+  if (/^video:/i.test(String(altText || '').trim())) return true;
+  const cleanPath = String(url || '').split(/[?#]/)[0];
+  return ALLOWED_NOTE_VIDEO_EXT_RE.test(cleanPath);
+}
+
+function renderNoteVideoCardHtml(safeSrc, rawTitle = '') {
+  const title =
+    String(rawTitle || '')
+      .replace(/^video:\s*/i, '')
+      .trim() || '视频附件';
+  return `<div class="ps-md-video-card" data-note-media-stop="1"><video class="ps-note-video" controls playsinline preload="metadata" src="${esc(safeSrc)}"></video><div class="ps-md-video-caption">${NOTE_SVG_VIDEO}<span class="truncate">${esc(title)}</span></div></div>`;
+}
+
+async function uploadNoteImageFile(file) {
+  if (!file) throw new Error('未选择图片文件');
+  const mime = String(file.type || '').toLowerCase();
+  if (mime && !ALLOWED_NOTE_IMAGE_TYPES.has(mime)) {
+    throw new Error('仅支持 PNG、JPEG、WebP 或 GIF 图片');
+  }
+  if (!mime && file.name && !/\.(png|jpe?g|webp|gif)$/i.test(file.name)) {
+    throw new Error('仅支持 PNG、JPEG、WebP 或 GIF 图片');
+  }
+  if (file.size > MAX_NOTE_IMAGE_BYTES) {
+    throw new Error(`图片「${file.name || '未命名'}」超过 8 MB 上限`);
+  }
+
+  const form = new FormData();
+  const safeName = file.name || `note-image-${Date.now()}.png`;
+  form.append('module', 'notes');
+  form.append('filename', safeName);
+  form.append('file', file, safeName);
+
+  let res;
+  try {
+    res = await fetch('/api/personal/attachments?module=notes', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+      body: form,
+    });
+  } catch (networkErr) {
+    const err = new Error('上传图片失败：无法连接到 Kuro Hub 服务');
+    err.cause = networkErr;
+    err.status = 0;
+    throw err;
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  let data = null;
+  if (contentType.includes('application/json')) {
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+  } else {
+    const text = await res.text().catch(() => '');
+    const isHtml = /^\s*<!doctype|^\s*<html/i.test(text);
+    data = { message: isHtml ? `图片上传被网关/WAF 拦截 (${res.status})` : text || `上传失败 (${res.status})` };
+  }
+
+  if (res.status === 401) {
+    window.dispatchEvent(new CustomEvent('homenet:unauthorized', { detail: { path: '/api/personal/attachments' } }));
+  }
+
+  if (!res.ok) {
+    const err = new Error((data && (data.error || data.message)) || `上传图片失败 (${res.status})`);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+
+  const url = data?.attachment?.url;
+  if (!url) throw new Error('上传成功但未返回附件地址');
+  return url;
+}
+
+async function uploadNoteVideoFile(file) {
+  if (!file) throw new Error('未选择视频文件');
+  const mime = String(file.type || '').toLowerCase();
+  if (mime && !ALLOWED_NOTE_VIDEO_TYPES.has(mime) && !ALLOWED_NOTE_VIDEO_EXT_RE.test(file.name || '')) {
+    throw new Error('仅支持 MP4、WebM、MOV 或 OGV 视频格式');
+  }
+  if (!mime && !ALLOWED_NOTE_VIDEO_EXT_RE.test(file.name || '')) {
+    throw new Error('仅支持 MP4、WebM、MOV 或 OGV 视频格式');
+  }
+  if (file.size > MAX_NOTE_VIDEO_BYTES) {
+    throw new Error(`视频「${file.name || '未命名'}」超过 100 MB 上限`);
+  }
+
+  const form = new FormData();
+  const safeName = file.name || `note-video-${Date.now()}.mp4`;
+  form.append('module', 'notes');
+  form.append('filename', safeName);
+  form.append('file', file, safeName);
+
+  let res;
+  try {
+    res = await fetch('/api/personal/attachments?module=notes', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+      body: form,
+    });
+  } catch (networkErr) {
+    const err = new Error('上传视频失败：无法连接到 Kuro Hub 服务');
+    err.cause = networkErr;
+    err.status = 0;
+    throw err;
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  let data = null;
+  if (contentType.includes('application/json')) {
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+  } else {
+    const text = await res.text().catch(() => '');
+    const isHtml = /^\s*<!doctype|^\s*<html/i.test(text);
+    data = { message: isHtml ? `视频上传被网关/WAF 拦截 (${res.status})` : text || `上传失败 (${res.status})` };
+  }
+
+  if (res.status === 401) {
+    window.dispatchEvent(new CustomEvent('homenet:unauthorized', { detail: { path: '/api/personal/attachments' } }));
+  }
+
+  if (!res.ok) {
+    const err = new Error((data && (data.error || data.message)) || `上传视频失败 (${res.status})`);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+
+  const url = data?.attachment?.url;
+  if (!url) throw new Error('上传成功但未返回视频地址');
+  return {
+    url,
+    title: data?.attachment?.filename || safeName,
+  };
+}
+
+function sanitizeNoteLinkUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || /[\x00-\x1f\x7f\s]/.test(trimmed)) return '';
+  if (/^mailto:/i.test(trimmed)) {
+    const addr = trimmed.slice(7);
+    if (/^[^\s<>'"()]+@[^\s<>'"()]+\.[^\s<>'"()]+$/.test(addr)) {
+      return `mailto:${addr}`;
+    }
+    return '';
+  }
+  return safeUrl(trimmed);
+}
+
+function sanitizeNoteImageUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || /[\x00-\x1f\x7f\s\\]/.test(trimmed)) return '';
+  if (trimmed.startsWith('/api/') || trimmed.startsWith('/i/')) {
+    if (trimmed.startsWith('//') || trimmed.includes('..')) return '';
+    return trimmed;
+  }
+  return safeUrl(trimmed);
+}
+
+function extractInlineCodeSpans(input, inlineCodes) {
+  let out = '';
+  let i = 0;
+  const n = input.length;
+  while (i < n) {
+    if (input[i] === '`') {
+      let tickLen = 1;
+      while (i + tickLen < n && input[i + tickLen] === '`') tickLen++;
+      if (tickLen <= 2) {
+        const delim = '`'.repeat(tickLen);
+        let closeIdx = input.indexOf(delim, i + tickLen);
+        while (closeIdx !== -1) {
+          const prevOk = input[closeIdx - 1] !== '`';
+          const nextOk = input[closeIdx + tickLen] !== '`';
+          if (prevOk && nextOk) break;
+          closeIdx = input.indexOf(delim, closeIdx + 1);
+        }
+        if (closeIdx !== -1) {
+          let codeBody = input.slice(i + tickLen, closeIdx);
+          if (codeBody.length >= 2 && codeBody.startsWith(' ') && codeBody.endsWith(' ') && codeBody.trim()) {
+            codeBody = codeBody.slice(1, -1);
+          }
+          if (codeBody.length > 0) {
+            const idx = inlineCodes.length;
+            inlineCodes.push(`<code class="ps-md-inline-code">${esc(codeBody)}</code>`);
+            out += `\u0000IC${idx}\u0000`;
+            i = closeIdx + tickLen;
+            continue;
+          }
+        }
+      }
+      out += input.slice(i, i + tickLen);
+      i += tickLen;
+      continue;
+    }
+    out += input[i];
+    i++;
+  }
+  return out;
+}
+
+function applyInlineEmphasis(escapedText) {
+  let s = escapedText;
+  // Highlight (==text==)
+  s = s.replace(/==([^\s=](?:[^\n=]*?[^\s=])?)==/g, '<mark class="ps-md-mark">$1</mark>');
+  // Underline (++text++)
+  s = s.replace(/\+\+([^\s+](?:[^\n+]*?[^\s+])?)\+\+/g, '<u class="ps-md-u">$1</u>');
+  // Bold + Italic (***text***)
+  s = s.replace(/\*\*\*([^\s*](?:[^\n*]*?[^\s*])?)\*\*\*/g, '<strong><em>$1</em></strong>');
+  // Bold (**text**)
+  s = s.replace(/\*\*([^\s*](?:[^\n*]*?[^\s*])?)\*\*/g, '<strong>$1</strong>');
+  // Strikethrough (~~text~~)
+  s = s.replace(/~~([^\s~](?:[^\n~]*?[^\s~])?)~~/g, '<del class="ps-md-del">$1</del>');
+  // Italic (*text*)
+  s = s.replace(/(^|[^*])\*([^\s*](?:[^\n*]*?[^\s*])?)\*(?!\*)/g, '$1<em>$2</em>');
+  return s;
+}
+
+function renderNoteInline(rawText) {
+  const clean = String(rawText || '').replace(/\u0000/g, '');
+  if (!clean) return '';
+
+  const inlineCodes = [];
+  const inlineImages = [];
+  const links = [];
+  const autoLinks = [];
+
+  // 1. Protect inline code spans first (never parse images / #tags / emphasis / links inside code)
+  let work = extractInlineCodeSpans(clean, inlineCodes);
+
+  // 2. Parse Markdown inline images ![alt](url) and inline videos ![video:title](url)
+  work = work.replace(
+    /!\[([^\[\]\n]*)\]\(([^\s()\n]+(?:\([^\s()\n]*\)[^\s()\n]*)*)(?:[ \t]+"[^"\n]*")?\)/g,
+    (full, alt, rawUrl) => {
+      const safeSrc = sanitizeNoteImageUrl(rawUrl);
+      if (!safeSrc) return full;
+      const altText = String(alt || '').trim();
+      const idx = inlineImages.length;
+      if (isVideoMediaRef(altText, safeSrc)) {
+        inlineImages.push(renderNoteVideoCardHtml(safeSrc, altText));
+      } else {
+        inlineImages.push(
+          `<button type="button" class="ps-md-inline-img-btn" data-md-img-src="${esc(safeSrc)}" aria-label="${esc(
+            altText ? `查看大图：${altText}` : '查看大图'
+          )}"><img class="ps-md-inline-img" src="${esc(safeSrc)}" alt="${esc(altText || '正文图片')}" loading="lazy" /></button>`
+        );
+      }
+      return `\u0000IM${idx}\u0000`;
+    }
+  );
+
+  // 3. Parse Markdown links [text](url) with strict protocol validation
+  work = work.replace(
+    /\[([^\[\]\n]+)\]\(([^\s()\n]+(?:\([^\s()\n]*\)[^\s()\n]*)*)\)/g,
+    (full, label, rawUrl) => {
+      const safeHref = sanitizeNoteLinkUrl(rawUrl);
+      if (!safeHref) return full;
+      const renderedLabel = applyInlineEmphasis(esc(label));
+      const idx = links.length;
+      links.push(
+        `<a class="ps-md-link" href="${esc(safeHref)}" target="_blank" rel="noopener noreferrer">${renderedLabel}</a>`
+      );
+      return `\u0000LK${idx}\u0000`;
+    }
+  );
+
+  // 3b. Parse GFM angle-bracket autolinks <https://...> and <mailto:...>
+  work = work.replace(
+    /<((?:https?:\/\/|mailto:)[^\s<>]+)>/gi,
+    (full, rawUrl) => {
+      const safeHref = sanitizeNoteLinkUrl(rawUrl);
+      if (!safeHref) return full;
+      const displayLabel = rawUrl.replace(/^mailto:/i, '');
+      const idx = links.length;
+      links.push(
+        `<a class="ps-md-link" href="${esc(safeHref)}" target="_blank" rel="noopener noreferrer">${esc(displayLabel)}</a>`
+      );
+      return `\u0000LK${idx}\u0000`;
+    }
+  );
+
+  // 4. Strictly HTML-escape all remaining raw text before any HTML emission
+  let html = esc(work);
+
+  // 5. Bare http:// and https:// auto-links (protected from #tag / emphasis mangling)
+  html = html.replace(
+    /(^|[\s(（【「>])(https?:\/\/(?:(?!&(?:lt|gt|quot|#39);)[^\s（）【】「」])+)/g,
+    (full, prefix, rawMatch) => {
+      let urlPart = rawMatch;
+      let suffix = '';
+      while (urlPart.length > 8) {
+        const lastCh = urlPart[urlPart.length - 1];
+        if (/[.,;:!?。，；：！？'"】」>]/.test(lastCh)) {
+          suffix = lastCh + suffix;
+          urlPart = urlPart.slice(0, -1);
+          continue;
+        }
+        if (lastCh === ')') {
+          const opens = (urlPart.match(/\(/g) || []).length;
+          const closes = (urlPart.match(/\)/g) || []).length;
+          if (closes > opens) {
+            suffix = lastCh + suffix;
+            urlPart = urlPart.slice(0, -1);
+            continue;
+          }
+        }
+        break;
+      }
+      const unescapedForCheck = urlPart.replace(/&amp;/g, '&');
+      const safeHref = sanitizeNoteLinkUrl(unescapedForCheck);
+      if (!safeHref) return full;
+      const idx = autoLinks.length;
+      autoLinks.push(
+        `<a class="ps-md-link" href="${esc(safeHref)}" target="_blank" rel="noopener noreferrer">${esc(unescapedForCheck)}</a>`
+      );
+      return `${prefix}\u0000AL${idx}\u0000${suffix}`;
+    }
+  );
+
+  // 6. Inline rich-text emphasis (highlight, bold, italic, strikethrough)
+  html = applyInlineEmphasis(html);
+
+  // 7. Clickable #tag pills (only in normal text, never inside code or URLs)
+  html = html.replace(
+    /(^|[\s,，。；;、()（）【】「」>])#([\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,23})(?=$|[\s,，。；;、()（）【】「」!?！？<])/g,
+    (full, prefix, tag) => {
+      if (/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$|^[0-9a-fA-F]{8}$/.test(tag)) {
+        return full;
+      }
+      return `${prefix}<button type="button" class="hn-hash-label is-tag ps-md-tag" data-note-tag="${tag}" title="按 #${tag} 筛选随手记"><span class="hn-hash-mark">#</span>${tag}</button>`;
+    }
+  );
+
+  // 8. Restore protected placeholders in reverse order
+  if (autoLinks.length) {
+    html = html.replace(/\u0000AL(\d+)\u0000/g, (_, idx) => autoLinks[Number(idx)] || '');
+  }
+  if (links.length) {
+    html = html.replace(/\u0000LK(\d+)\u0000/g, (_, idx) => links[Number(idx)] || '');
+  }
+  if (inlineImages.length) {
+    html = html.replace(/\u0000IM(\d+)\u0000/g, (_, idx) => inlineImages[Number(idx)] || '');
+  }
+  if (inlineCodes.length) {
+    html = html.replace(/\u0000IC(\d+)\u0000/g, (_, idx) => inlineCodes[Number(idx)] || '');
+  }
+
+  return html;
+}
+
+function parseMdTableRow(line) {
+  let trimmed = String(line || '').trim();
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) trimmed = trimmed.slice(0, -1);
+  const cells = [];
+  let cur = '';
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed[i] === '\\' && trimmed[i + 1] === '|') {
+      cur += '|';
+      i++;
+    } else if (trimmed[i] === '|') {
+      cells.push(cur.trim());
+      cur = '';
+    } else {
+      cur += trimmed[i];
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function parseMdTableSeparator(line) {
+  const trimmed = String(line || '').trim();
+  if (!trimmed.includes('|')) return null;
+  const cells = parseMdTableRow(trimmed);
+  if (!cells.length) return null;
+  const aligns = [];
+  for (const c of cells) {
+    if (!/^:?-{3,}:?$/.test(c)) return null;
+    if (c.startsWith(':') && c.endsWith(':')) aligns.push('center');
+    else if (c.endsWith(':')) aligns.push('right');
+    else if (c.startsWith(':')) aligns.push('left');
+    else aligns.push('');
+  }
+  return aligns;
+}
+
+function isMdHrLine(line) {
+  return /^[ \t]*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line);
+}
+
+function matchMdFenceOpen(line) {
+  return /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*([A-Za-z0-9_+#.-]{0,32})[ \t]*$/.exec(line);
+}
+
+function isMdBlockStarter(lines, idx) {
+  const line = lines[idx];
+  if (line === undefined) return false;
+  if (!line.trim()) return true;
+  if (matchMdFenceOpen(line)) return true;
+  if (/^[ \t]{0,3}#{1,4}[ \t]+\S/.test(line)) return true;
+  if (isMdHrLine(line)) return true;
+  if (/^[ \t]{0,3}>/.test(line)) return true;
+  if (/^[ \t]*[-*+][ \t]+/.test(line)) return true;
+  if (/^[ \t]*\d+\.[ \t]+/.test(line)) return true;
+  if (line.includes('|') && idx + 1 < lines.length && parseMdTableSeparator(lines[idx + 1])) return true;
+  return false;
+}
+
+function renderMdBlocks(lines, depth = 0) {
+  const blocks = [];
+  let i = 0;
+  const total = lines.length;
+
+  while (i < total) {
+    const line = lines[i];
+
+    // Skip blank lines
+    if (!line.trim()) {
+      i++;
+      continue;
+    }
+
+    // 1. Fenced code block (```lang ... ``` or ~~~lang ... ~~~)
+    const fenceOpen = matchMdFenceOpen(line);
+    if (fenceOpen) {
+      const fenceChar = fenceOpen[1][0];
+      const fenceLen = fenceOpen[1].length;
+      const lang = fenceOpen[2] || '';
+      const closeRe = new RegExp(`^[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
+      const codeLines = [];
+      i++;
+      while (i < total && !closeRe.test(lines[i])) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < total && closeRe.test(lines[i])) i++;
+      const codeText = codeLines.join('\n').replace(/^\n+|\n+$/g, '');
+      const langLabel = lang ? esc(lang) : 'CODE';
+      blocks.push(
+        `<div class="ps-md-code-block"><div class="ps-md-code-head"><span class="ps-md-code-lang">${langLabel}</span><button type="button" class="ps-md-code-copy" data-md-copy-code aria-label="复制代码">${NOTE_SVG_COPY}<span>复制</span></button></div><pre class="ps-md-code-pre"><code>${esc(codeText)}</code></pre></div>`
+      );
+      continue;
+    }
+
+    // 2. Headings (# to #### — strictly requires space after # so #tag is never treated as heading)
+    const headingMatch = /^[ \t]{0,3}(#{1,4})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      blocks.push(`<h${level} class="ps-md-h${level}">${renderNoteInline(headingMatch[2])}</h${level}>`);
+      i++;
+      continue;
+    }
+
+    // 3. Horizontal rule (--- / *** / ___)
+    if (isMdHrLine(line)) {
+      blocks.push('<hr class="ps-md-hr" />');
+      i++;
+      continue;
+    }
+
+    // 4. Blockquote (> ...)
+    if (/^[ \t]{0,3}>/.test(line)) {
+      const quoteLines = [];
+      while (i < total && /^[ \t]{0,3}>/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^[ \t]{0,3}>[ \t]?/, ''));
+        i++;
+      }
+      const innerHtml =
+        depth < 4
+          ? renderMdBlocks(quoteLines, depth + 1)
+          : `<p class="ps-md-p">${quoteLines.map((l) => renderNoteInline(l)).join('<br />')}</p>`;
+      blocks.push(`<blockquote class="ps-md-quote">${innerHtml}</blockquote>`);
+      continue;
+    }
+
+    // 5. Simple GFM Table (| a | b | + |---|---|)
+    if (line.includes('|') && i + 1 < total) {
+      const aligns = parseMdTableSeparator(lines[i + 1]);
+      if (aligns) {
+        const headers = parseMdTableRow(line);
+        const colCount = Math.max(headers.length, aligns.length);
+        i += 2;
+        const bodyRows = [];
+        while (i < total && lines[i].trim() && lines[i].includes('|')) {
+          if (matchMdFenceOpen(lines[i]) || isMdHrLine(lines[i]) || /^[ \t]{0,3}>/.test(lines[i])) break;
+          bodyRows.push(parseMdTableRow(lines[i]));
+          i++;
+        }
+        const thHtml = Array.from({ length: colCount }, (_, c) => {
+          const alignStyle = aligns[c] ? ` style="text-align:${aligns[c]};"` : '';
+          const cellInner = renderNoteInline(headers[c] || '');
+          return `<th${alignStyle}>${cellInner || '&nbsp;'}</th>`;
+        }).join('');
+        const trsHtml = bodyRows
+          .map((row) => {
+            const tds = Array.from({ length: colCount }, (_, c) => {
+              const alignStyle = aligns[c] ? ` style="text-align:${aligns[c]};"` : '';
+              const cellInner = renderNoteInline(row[c] || '');
+              return `<td${alignStyle}>${cellInner || '&nbsp;'}</td>`;
+            }).join('');
+            return `<tr>${tds}</tr>`;
+          })
+          .join('');
+        blocks.push(
+          `<div class="ps-md-table-wrap"><table class="ps-md-table"><thead><tr>${thHtml}</tr></thead>${
+            trsHtml ? `<tbody>${trsHtml}</tbody>` : ''
+          }</table></div>`
+        );
+        continue;
+      }
+    }
+
+    // 6. Unordered list & GFM Task checkboxes (- / * / +) with recursive nesting support
+    if (/^[ \t]*[-*+][ \t]+/.test(line)) {
+      const baseIndent = (line.match(/^([ \t]*)/)?.[1] || '').replace(/\t/g, '  ').length;
+      const items = [];
+      let allTasks = true;
+      const isTaskLine = (raw) => /^[ \t]*[-*+][ \t]+\[([ xX])\](?:[ \t]+.*)?$/.test(raw);
+      const firstIsTask = isTaskLine(line);
+      while (i < total) {
+        if (!lines[i].trim()) {
+          // Coalesce loose task lists (e.g. tiptap-markdown emits blank line between task items)
+          if (firstIsTask && i + 1 < total && isTaskLine(lines[i + 1])) {
+            i++;
+            continue;
+          }
+          break;
+        }
+        if (isMdHrLine(lines[i])) break;
+        const mUl = /^([ \t]*)[-*+][ \t]+(.*)$/.exec(lines[i]);
+        const mOl = /^([ \t]*)\d+\.[ \t]+(.*)$/.exec(lines[i]);
+        if (!mUl && !mOl) break;
+        const curIndent = ((mUl ? mUl[1] : mOl[1]) || '').replace(/\t/g, '  ').length;
+        if (curIndent > baseIndent && items.length > 0) {
+          const subLines = [];
+          while (i < total) {
+            if (!lines[i].trim()) break;
+            const subIndent = (lines[i].match(/^([ \t]*)/)?.[1] || '').replace(/\t/g, '  ').length;
+            if (subIndent <= baseIndent) break;
+            subLines.push(lines[i].replace(/^\t/, '  ').slice(Math.min(subIndent, baseIndent + 2)));
+            i++;
+          }
+          const subHtml = depth < 4 ? renderMdBlocks(subLines, depth + 1) : '';
+          if (subHtml) {
+            items[items.length - 1] = items[items.length - 1].replace(/<\/li>$/, `${subHtml}</li>`);
+          }
+          continue;
+        }
+        if (!mUl || curIndent < baseIndent) break;
+        const content = mUl[2] || '';
+        const taskMatch = /^\[([ xX])\](?:[ \t]+(.*))?$/.exec(content);
+        if (taskMatch) {
+          const checked = taskMatch[1].toLowerCase() === 'x';
+          const text = taskMatch[2] || '';
+          items.push(
+            `<li class="ps-md-task ${checked ? 'is-checked' : ''}"><span class="ps-md-checkbox ${
+              checked ? 'is-checked' : ''
+            }" aria-hidden="true">${checked ? NOTE_SVG_CHECK : ''}</span><span class="ps-md-task-text">${renderNoteInline(
+              text
+            )}</span></li>`
+          );
+        } else {
+          allTasks = false;
+          items.push(`<li>${renderNoteInline(content)}</li>`);
+        }
+        i++;
+      }
+      blocks.push(`<ul class="ps-md-ul${allTasks ? ' is-task-list' : ''}">${items.join('')}</ul>`);
+      continue;
+    }
+
+    // 7. Ordered list (1. ...) with recursive nesting support
+    const olFirst = /^([ \t]*)(\d+)\.[ \t]+(.*)$/.exec(line);
+    if (olFirst) {
+      const baseIndent = (olFirst[1] || '').replace(/\t/g, '  ').length;
+      const startNum = Number(olFirst[2]) || 1;
+      const items = [];
+      while (i < total) {
+        if (!lines[i].trim()) break;
+        const mOl = /^([ \t]*)\d+\.[ \t]+(.*)$/.exec(lines[i]);
+        const mUl = !isMdHrLine(lines[i]) ? /^([ \t]*)[-*+][ \t]+(.*)$/.exec(lines[i]) : null;
+        if (!mOl && !mUl) break;
+        const curIndent = ((mOl ? mOl[1] : mUl[1]) || '').replace(/\t/g, '  ').length;
+        if (curIndent > baseIndent && items.length > 0) {
+          const subLines = [];
+          while (i < total) {
+            if (!lines[i].trim()) break;
+            const subIndent = (lines[i].match(/^([ \t]*)/)?.[1] || '').replace(/\t/g, '  ').length;
+            if (subIndent <= baseIndent) break;
+            subLines.push(lines[i].replace(/^\t/, '  ').slice(Math.min(subIndent, baseIndent + 2)));
+            i++;
+          }
+          const subHtml = depth < 4 ? renderMdBlocks(subLines, depth + 1) : '';
+          if (subHtml) {
+            items[items.length - 1] = items[items.length - 1].replace(/<\/li>$/, `${subHtml}</li>`);
+          }
+          continue;
+        }
+        if (!mOl || curIndent < baseIndent) break;
+        items.push(`<li>${renderNoteInline(mOl[2] || '')}</li>`);
+        i++;
+      }
+      const startAttr = startNum !== 1 ? ` start="${startNum}"` : '';
+      blocks.push(`<ol class="ps-md-ol"${startAttr}>${items.join('')}</ol>`);
+      continue;
+    }
+
+    // 8. Paragraph (preserves single newlines as <br /> for plain-text compatibility)
+    const paraLines = [];
+    while (i < total && lines[i].trim() && (paraLines.length === 0 || !isMdBlockStarter(lines, i))) {
+      paraLines.push(lines[i]);
+      i++;
+    }
+    if (paraLines.length) {
+      const isMediaOnly = paraLines.every((l) =>
+        /^[ \t]*(?:!\[[^\[\]\n]*\]\([^\s()\n]+(?:\([^\s()\n]*\)[^\s()\n]*)*(?:[ \t]+"[^"\n]*")?\)[ \t]*)+$/.test(l)
+      );
+      const hasVideoLine = paraLines.some(
+        (l) => /!\[video:/i.test(l) || /\.(mp4|webm|mov|ogv)(?:[?#][^\s)]*)?\)/i.test(l)
+      );
+      if (isMediaOnly && hasVideoLine) {
+        blocks.push(
+          `<div class="ps-md-media-block">${paraLines.map((l) => renderNoteInline(l)).join('')}</div>`
+        );
+      } else {
+        blocks.push(
+          `<p class="ps-md-p${isMediaOnly ? ' is-img-only' : ''}">${paraLines.map((l) => renderNoteInline(l)).join(isMediaOnly ? '' : '<br />')}</p>`
+        );
+      }
+    }
+  }
+
+  return blocks.join('');
+}
+
+function renderNoteMarkdown(raw) {
+  const normalized = String(raw ?? '').replace(/\r\n?/g, '\n');
+  if (!normalized.trim()) return '';
+  return renderMdBlocks(normalized.split('\n'), 0);
+}
+
+function extractTopNoteTags(noteList, activeQuery = '') {
+  const counts = new Map();
+  const tagRe = /(^|[\s,，。；;、()（）【】「」>])#([\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,23})(?=$|[\s,，。；;、()（）【】「」!?！？])/g;
+  for (const n of Array.isArray(noteList) ? noteList : []) {
+    const raw = `${n.title || ''}\n${n.body || ''}`
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/`[^`\n]+`/g, ' ');
+    let m;
+    tagRe.lastIndex = 0;
+    while ((m = tagRe.exec(raw)) !== null) {
+      const tag = m[2];
+      if (/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$|^[0-9a-fA-F]{8}$/.test(tag)) continue;
+      counts.set(tag, (counts.get(tag) || 0) + 1);
+    }
+  }
+  const sorted = Array.from(counts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([tag]) => tag);
+
+  const activeMatch = /^#([\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,23})$/.exec(String(activeQuery || '').trim());
+  if (activeMatch && !sorted.includes(activeMatch[1])) {
+    sorted.unshift(activeMatch[1]);
+  }
+  return sorted.slice(0, 6);
+}
+
+async function copyTextSafe(text) {
+  const str = String(text ?? '');
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(str);
+      return true;
+    } catch {
+      // Fallback below for non-HTTPS LAN environments
+    }
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = str;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
+function bindMdCodeCopyButtons(containerEl) {
+  if (!containerEl) return;
+  containerEl.querySelectorAll('[data-md-copy-code]').forEach((btn) => {
+    if (btn.dataset.copyBound === '1') return;
+    btn.dataset.copyBound = '1';
+    btn.addEventListener('click', async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const block = btn.closest('.ps-md-code-block');
+      const codeEl = block?.querySelector('pre code');
+      const codeText = codeEl ? codeEl.textContent || '' : '';
+      const ok = await copyTextSafe(codeText);
+      if (ok) {
+        toast('已复制代码', 'ok');
+        const labelEl = btn.querySelector('span');
+        btn.classList.add('is-copied');
+        if (labelEl) labelEl.textContent = '已复制';
+        clearTimeout(btn._copyTimer);
+        btn._copyTimer = setTimeout(() => {
+          btn.classList.remove('is-copied');
+          if (labelEl) labelEl.textContent = '复制';
+        }, 1600);
+      } else {
+        toast('复制失败，请手动选择复制', 'warn');
+      }
+    });
+  });
+}
 
 function shiftYearMonth(ym, delta) {
   const [yStr, mStr] = String(ym || currentYearMonth()).split('-');
@@ -56,34 +798,11 @@ function buildMonthCells(ym) {
   return { year, month: monthIdx + 1, cells };
 }
 
-function noteDayKey(occurredAt) {
-  return String(occurredAt || '').slice(0, 10);
-}
-
-function renderNoteBodyWithHashTags(rawText) {
-  const str = String(rawText || '');
-  if (!str) return '';
-  const re = /(^|[\s,，。；;、()（）【】「」])#([\u4e00-\u9fa5A-Za-z][\u4e00-\u9fa5A-Za-z0-9_-]{0,23})(?=$|[\s,，。；;、()（）【】「」!?！？])/g;
-  let out = '';
-  let last = 0;
-  let m;
-  while ((m = re.exec(str)) !== null) {
-    if (/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$|^[0-9a-fA-F]{8}$/.test(m[2])) {
-      continue;
-    }
-    out += esc(str.slice(last, m.index));
-    out += esc(m[1]);
-    out += `<span class="hn-hash-label is-tag"><span class="hn-hash-mark">#</span>${esc(m[2])}</span>`;
-    last = m.index + m[0].length;
-  }
-  out += esc(str.slice(last));
-  return out;
-}
-
 export async function renderView(hostEl, ctx) {
   let destroyed = false;
   let reqSeq = 0;
   let searchTimer = null;
+  let activeEditorCleanup = null;
 
   // Query & filter state
   let queryText = '';
@@ -102,15 +821,41 @@ export async function renderView(hostEl, ctx) {
   let archivedCount = 0;
   let calendarCounts = {};
 
-  // Composer state
-  let composerBody = '';
-  let composerTitle = '';
-  let composerLocation = '';
-  let composerOccurredAt = '';
-  let composerImages = [];
-  let composerExtrasOpen = false;
-  let composerUploading = false;
-  let composerSubmitting = false;
+  // In-memory unpublished draft for new-note Feishu drawer
+  let draftTitle = '';
+  let draftBody = '';
+  let draftLocation = '';
+  let draftOccurredAt = '';
+
+  function hasDraft() {
+    return Boolean(draftTitle.trim() || draftBody.trim());
+  }
+
+  function syncDraftIndicators() {
+    const active = hasDraft();
+    const tabBtn = hostEl.querySelector('#btnOpenNoteComposerTab');
+    if (tabBtn) {
+      tabBtn.classList.toggle('has-draft', active);
+      tabBtn.setAttribute('title', active ? '继续编辑未发布草稿' : '记一条随手记');
+    }
+    const topBtn = hostEl.querySelector('#btnOpenNoteComposerTop');
+    if (topBtn) {
+      topBtn.classList.toggle('has-draft', active);
+      topBtn.setAttribute('title', active ? '继续编辑未发布草稿' : '打开右侧文档编辑器记一条');
+    }
+  }
+
+  function cleanupActiveEditor() {
+    if (typeof activeEditorCleanup === 'function') {
+      const fn = activeEditorCleanup;
+      activeEditorCleanup = null;
+      try {
+        fn();
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+  }
 
   async function fetchNotes({ silent = false, resetPage = false, scrollTop = false } = {}) {
     if (resetPage) currentPage = 1;
@@ -159,98 +904,35 @@ export async function renderView(hostEl, ctx) {
     }
   }
 
-  async function uploadFilesIntoComposer(fileList) {
-    const files = Array.from(fileList || []).filter((f) => f && f.size > 0);
-    if (!files.length) return;
-    const remain = MAX_NOTE_IMAGES - composerImages.length;
-    if (remain <= 0) {
-      toast(`单条随手记最多附带 ${MAX_NOTE_IMAGES} 张图片`, 'warn');
-      return;
-    }
-    const picked = files.slice(0, remain);
-    if (files.length > remain) {
-      toast(`最多只能再添加 ${remain} 张图片，已截取前 ${remain} 张`, 'warn');
-    }
-    composerUploading = true;
-    render();
-    let okCount = 0;
-    for (const file of picked) {
-      try {
-        const url = await uploadPersonalImage(file, 'notes');
-        if (destroyed) return;
-        composerImages.push(url);
-        okCount++;
-      } catch (err) {
-        toast(err?.message || `上传 ${file.name} 失败`, 'danger');
-      }
-    }
-    composerUploading = false;
-    if (okCount > 0) {
-      toast(`已上传 ${okCount} 张图片`, 'ok');
-    }
-    if (!destroyed) render();
-  }
+  function openNoteEditorDrawer(noteToEdit = null) {
+    if (noteToEdit && noteToEdit.archived) return;
+    cleanupActiveEditor();
 
-  async function submitComposer() {
-    if (composerSubmitting || composerUploading) return;
-    const bodyText = composerBody;
-    const titleText = composerTitle.trim();
-    const locText = composerLocation.trim();
-    if (bodyText.trim().length === 0 && composerImages.length === 0) {
-      toast('请填写随手记正文或至少上传一张图片', 'warn');
-      hostEl.querySelector('#psComposerBody')?.focus();
-      return;
-    }
-    if (titleText.length > 80) {
-      toast('标题不能超过 80 个字符', 'warn');
-      return;
-    }
-    composerSubmitting = true;
-    render();
-    try {
-      const payload = {
-        title: titleText,
-        body: bodyText,
-        location: locText,
-        images: composerImages.slice(),
-      };
-      if (composerOccurredAt) {
-        payload.occurredAt = localDateTimeValueToIso(composerOccurredAt);
-      }
-      await apiPost('/api/personal/notes', payload);
-      composerBody = '';
-      composerTitle = '';
-      composerLocation = '';
-      composerOccurredAt = '';
-      composerImages = [];
-      toast('随手记已发布', 'ok');
-      await fetchNotes({ silent: true, resetPage: true, scrollTop: true });
-    } catch (err) {
-      toast(err?.message || '发布随手记失败', 'danger');
-    } finally {
-      composerSubmitting = false;
-      if (!destroyed) render();
-    }
-  }
+    const isEdit = Boolean(noteToEdit);
+    let currentTitle = isEdit ? String(noteToEdit.title || '') : draftTitle;
+    let currentBody = isEdit ? String(noteToEdit.body || '') : draftBody;
+    let currentLocation = isEdit ? String(noteToEdit.location || '') : draftLocation;
+    let currentOccurredAt = isEdit ? isoToLocalDateTimeValue(noteToEdit.occurredAt) : draftOccurredAt;
+    let legacyImages = isEdit && Array.isArray(noteToEdit.images) ? noteToEdit.images.slice() : [];
+    let uploadingCount = 0;
+    let submitting = false;
 
-  function openEditNoteDrawer(note) {
-    if (!note || note.archived) return;
-    let editImages = Array.isArray(note.images) ? note.images.slice() : [];
-    let uploading = false;
-
-    const renderThumbsHtml = () => {
-      if (!editImages.length) {
-        return `<div class="muted" style="font-size:12px;">暂未附带图片（最多 ${MAX_NOTE_IMAGES} 张）</div>`;
-      }
+    const renderLegacyImagesHtml = () => {
+      if (!isEdit || !legacyImages.length) return '';
       return `
+        <div class="ps-doc-legacy-head">
+          <span>历史附件图片</span>
+          <span class="mono muted">${legacyImages.length} 张 · 新图片请直接粘贴或插入正文</span>
+        </div>
         <div class="ps-upload-thumbs">
-          ${editImages
+          ${legacyImages
             .map((rawUrl, idx) => {
               const src = safeUrl(rawUrl, { allowRelative: true });
+              if (!src) return '';
               return `
                 <div class="ps-thumb-chip">
-                  <img src="${esc(src)}" alt="图片 ${idx + 1}" data-edit-preview-idx="${idx}" />
-                  <button type="button" class="ps-thumb-remove" data-edit-remove-idx="${idx}" aria-label="移除图片">×</button>
+                  <img src="${esc(src)}" alt="历史附件 ${idx + 1}" data-doc-legacy-preview="${idx}" />
+                  <button type="button" class="ps-thumb-remove" data-doc-legacy-remove="${idx}" aria-label="移除历史附件">×</button>
                 </div>
               `;
             })
@@ -259,145 +941,338 @@ export async function renderView(hostEl, ctx) {
       `;
     };
 
+    const subtitle = isEdit
+      ? `创建于 ${fmtNoteDateTime(noteToEdit.createdAt)}`
+      : hasDraft()
+        ? '已恢复未发布草稿 · 关闭抽屉自动暂存'
+        : '飞书式所见即所得文档 · 关闭自动保留草稿';
+
     openDrawer({
-      title: '编辑随手记',
-      subtitle: `创建于 ${fmtNoteDateTime(note.createdAt)}`,
-      width: 560,
+      title: isEdit ? '编辑随手记' : '写随手记',
+      subtitle,
+      width: 680,
       contentHtml: `
-        <form id="psEditNoteForm" style="display:flex;flex-direction:column;gap:14px;">
-          <div class="field">
-            <label for="psEditTitle">标题 <span class="hint">可选，最多 80 字</span></label>
-            <input id="psEditTitle" type="text" maxlength="80" placeholder="给这条记录起个简短标题" value="${esc(note.title)}" />
-          </div>
-          <div class="field">
-            <label for="psEditBody">正文</label>
-            <textarea id="psEditBody" rows="7" placeholder="写下内容…">${esc(note.body)}</textarea>
-          </div>
-          <div class="ps-form-row-2">
-            <div class="field">
-              <label for="psEditTime">发生时间</label>
-              <input id="psEditTime" type="datetime-local" value="${esc(isoToLocalDateTimeValue(note.occurredAt))}" />
+        <div class="ps-doc-drawer" id="psDocDrawerForm">
+          <div class="ps-doc-head-fields">
+            <input
+              id="psDocTitle"
+              class="ps-doc-title-input"
+              type="text"
+              maxlength="80"
+              placeholder="输入标题（可选）…"
+              value="${esc(currentTitle)}"
+              autocomplete="off"
+            />
+            <div class="ps-doc-meta-row">
+              <label class="ps-doc-meta-item" title="发生时间（留空默认当前时间）">
+                ${NOTE_SVG_CLOCK}
+                <input
+                  id="psDocOccurredAt"
+                  class="ps-doc-meta-input is-datetime"
+                  type="datetime-local"
+                  value="${esc(currentOccurredAt)}"
+                />
+              </label>
+              <label class="ps-doc-meta-item is-location" title="记录地点（可选）">
+                ${NOTE_SVG_PIN}
+                <input
+                  id="psDocLocation"
+                  class="ps-doc-meta-input"
+                  type="text"
+                  maxlength="160"
+                  placeholder="添加地点（可选）"
+                  value="${esc(currentLocation)}"
+                  autocomplete="off"
+                />
+              </label>
             </div>
-            <div class="field">
-              <label for="psEditLoc">地点 <span class="hint">可选</span></label>
-              <input id="psEditLoc" type="text" maxlength="160" placeholder="例如：上海静安" value="${esc(note.location)}" />
+          </div>
+
+          <div class="ps-doc-editor-host" id="psDocEditorHost"></div>
+
+          <div class="ps-doc-legacy-images" id="psDocLegacyImages" ${!isEdit || !legacyImages.length ? 'style="display:none;"' : ''}>
+            ${renderLegacyImagesHtml()}
+          </div>
+
+          <div class="ps-doc-drawer-foot">
+            <span class="ps-doc-foot-hint">
+              键入 <kbd>/</kbd> 插入标题、表格、图片或代码块 · <kbd>Ctrl+Enter</kbd> 保存
+            </span>
+            <div class="ps-doc-foot-actions">
+              <button type="button" class="btn btn-tonal btn-sm" id="btnDocCancel">取消</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btnDocSubmit">${isEdit ? '保存修改' : '发布随手记'}</button>
             </div>
           </div>
-          <div class="field">
-            <label>图片附件 <span class="hint mono" id="psEditImgCount">${editImages.length} / ${MAX_NOTE_IMAGES}</span></label>
-            <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
-              <input id="psEditImgInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple style="display:none;" />
-              <button type="button" class="btn btn-tonal btn-sm" id="btnEditAddImg">+ 添加图片</button>
-              <span class="muted" style="font-size:11.5px;">支持 PNG/JPEG/WebP/GIF，单张 ≤ 5MB</span>
-            </div>
-            <div id="psEditImgThumbs">${renderThumbsHtml()}</div>
-          </div>
-          <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:8px;border-top:1px solid var(--ios-divider);">
-            <button type="button" class="btn btn-tonal" id="btnEditCancel">取消</button>
-            <button type="submit" class="btn btn-primary" id="btnEditSave">保存修改</button>
-          </div>
-        </form>
+        </div>
       `,
       onMount(bodyEl, { close }) {
-        const thumbsHost = bodyEl.querySelector('#psEditImgThumbs');
-        const countEl = bodyEl.querySelector('#psEditImgCount');
-        const fileInput = bodyEl.querySelector('#psEditImgInput');
-        const addBtn = bodyEl.querySelector('#btnEditAddImg');
+        bodyEl.classList.add('is-ps-doc-drawer-body');
 
-        const syncThumbs = () => {
-          if (countEl) countEl.textContent = `${editImages.length} / ${MAX_NOTE_IMAGES}`;
-          if (!thumbsHost) return;
-          thumbsHost.innerHTML = renderThumbsHtml();
-          thumbsHost.querySelectorAll('[data-edit-remove-idx]').forEach((btn) => {
+        const titleInput = bodyEl.querySelector('#psDocTitle');
+        const timeInput = bodyEl.querySelector('#psDocOccurredAt');
+        const locInput = bodyEl.querySelector('#psDocLocation');
+        const editorHost = bodyEl.querySelector('#psDocEditorHost');
+        const legacyHost = bodyEl.querySelector('#psDocLegacyImages');
+        const cancelBtn = bodyEl.querySelector('#btnDocCancel');
+        const submitBtn = bodyEl.querySelector('#btnDocSubmit');
+
+        let editorHandle = null;
+        let editorDisposed = false;
+        let drawerObserver = null;
+
+        const disposeEditor = () => {
+          if (editorDisposed) return;
+          editorDisposed = true;
+          if (drawerObserver) {
+            drawerObserver.disconnect();
+            drawerObserver = null;
+          }
+          if (editorHandle && typeof editorHandle.destroy === 'function') {
+            try {
+              editorHandle.destroy();
+            } catch {
+              // ignore destroy errors
+            }
+          }
+          editorHandle = null;
+          if (activeEditorCleanup === disposeEditor) {
+            activeEditorCleanup = null;
+          }
+        };
+
+        activeEditorCleanup = disposeEditor;
+
+        // Observe drawer closing / removal so editor & floating menus never leak
+        const drawerHostEl = document.getElementById('drawerHost');
+        const backdropEl = document.getElementById('activeDrawerBackdrop');
+        if (drawerHostEl && typeof MutationObserver !== 'undefined') {
+          drawerObserver = new MutationObserver(() => {
+            if (!document.body.contains(bodyEl) || (backdropEl && backdropEl.classList.contains('closing'))) {
+              disposeEditor();
+            }
+          });
+          drawerObserver.observe(drawerHostEl, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['class'],
+          });
+        }
+        document.getElementById('activeDrawerClose')?.addEventListener('click', disposeEditor, { once: true });
+
+        const syncLegacyThumbs = () => {
+          if (!legacyHost) return;
+          if (!isEdit || !legacyImages.length) {
+            legacyHost.innerHTML = '';
+            legacyHost.style.display = 'none';
+            return;
+          }
+          legacyHost.style.display = '';
+          legacyHost.innerHTML = renderLegacyImagesHtml();
+          legacyHost.querySelectorAll('[data-doc-legacy-remove]').forEach((btn) => {
             btn.addEventListener('click', () => {
-              const idx = Number(btn.getAttribute('data-edit-remove-idx'));
+              const idx = Number(btn.getAttribute('data-doc-legacy-remove'));
               if (Number.isInteger(idx) && idx >= 0) {
-                editImages.splice(idx, 1);
-                syncThumbs();
+                legacyImages.splice(idx, 1);
+                syncLegacyThumbs();
               }
             });
           });
-          thumbsHost.querySelectorAll('[data-edit-preview-idx]').forEach((img) => {
+          legacyHost.querySelectorAll('[data-doc-legacy-preview]').forEach((img) => {
             img.addEventListener('click', () => {
-              openImageLightbox(editImages, Number(img.getAttribute('data-edit-preview-idx')) || 0);
+              openImageLightbox(legacyImages, Number(img.getAttribute('data-doc-legacy-preview')) || 0);
             });
           });
         };
 
-        syncThumbs();
+        syncLegacyThumbs();
 
-        addBtn?.addEventListener('click', () => {
-          if (uploading) return;
-          if (editImages.length >= MAX_NOTE_IMAGES) {
-            toast(`最多只能附带 ${MAX_NOTE_IMAGES} 张图片`, 'warn');
+        const syncSubmitBtn = () => {
+          if (!submitBtn) return;
+          const busy = submitting || uploadingCount > 0;
+          submitBtn.disabled = busy;
+          if (submitting) {
+            submitBtn.textContent = isEdit ? '保存中…' : '发布中…';
+          } else if (uploadingCount > 0) {
+            submitBtn.textContent = '上传附件中…';
+          } else {
+            submitBtn.textContent = isEdit ? '保存修改' : '发布随手记';
+          }
+        };
+
+        const submitDoc = async () => {
+          if (submitting) return;
+          if (uploadingCount > 0) {
+            toast('附件正在上传中，请稍候…', 'warn');
             return;
           }
-          fileInput?.click();
-        });
 
-        fileInput?.addEventListener('change', async () => {
-          const picked = Array.from(fileInput.files || []).slice(0, MAX_NOTE_IMAGES - editImages.length);
-          fileInput.value = '';
-          if (!picked.length) return;
-          uploading = true;
-          if (addBtn) {
-            addBtn.disabled = true;
-            addBtn.textContent = '上传中…';
-          }
-          for (const f of picked) {
-            try {
-              const url = await uploadPersonalImage(f, 'notes');
-              editImages.push(url);
-            } catch (err) {
-              toast(err?.message || '图片上传失败', 'danger');
-            }
-          }
-          uploading = false;
-          if (addBtn) {
-            addBtn.disabled = false;
-            addBtn.textContent = '+ 添加图片';
-          }
-          syncThumbs();
-        });
+          const titleText = String(titleInput?.value || '').trim();
+          const locationText = String(locInput?.value || '').trim();
+          const timeVal = String(timeInput?.value || '').trim();
+          const bodyText =
+            editorHandle && typeof editorHandle.getMarkdown === 'function'
+              ? String(editorHandle.getMarkdown() ?? '')
+              : String(currentBody ?? '');
 
-        bodyEl.querySelector('#btnEditCancel')?.addEventListener('click', close);
-
-        bodyEl.querySelector('#psEditNoteForm')?.addEventListener('submit', async (e) => {
-          e.preventDefault();
-          if (uploading) return;
-          const title = bodyEl.querySelector('#psEditTitle')?.value.trim() || '';
-          const body = bodyEl.querySelector('#psEditBody')?.value || '';
-          const timeVal = bodyEl.querySelector('#psEditTime')?.value || '';
-          const location = bodyEl.querySelector('#psEditLoc')?.value.trim() || '';
-
-          if (body.trim().length === 0 && editImages.length === 0) {
-            toast('正文或图片至少保留一项', 'warn');
+          if (titleText.length > 80) {
+            toast('标题不能超过 80 个字符', 'warn');
+            titleInput?.focus();
             return;
           }
-          const saveBtn = bodyEl.querySelector('#btnEditSave');
-          if (saveBtn) {
-            saveBtn.disabled = true;
-            saveBtn.textContent = '保存中…';
+          if (bodyText.trim().length === 0 && legacyImages.length === 0) {
+            toast('请填写随手记正文或插入图片 / 视频', 'warn');
+            editorHandle?.focus?.();
+            return;
           }
+
+          submitting = true;
+          syncSubmitBtn();
+
           try {
-            await apiPut(`/api/personal/notes/${encodeURIComponent(note.id)}`, {
-              title,
-              body,
-              occurredAt: timeVal ? localDateTimeValueToIso(timeVal) : note.occurredAt,
-              location,
-              images: editImages,
-            });
-            toast('随手记已更新', 'ok');
-            close();
-            await fetchNotes({ silent: true });
-          } catch (err) {
-            toast(err?.message || '保存修改失败', 'danger');
-            if (saveBtn) {
-              saveBtn.disabled = false;
-              saveBtn.textContent = '保存修改';
+            if (isEdit) {
+              await apiPut(`/api/personal/notes/${encodeURIComponent(noteToEdit.id)}`, {
+                title: titleText,
+                body: bodyText,
+                occurredAt: timeVal ? localDateTimeValueToIso(timeVal) : noteToEdit.occurredAt,
+                location: locationText,
+                images: legacyImages.slice(),
+              });
+              toast('随手记已更新', 'ok');
+              disposeEditor();
+              close();
+              await fetchNotes({ silent: true });
+            } else {
+              const payload = {
+                title: titleText,
+                body: bodyText,
+                location: locationText,
+                images: [],
+              };
+              if (timeVal) {
+                payload.occurredAt = localDateTimeValueToIso(timeVal);
+              }
+              await apiPost('/api/personal/notes', payload);
+              draftTitle = '';
+              draftBody = '';
+              draftLocation = '';
+              draftOccurredAt = '';
+              syncDraftIndicators();
+              toast('随手记已发布', 'ok');
+              disposeEditor();
+              close();
+              await fetchNotes({ silent: true, resetPage: true, scrollTop: true });
             }
+          } catch (err) {
+            toast(err?.message || (isEdit ? '保存修改失败' : '发布随手记失败'), 'danger');
+            submitting = false;
+            syncSubmitBtn();
+          }
+        };
+
+        // Sync metadata inputs (and persist draft in create mode)
+        titleInput?.addEventListener('input', () => {
+          currentTitle = titleInput.value;
+          if (!isEdit) {
+            draftTitle = currentTitle;
+            syncDraftIndicators();
           }
         });
+        timeInput?.addEventListener('input', () => {
+          currentOccurredAt = timeInput.value;
+          if (!isEdit) {
+            draftOccurredAt = currentOccurredAt;
+          }
+        });
+        locInput?.addEventListener('input', () => {
+          currentLocation = locInput.value;
+          if (!isEdit) {
+            draftLocation = currentLocation;
+          }
+        });
+
+        // Ctrl+Enter / Cmd+Enter submit from meta inputs as well
+        const onMetaKeyDown = (e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+            e.preventDefault();
+            submitDoc();
+          }
+        };
+        titleInput?.addEventListener('keydown', onMetaKeyDown);
+        timeInput?.addEventListener('keydown', onMetaKeyDown);
+        locInput?.addEventListener('keydown', onMetaKeyDown);
+
+        cancelBtn?.addEventListener('click', () => {
+          disposeEditor();
+          close();
+        });
+        submitBtn?.addEventListener('click', submitDoc);
+
+        // Mount Feishu-grade rich text editor
+        Promise.resolve()
+          .then(() =>
+            createKuroRichEditor(editorHost, {
+              initialMarkdown: currentBody,
+              placeholder: '记录此刻的想法、工作灵感或待办清单，键入 / 呼出指令菜单，支持直接粘贴或拖拽图片与视频…',
+              onChange: (md) => {
+                currentBody = String(md ?? '');
+                if (!isEdit) {
+                  draftBody = currentBody;
+                  syncDraftIndicators();
+                }
+              },
+              onSubmit: () => {
+                submitDoc();
+              },
+              onUploadImage: async (file) => {
+                uploadingCount++;
+                syncSubmitBtn();
+                try {
+                  const uploadedUrl = await uploadNoteImageFile(file);
+                  return {
+                    url: uploadedUrl,
+                    alt: file?.name || '正文图片',
+                  };
+                } catch (err) {
+                  toast(err?.message || '图片上传失败', 'danger');
+                  throw err;
+                } finally {
+                  uploadingCount = Math.max(0, uploadingCount - 1);
+                  syncSubmitBtn();
+                }
+              },
+              onUploadVideo: async (file) => {
+                uploadingCount++;
+                syncSubmitBtn();
+                try {
+                  return await uploadNoteVideoFile(file);
+                } catch (err) {
+                  toast(err?.message || '视频上传失败', 'danger');
+                  throw err;
+                } finally {
+                  uploadingCount = Math.max(0, uploadingCount - 1);
+                  syncSubmitBtn();
+                }
+              },
+            })
+          )
+          .then((handle) => {
+            if (editorDisposed || destroyed || !document.body.contains(bodyEl)) {
+              handle?.destroy?.();
+              return;
+            }
+            editorHandle = handle;
+            requestAnimationFrame(() => {
+              if (!editorDisposed) editorHandle?.focus?.();
+            });
+          })
+          .catch((err) => {
+            if (editorDisposed || destroyed) return;
+            toast(err?.message || '富文本编辑器加载失败', 'danger');
+            if (editorHost) {
+              editorHost.innerHTML = `<div class="ps-doc-editor-error">编辑器初始化失败：${esc(err?.message || '未知错误')}</div>`;
+            }
+          });
       },
     });
   }
@@ -419,16 +1294,15 @@ export async function renderView(hostEl, ctx) {
     const prevViewportScroll = scrollTop ? 0 : hostEl.querySelector('#psTimelineViewport')?.scrollTop || 0;
 
     const hasActiveFilter = Boolean(queryText.trim() || selectedDate || filterByMonth);
+    const statusTitle =
+      statusFilter === 'archived' ? '已归档' : statusFilter === 'all' ? '全部随手记' : '随手记';
+    const topTags = extractTopNoteTags(visibleNotes, queryText);
+    const normalizedQuery = queryText.trim();
+    const draftActive = hasDraft();
 
     const activeFocusId = document.activeElement?.id || '';
-    const prevSelStart =
-      activeFocusId === 'psNotesSearch' || activeFocusId === 'psComposerBody'
-        ? document.activeElement.selectionStart
-        : null;
-    const prevSelEnd =
-      activeFocusId === 'psNotesSearch' || activeFocusId === 'psComposerBody'
-        ? document.activeElement.selectionEnd
-        : null;
+    const prevSelStart = activeFocusId === 'psNotesSearch' ? document.activeElement.selectionStart : null;
+    const prevSelEnd = activeFocusId === 'psNotesSearch' ? document.activeElement.selectionEnd : null;
 
     hostEl.innerHTML = `
       <div class="ps-notes-layout">
@@ -440,7 +1314,7 @@ export async function renderView(hostEl, ctx) {
               <input
                 type="text"
                 id="psNotesSearch"
-                placeholder="搜索标题、正文或地点…"
+                placeholder="搜索标题、正文、#标签或地点…"
                 value="${esc(queryText)}"
                 autocomplete="off"
               />
@@ -522,80 +1396,42 @@ export async function renderView(hostEl, ctx) {
           </section>
         </aside>
 
-        <!-- RIGHT COLUMN: Composer + Timeline -->
+        <!-- RIGHT COLUMN: Compact Top Strip + Full-Height Timeline -->
         <div class="ps-notes-main">
-          <!-- Always-On Desktop Composer -->
-          <section class="bento-card ps-composer-card" aria-label="记一条随手记">
-            <div class="ps-composer-head">
-              <span class="ps-composer-title">
-                <span class="pulse-dot ok"></span>
-                <span>记一条</span>
+          <header class="ps-timeline-top-strip" aria-label="随手记操作栏">
+            <div class="ps-timeline-top-left">
+              <span class="ps-timeline-top-title">
+                <span>${esc(statusTitle)}</span>
+                <span class="ps-timeline-top-sep" aria-hidden="true">·</span>
+                <span class="ps-timeline-top-count mono">${totalCount} 条</span>
               </span>
-              <span class="muted" style="font-size:11.5px;">支持粘贴图片 · <span class="mono">Ctrl + Enter</span> 发布</span>
+              ${
+                topTags.length
+                  ? `<div class="ps-top-tag-pills" aria-label="快捷标签筛选">
+                      ${topTags
+                        .map((tag) => {
+                          const hashTag = `#${tag}`;
+                          const isActive = normalizedQuery === hashTag;
+                          return `<button type="button" class="ps-top-tag-pill ${isActive ? 'is-active' : ''}" data-top-tag="${esc(tag)}" title="${isActive ? `取消 #${esc(tag)} 筛选` : `按 #${esc(tag)} 筛选`}"><span class="ps-top-tag-hash">#</span>${esc(tag)}</button>`;
+                        })
+                        .join('')}
+                    </div>`
+                  : ''
+              }
             </div>
-
-            <textarea
-              class="ps-composer-textarea"
-              id="psComposerBody"
-              placeholder="记录此刻的想法、工作灵感、摘录或日常备忘…"
-            >${esc(composerBody)}</textarea>
-
-            ${
-              composerExtrasOpen
-                ? `
-              <div class="ps-composer-extras">
-                <div class="ps-composer-extra-field">
-                  <label for="psComposerTitle">标题（可选）</label>
-                  <input id="psComposerTitle" type="text" maxlength="80" placeholder="简短标题" value="${esc(composerTitle)}" />
-                </div>
-                <div class="ps-composer-extra-field">
-                  <label for="psComposerTime">发生时间（留空为当前）</label>
-                  <input id="psComposerTime" type="datetime-local" value="${esc(composerOccurredAt)}" />
-                </div>
-                <div class="ps-composer-extra-field">
-                  <label for="psComposerLocation">地点（可选）</label>
-                  <input id="psComposerLocation" type="text" maxlength="160" placeholder="例如：上海静安" value="${esc(composerLocation)}" />
-                </div>
-              </div>
-            `
-                : ''
-            }
-
-            ${
-              composerImages.length
-                ? `
-              <div class="ps-upload-thumbs">
-                ${composerImages
-                  .map((rawUrl, idx) => {
-                    const src = safeUrl(rawUrl, { allowRelative: true });
-                    return `
-                      <div class="ps-thumb-chip">
-                        <img src="${esc(src)}" alt="已上传图片 ${idx + 1}" data-comp-preview-idx="${idx}" />
-                        <button type="button" class="ps-thumb-remove" data-comp-remove-idx="${idx}" aria-label="移除图片">×</button>
-                      </div>
-                    `;
-                  })
-                  .join('')}
-              </div>
-            `
-                : ''
-            }
-
-            <div class="ps-composer-foot">
-              <div class="ps-composer-tools">
-                <input id="psComposerFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple style="display:none;" />
-                <button type="button" class="btn btn-tonal btn-sm" id="btnComposerPickImg" ${composerUploading ? 'disabled' : ''}>
-                  ${composerUploading ? '上传图片中…' : `${NOTE_SVG_IMAGE}<span>添加图片${composerImages.length ? ` (${composerImages.length}/${MAX_NOTE_IMAGES})` : ''}</span>`}
-                </button>
-                <button type="button" class="btn ${composerExtrasOpen ? 'btn-accent-outline' : 'btn-ghost'} btn-sm" id="btnComposerExtras">
-                  ${composerExtrasOpen ? '收起附加项' : '+ 标题 / 时间 / 地点'}
-                </button>
-              </div>
-              <button type="button" class="btn btn-primary btn-sm" id="btnComposerSubmit" ${composerSubmitting || composerUploading ? 'disabled' : ''}>
-                ${composerSubmitting ? '发布中…' : '发布随手记'}
+            <div class="ps-timeline-top-right">
+              <button
+                type="button"
+                class="btn btn-primary btn-sm ps-top-compose-btn ${draftActive ? 'has-draft' : ''}"
+                id="btnOpenNoteComposerTop"
+                title="${draftActive ? '继续编辑未发布草稿' : '打开右侧文档编辑器记一条'}"
+              >
+                ${NOTE_SVG_PEN}
+                <span>记一条</span>
+                <span class="ps-top-draft-dot" aria-hidden="true"></span>
               </button>
             </div>
-          </section>
+          </header>
 
           ${
             hasActiveFilter
@@ -614,7 +1450,7 @@ export async function renderView(hostEl, ctx) {
               : ''
           }
 
-          <!-- Timeline Stage (Bounded Viewport + Pager) -->
+          <!-- Timeline Stage (Full-Height Bounded Viewport + Pager) -->
           <div class="ps-timeline-stage">
             <div class="ps-timeline-viewport" id="psTimelineViewport">
               ${
@@ -645,18 +1481,27 @@ export async function renderView(hostEl, ctx) {
                                   <article class="ps-note-card ${n.archived ? 'is-archived' : ''}" data-note-card-id="${esc(n.id)}">
                                     <div class="ps-note-card-content">
                                       ${n.title ? `<h3 class="ps-note-card-title">${esc(n.title)}</h3>` : ''}
-                                      ${n.body ? `<div class="ps-note-card-body">${renderNoteBodyWithHashTags(n.body)}</div>` : ''}
+                                      ${n.body ? `<div class="ps-note-card-body is-md">${renderNoteMarkdown(n.body)}</div>` : ''}
                                       ${
                                         imgs.length
                                           ? `<div class="ps-note-images ps-note-images-cols-${gridCols}">
                                               ${imgs
-                                                .map(
-                                                  (src, idx) => `
+                                                .map((rawItem, idx) => {
+                                                  const isObj = rawItem && typeof rawItem === 'object';
+                                                  const src = sanitizeNoteImageUrl(isObj ? rawItem.url || rawItem.src : rawItem);
+                                                  if (!src) return '';
+                                                  const isVid =
+                                                    (isObj && String(rawItem.mimeType || '').toLowerCase().startsWith('video/')) ||
+                                                    isVideoMediaRef('', src);
+                                                  if (isVid) {
+                                                    return renderNoteVideoCardHtml(src, (isObj && rawItem.filename) || `视频附件 ${idx + 1}`);
+                                                  }
+                                                  return `
                                                 <button type="button" class="ps-note-img-btn" data-note-img-note="${esc(n.id)}" data-note-img-idx="${idx}" aria-label="查看大图 ${idx + 1}">
                                                   <img src="${esc(src)}" alt="附件图片 ${idx + 1}" loading="lazy" />
                                                 </button>
-                                              `
-                                                )
+                                              `;
+                                                })
                                                 .join('')}
                                             </div>`
                                           : ''
@@ -688,10 +1533,12 @@ export async function renderView(hostEl, ctx) {
                           title: hasActiveFilter ? '没有符合筛选条件的随手记' : statusFilter === 'archived' ? '归档箱为空' : '还没有随手记',
                           desc: hasActiveFilter
                             ? '尝试清除日期或关键词筛选条件，或切换到「全部」状态查看。'
-                            : '在上方输入框中写下你的第一条灵感或图文笔记吧。',
+                            : '点击右上角或屏幕右侧的「记一条」打开飞书式文档抽屉，写下第一条图文灵感吧。',
                           actionHtml: hasActiveFilter
                             ? `<button type="button" class="btn btn-tonal btn-sm" id="btnEmptyClearFilters">清除筛选</button>`
-                            : '',
+                            : statusFilter !== 'archived'
+                              ? `<button type="button" class="btn btn-primary btn-sm" id="btnEmptyOpenComposer">${NOTE_SVG_PEN}<span>写第一条随手记</span></button>`
+                              : '',
                         })}</div>`
               }
             </div>
@@ -703,6 +1550,22 @@ export async function renderView(hostEl, ctx) {
           </div>
         </div>
       </div>
+
+      <!-- Right-Edge Docked Glass Compose Tab -->
+      <button
+        type="button"
+        class="ps-right-compose-tab ${draftActive ? 'has-draft' : ''}"
+        id="btnOpenNoteComposerTab"
+        title="${draftActive ? '继续编辑未发布草稿' : '记一条随手记'}"
+        aria-label="${draftActive ? '继续编辑随手记草稿' : '打开右侧编辑器记一条随手记'}"
+      >
+        <span class="ps-right-tab-ic">${NOTE_SVG_PEN}</span>
+        <span class="ps-right-tab-text">记一条</span>
+        <span class="ps-right-tab-draft" aria-hidden="true">
+          <span class="ps-right-tab-dot"></span>
+          <span class="ps-right-tab-draft-label">草稿</span>
+        </span>
+      </button>
     `;
 
     const vpEl = hostEl.querySelector('#psTimelineViewport');
@@ -719,9 +1582,9 @@ export async function renderView(hostEl, ctx) {
       });
     }
 
-    // Restore focus for search or composer textarea if re-rendered while typing
-    if (activeFocusId === 'psNotesSearch' || activeFocusId === 'psComposerBody') {
-      const el = hostEl.querySelector(`#${activeFocusId}`);
+    // Restore focus for search input if re-rendered while typing
+    if (activeFocusId === 'psNotesSearch') {
+      const el = hostEl.querySelector('#psNotesSearch');
       if (el) {
         el.focus({ preventScroll: true });
         if (typeof prevSelStart === 'number' && typeof prevSelEnd === 'number') {
@@ -738,6 +1601,25 @@ export async function renderView(hostEl, ctx) {
   }
 
   function bindEvents() {
+    // Open Feishu rich doc drawer (top button, right dock tab, empty CTA)
+    const openNewDrawer = () => openNoteEditorDrawer(null);
+    hostEl.querySelector('#btnOpenNoteComposerTop')?.addEventListener('click', openNewDrawer);
+    hostEl.querySelector('#btnOpenNoteComposerTab')?.addEventListener('click', openNewDrawer);
+    hostEl.querySelector('#btnEmptyOpenComposer')?.addEventListener('click', openNewDrawer);
+
+    // Top quick #tag filter pills
+    hostEl.querySelectorAll('[data-top-tag]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tag = btn.getAttribute('data-top-tag') || '';
+        if (!tag) return;
+        const hashTag = `#${tag}`;
+        queryText = queryText.trim() === hashTag ? '' : hashTag;
+        const searchBox = hostEl.querySelector('#psNotesSearch');
+        if (searchBox) searchBox.value = queryText;
+        fetchNotes({ silent: true, resetPage: true, scrollTop: true });
+      });
+    });
+
     // Search input
     const searchEl = hostEl.querySelector('#psNotesSearch');
     searchEl?.addEventListener('input', () => {
@@ -833,82 +1715,12 @@ export async function renderView(hostEl, ctx) {
       }
     });
 
-    // Composer bindings
-    const bodyInput = hostEl.querySelector('#psComposerBody');
-    bodyInput?.addEventListener('input', (e) => {
-      composerBody = e.target.value;
-    });
-    bodyInput?.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-        e.preventDefault();
-        submitComposer();
-      }
-    });
-    bodyInput?.addEventListener('paste', (e) => {
-      const items = Array.from(e.clipboardData?.items || []);
-      const imgFiles = items
-        .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
-        .map((it) => it.getAsFile())
-        .filter(Boolean);
-      if (imgFiles.length) {
-        e.preventDefault();
-        uploadFilesIntoComposer(imgFiles);
-      }
-    });
-
-    hostEl.querySelector('#psComposerTitle')?.addEventListener('input', (e) => {
-      composerTitle = e.target.value;
-    });
-    hostEl.querySelector('#psComposerTime')?.addEventListener('input', (e) => {
-      composerOccurredAt = e.target.value;
-    });
-    hostEl.querySelector('#psComposerLocation')?.addEventListener('input', (e) => {
-      composerLocation = e.target.value;
-    });
-
-    hostEl.querySelector('#btnComposerExtras')?.addEventListener('click', () => {
-      composerExtrasOpen = !composerExtrasOpen;
-      render();
-    });
-
-    const fileInput = hostEl.querySelector('#psComposerFileInput');
-    hostEl.querySelector('#btnComposerPickImg')?.addEventListener('click', () => {
-      if (composerImages.length >= MAX_NOTE_IMAGES) {
-        toast(`最多只能附带 ${MAX_NOTE_IMAGES} 张图片`, 'warn');
-        return;
-      }
-      fileInput?.click();
-    });
-    fileInput?.addEventListener('change', () => {
-      const files = fileInput.files;
-      fileInput.value = '';
-      uploadFilesIntoComposer(files);
-    });
-
-    hostEl.querySelectorAll('[data-comp-remove-idx]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const idx = Number(btn.getAttribute('data-comp-remove-idx'));
-        if (Number.isInteger(idx) && idx >= 0) {
-          composerImages.splice(idx, 1);
-          render();
-        }
-      });
-    });
-
-    hostEl.querySelectorAll('[data-comp-preview-idx]').forEach((img) => {
-      img.addEventListener('click', () => {
-        openImageLightbox(composerImages, Number(img.getAttribute('data-comp-preview-idx')) || 0);
-      });
-    });
-
-    hostEl.querySelector('#btnComposerSubmit')?.addEventListener('click', submitComposer);
-
     // Note item actions
     hostEl.querySelectorAll('[data-note-edit]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.getAttribute('data-note-edit');
         const note = notes.find((x) => x.id === id);
-        if (note) openEditNoteDrawer(note);
+        if (note) openNoteEditorDrawer(note);
       });
     });
 
@@ -964,6 +1776,7 @@ export async function renderView(hostEl, ctx) {
       });
     });
 
+    // Legacy attachment grid lightbox
     hostEl.querySelectorAll('[data-note-img-note]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.getAttribute('data-note-img-note');
@@ -974,6 +1787,48 @@ export async function renderView(hostEl, ctx) {
         }
       });
     });
+
+    // Timeline Markdown interactions: inline image lightbox + code copy + clickable #tag filter
+    const timelineVp = hostEl.querySelector('#psTimelineViewport');
+    bindMdCodeCopyButtons(timelineVp);
+
+    timelineVp?.querySelectorAll('.ps-note-card').forEach((cardEl) => {
+      const inlineBtns = Array.from(cardEl.querySelectorAll('.ps-md-inline-img-btn[data-md-img-src]'));
+      if (!inlineBtns.length) return;
+      const urls = inlineBtns
+        .map((b) => b.getAttribute('data-md-img-src') || '')
+        .filter(Boolean);
+      inlineBtns.forEach((btn, idx) => {
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openImageLightbox(urls, idx);
+        });
+      });
+    });
+
+    timelineVp?.querySelectorAll('[data-note-media-stop], .ps-note-video').forEach((mediaEl) => {
+      const stopBubble = (e) => {
+        e.stopPropagation();
+      };
+      mediaEl.addEventListener('click', stopBubble);
+      mediaEl.addEventListener('mousedown', stopBubble);
+      mediaEl.addEventListener('pointerdown', stopBubble);
+    });
+
+    timelineVp?.querySelectorAll('[data-note-tag]').forEach((tagBtn) => {
+      tagBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const tag = tagBtn.getAttribute('data-note-tag') || '';
+        if (!tag) return;
+        const hashTag = `#${tag}`;
+        queryText = hashTag;
+        const searchBox = hostEl.querySelector('#psNotesSearch');
+        if (searchBox) searchBox.value = hashTag;
+        fetchNotes({ silent: true, resetPage: true, scrollTop: true });
+      });
+    });
   }
 
   await fetchNotes();
@@ -981,5 +1836,9 @@ export async function renderView(hostEl, ctx) {
   return () => {
     destroyed = true;
     clearTimeout(searchTimer);
+    cleanupActiveEditor();
+    if (document.querySelector('#activeDrawerBody.is-ps-doc-drawer-body')) {
+      closeDrawer(true);
+    }
   };
 }

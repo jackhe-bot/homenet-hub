@@ -254,7 +254,7 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 };
 
 const VIEW_LOADERS = {
-  home: () => import('./views/home.js?v=20261205v9'),
+  home: () => import('./views/home.js?v=20261205v14'),
   'agent-chat': () => import('./views/agent-chat.js?v=20261205v13'),
   'agent-schedules': () => import('./views/agent-schedules.js?v=20261205v13'),
   'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261205v13'),
@@ -262,7 +262,7 @@ const VIEW_LOADERS = {
   'agent-settings': () => import('./views/agent-settings.js?v=20261205v13'),
   homepage: () => import('./views/homepage.js?v=20261205v9'),
   iconhub: () => import('./views/iconhub.js?v=20261205v9'),
-  notes: () => import('./views/notes.js?v=20261205v13'),
+  notes: () => import('./views/notes.js?v=20261205v15'),
   ledger: () => import('./views/ledger.js?v=20261205v9'),
   pve: () => import('./views/pve.js?v=20261205v9'),
   'vps-sub': () => import('./views/vps-sub.js?v=20261205v12'),

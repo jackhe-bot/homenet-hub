@@ -18,6 +18,7 @@ const UNLOCK_TTL_MS = 15 * 60 * 1000;
 const PIN_RATE_LIMIT_MAX_ATTEMPTS = 10;
 const PIN_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const MAX_VIDEO_ATTACHMENT_BYTES = 100 * 1024 * 1024;
 const MAX_ATTACHMENT_JSON_BYTES = 8 * 1024 * 1024;
 
 const KIND_LABELS = {
@@ -53,10 +54,10 @@ function validatePinFormat(rawPin) {
   return true;
 }
 
-function sanitizeFilename(rawName, fallbackExt) {
+function sanitizeFilename(rawName, fallbackExt, kind = 'image') {
   const base = path.basename(String(rawName || '').replace(/\\/g, '/')).replace(/[\x00-\x1f\x7f/\\:*?"<>|]/g, '_').trim();
   if (!base || base === '.' || base === '..') {
-    return `image.${fallbackExt}`;
+    return `${kind === 'video' ? 'video' : 'image'}.${fallbackExt}`;
   }
   return base.slice(0, 180);
 }
@@ -85,12 +86,12 @@ function detectPersonalAttachmentImage(buf) {
     buf[6] === 0x1a &&
     buf[7] === 0x0a
   ) {
-    return { mimeType: 'image/png', ext: 'png' };
+    return { kind: 'image', mimeType: 'image/png', ext: 'png' };
   }
 
   // JPEG: FF D8 FF
   if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-    return { mimeType: 'image/jpeg', ext: 'jpg' };
+    return { kind: 'image', mimeType: 'image/jpeg', ext: 'jpg' };
   }
 
   // GIF: GIF87a / GIF89a
@@ -98,7 +99,7 @@ function detectPersonalAttachmentImage(buf) {
     buf.length >= 6 &&
     (buf.subarray(0, 6).toString('ascii') === 'GIF87a' || buf.subarray(0, 6).toString('ascii') === 'GIF89a')
   ) {
-    return { mimeType: 'image/gif', ext: 'gif' };
+    return { kind: 'image', mimeType: 'image/gif', ext: 'gif' };
   }
 
   // WebP: RIFF....WEBP
@@ -107,12 +108,129 @@ function detectPersonalAttachmentImage(buf) {
     buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
     buf.subarray(8, 12).toString('ascii') === 'WEBP'
   ) {
-    return { mimeType: 'image/webp', ext: 'webp' };
+    return { kind: 'image', mimeType: 'image/webp', ext: 'webp' };
   }
 
   const err = new Error('仅支持 PNG、JPEG、WebP 或 GIF 图片格式');
   err.statusCode = 400;
   throw err;
+}
+
+function detectPersonalAttachmentMedia(buf, rawFilename = '', { allowVideo = true } = {}) {
+  if (!Buffer.isBuffer(buf) || buf.length === 0) {
+    const err = new Error('上传文件内容不能为空');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // 1) Check image magic bytes first (still enforces 5 MiB image cap)
+  const isPng =
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a;
+  const isJpeg = buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  const isGif =
+    buf.length >= 6 &&
+    (buf.subarray(0, 6).toString('ascii') === 'GIF87a' || buf.subarray(0, 6).toString('ascii') === 'GIF89a');
+  const isWebp =
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP';
+
+  if (isPng || isJpeg || isGif || isWebp) {
+    if (buf.length > MAX_ATTACHMENT_BYTES) {
+      const err = new Error('图片大小超过 5 MiB 上限');
+      err.statusCode = 413;
+      throw err;
+    }
+    if (isPng) return { kind: 'image', mimeType: 'image/png', ext: 'png' };
+    if (isJpeg) return { kind: 'image', mimeType: 'image/jpeg', ext: 'jpg' };
+    if (isGif) return { kind: 'image', mimeType: 'image/gif', ext: 'gif' };
+    return { kind: 'image', mimeType: 'image/webp', ext: 'webp' };
+  }
+
+  // 2) Check real video container magic bytes (up to 100 MB)
+  if (allowVideo) {
+    // MP4 / QuickTime MOV: offset 4..8 === 'ftyp'
+    if (buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+      if (buf.length > MAX_VIDEO_ATTACHMENT_BYTES) {
+        const err = new Error('视频大小超过 100 MB 上限');
+        err.statusCode = 413;
+        throw err;
+      }
+      const brand = buf.subarray(8, 12).toString('ascii');
+      if (brand === 'qt  ') {
+        return { kind: 'video', mimeType: 'video/quicktime', ext: 'mov' };
+      }
+      return { kind: 'video', mimeType: 'video/mp4', ext: 'mp4' };
+    }
+
+    // WebM (EBML): 1A 45 DF A3
+    if (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+      if (buf.length > MAX_VIDEO_ATTACHMENT_BYTES) {
+        const err = new Error('视频大小超过 100 MB 上限');
+        err.statusCode = 413;
+        throw err;
+      }
+      return { kind: 'video', mimeType: 'video/webm', ext: 'webm' };
+    }
+
+    // OGG Video: 'OggS' (4F 67 67 53)
+    if (buf.length >= 4 && buf.subarray(0, 4).toString('ascii') === 'OggS') {
+      if (buf.length > MAX_VIDEO_ATTACHMENT_BYTES) {
+        const err = new Error('视频大小超过 100 MB 上限');
+        err.statusCode = 413;
+        throw err;
+      }
+      return { kind: 'video', mimeType: 'video/ogg', ext: 'ogv' };
+    }
+  }
+
+  const err = new Error(
+    allowVideo
+      ? '仅支持 PNG、JPEG、WebP、GIF 图片或 MP4、MOV、WebM、OGG 视频格式'
+      : '仅支持 PNG、JPEG、WebP 或 GIF 图片格式'
+  );
+  err.statusCode = 400;
+  throw err;
+}
+
+function parseSingleByteRange(rangeHeader, totalSize) {
+  const raw = String(rangeHeader || '').trim();
+  if (!raw) return null;
+  if (!/^bytes=/i.test(raw) || raw.includes(',')) {
+    return { unsatisfiable: true };
+  }
+  const spec = raw.slice(6).trim();
+  const match = spec.match(/^(\d*)-(\d*)$/);
+  if (!match || (match[1] === '' && match[2] === '') || totalSize <= 0) {
+    return { unsatisfiable: true };
+  }
+  let start;
+  let end;
+  if (match[1] === '') {
+    // Suffix byte range: bytes=-N
+    const suffixLen = Number.parseInt(match[2], 10);
+    if (!Number.isFinite(suffixLen) || suffixLen <= 0) {
+      return { unsatisfiable: true };
+    }
+    start = Math.max(0, totalSize - suffixLen);
+    end = totalSize - 1;
+  } else {
+    start = Number.parseInt(match[1], 10);
+    end = match[2] === '' ? totalSize - 1 : Number.parseInt(match[2], 10);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= totalSize || end < start) {
+      return { unsatisfiable: true };
+    }
+    end = Math.min(end, totalSize - 1);
+  }
+  return { unsatisfiable: false, start, end };
 }
 
 function decodeAttachmentBase64(dataBase64) {
@@ -224,7 +342,7 @@ function parseMultipartAttachment(rawBuf, contentType) {
   }
 
   if (!filePart || !filePart.buffer || filePart.buffer.length === 0) {
-    const err = new Error('上传图片内容不能为空');
+    const err = new Error('上传文件内容不能为空');
     err.statusCode = 400;
     throw err;
   }
@@ -675,9 +793,10 @@ export async function handlePersonalRoutes(ctx) {
     let buffer;
     let mimeType;
     let ext;
+    let mediaKind = 'image';
 
     if (/^multipart\/form-data\b/i.test(contentType)) {
-      const rawBuf = await readRawBody(req, MAX_ATTACHMENT_BYTES + 256 * 1024);
+      const rawBuf = await readRawBody(req, MAX_VIDEO_ATTACHMENT_BYTES + 1024 * 1024);
       const { fields, file } = parseMultipartAttachment(rawBuf, contentType);
       mod = String(fields.module || url.searchParams.get('module') || '').trim();
       if (mod !== 'notes' && mod !== 'ledger') {
@@ -686,11 +805,14 @@ export async function handlePersonalRoutes(ctx) {
       if (mod === 'ledger' && !requireLedgerUnlocked(ctx)) {
         return true;
       }
-      const detected = detectPersonalAttachmentImage(file.buffer);
+      rawFilename = fields.filename || file.filename || '';
+      const detected = detectPersonalAttachmentMedia(file.buffer, rawFilename, {
+        allowVideo: mod === 'notes',
+      });
       buffer = file.buffer;
       mimeType = detected.mimeType;
       ext = detected.ext;
-      rawFilename = fields.filename || file.filename || '';
+      mediaKind = detected.kind || 'image';
     } else {
       const body = await readJsonBody(req, MAX_ATTACHMENT_JSON_BYTES);
       mod = String(body.module || '').trim();
@@ -704,12 +826,13 @@ export async function handlePersonalRoutes(ctx) {
       buffer = decoded.buffer;
       mimeType = decoded.mimeType;
       ext = decoded.ext;
+      mediaKind = decoded.kind || 'image';
       rawFilename = body.filename || '';
     }
 
     const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
     const id = generateId('patt');
-    const filename = sanitizeFilename(rawFilename, ext);
+    const filename = sanitizeFilename(rawFilename, ext, mediaKind);
 
     const rootDir = getAttachmentsRoot(config);
     const modDir = path.join(rootDir, mod);
@@ -770,27 +893,82 @@ export async function handlePersonalRoutes(ctx) {
       return sendError(res, 403, 'Forbidden attachment path');
     }
 
+    let stat;
+    try {
+      stat = fs.statSync(realTarget);
+    } catch {
+      return sendError(res, 404, '附件文件不存在');
+    }
+    const totalSize = stat.size;
     const etag = `"${String(att.sha256 || att.id).slice(0, 16)}"`;
     const headers = {
       ...SECURITY_HEADERS,
       'Content-Security-Policy': API_CSP,
       'Content-Type': att.mimeType,
+      'Accept-Ranges': 'bytes',
       'Cache-Control': 'private, max-age=300',
       ETag: etag,
     };
-    if (req.headers['if-none-match'] === etag) {
+
+    const rawRange = req.headers.range;
+    if (!rawRange && req.headers['if-none-match'] === etag) {
       res.writeHead(304, headers);
       res.end();
       return true;
     }
 
-    const data = fs.readFileSync(realTarget);
-    res.writeHead(200, { ...headers, 'Content-Length': data.length });
+    if (rawRange) {
+      const parsedRange = parseSingleByteRange(rawRange, totalSize);
+      if (!parsedRange || parsedRange.unsatisfiable) {
+        res.writeHead(416, {
+          ...headers,
+          'Content-Range': `bytes */${totalSize}`,
+          'Content-Length': 0,
+        });
+        res.end();
+        return true;
+      }
+      const { start, end } = parsedRange;
+      const chunkLength = end - start + 1;
+      res.writeHead(206, {
+        ...headers,
+        'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+        'Content-Length': chunkLength,
+      });
+      if (method === 'HEAD') {
+        res.end();
+        return true;
+      }
+      const stream = fs.createReadStream(realTarget, { start, end });
+      stream.on('error', () => {
+        if (!res.headersSent) {
+          res.writeHead(500);
+        }
+        res.destroy();
+      });
+      res.on('close', () => {
+        if (!stream.destroyed) stream.destroy();
+      });
+      stream.pipe(res);
+      return true;
+    }
+
+    res.writeHead(200, { ...headers, 'Content-Length': totalSize });
     if (method === 'HEAD') {
       res.end();
-    } else {
-      res.end(data);
+      return true;
     }
+    const stream = fs.createReadStream(realTarget);
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.writeHead(500);
+      }
+      res.destroy();
+    });
+    res.on('close', () => {
+      if (!stream.destroyed) stream.destroy();
+    });
+    stream.pipe(res);
     return true;
   }
 

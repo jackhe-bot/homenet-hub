@@ -1069,3 +1069,156 @@ test('Migration script migrate-xiaozhan-to-homenet.py: dry-run, user filtering, 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+function buildMultipartForm(fields = {}, file = null) {
+  const boundary = '----HomeNetVideoTestBoundary987654';
+  const parts = [];
+  for (const [k, v] of Object.entries(fields)) {
+    parts.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${String(v)}\r\n`,
+        'utf8'
+      )
+    );
+  }
+  if (file) {
+    parts.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${file.field || 'file'}"; filename="${file.filename}"\r\nContent-Type: ${file.contentType || 'application/octet-stream'}\r\n\r\n`,
+        'utf8'
+      )
+    );
+    parts.push(file.buffer);
+    parts.push(Buffer.from('\r\n', 'utf8'));
+  }
+  parts.push(Buffer.from(`--${boundary}--\r\n`, 'utf8'));
+  return {
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    body: Buffer.concat(parts),
+  };
+}
+
+test('Personal Notes Video Attachments: CSP media-src, MP4/MOV/WebM/OGG magic check, forged rejection & HTTP Range 206 streaming', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'homenet-personal-video-'));
+  const app = createTestApp(dir);
+  const { port } = await app.start();
+
+  try {
+    const cookie = await loginSession(port);
+    const headers = { Cookie: cookie };
+
+    // 1) HTML CSP MUST include media-src 'self' blob:
+    const homeRes = await sendHttp(port, { path: '/', headers });
+    assert.equal(homeRes.status, 200);
+    assert.match(String(homeRes.headers['content-security-policy'] || ''), /media-src 'self' blob:/);
+
+    // 2) Multipart upload valid MP4 (ftypisom magic + payload) -> 201, mimeType === 'video/mp4'
+    const mp4Buf = Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x18]),
+      Buffer.from('ftypisom', 'ascii'),
+      Buffer.from([0x00, 0x00, 0x02, 0x00]),
+      Buffer.from('isomiso2mp41', 'ascii'),
+      Buffer.from('0123456789ABCDEF-video-payload-data', 'ascii'),
+    ]);
+    const mp4Form = buildMultipartForm(
+      { module: 'notes' },
+      { filename: 'clip.mp4', contentType: 'video/mp4', buffer: mp4Buf }
+    );
+    const mp4Upload = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/personal/attachments',
+      headers: { ...headers, 'Content-Type': mp4Form.contentType },
+      body: mp4Form.body,
+    });
+    assert.equal(mp4Upload.status, 201);
+    assert.equal(mp4Upload.json.ok, true);
+    assert.equal(mp4Upload.json.attachment.mimeType, 'video/mp4');
+    assert.equal(mp4Upload.json.attachment.sizeBytes, mp4Buf.length);
+    const mp4Url = mp4Upload.json.attachment.url;
+
+    // 3) Quick check MOV (ftypqt  ), WebM (1A 45 DF A3), OGG (OggS)
+    const movBuf = Buffer.concat([Buffer.from([0x00, 0x00, 0x00, 0x14]), Buffer.from('ftypqt  ', 'ascii'), Buffer.alloc(16)]);
+    const movForm = buildMultipartForm({ module: 'notes' }, { filename: 'iphone.mov', buffer: movBuf });
+    const movUpload = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/personal/attachments',
+      headers: { ...headers, 'Content-Type': movForm.contentType },
+      body: movForm.body,
+    });
+    assert.equal(movUpload.status, 201);
+    assert.equal(movUpload.json.attachment.mimeType, 'video/quicktime');
+
+    const webmBuf = Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.from('webm-data', 'ascii')]);
+    const webmForm = buildMultipartForm({ module: 'notes' }, { filename: 'screen.webm', buffer: webmBuf });
+    const webmUpload = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/personal/attachments',
+      headers: { ...headers, 'Content-Type': webmForm.contentType },
+      body: webmForm.body,
+    });
+    assert.equal(webmUpload.status, 201);
+    assert.equal(webmUpload.json.attachment.mimeType, 'video/webm');
+
+    const oggBuf = Buffer.concat([Buffer.from('OggS', 'ascii'), Buffer.from('theora-stream', 'ascii')]);
+    const oggForm = buildMultipartForm({ module: 'notes' }, { filename: 'clip.ogv', buffer: oggBuf });
+    const oggUpload = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/personal/attachments',
+      headers: { ...headers, 'Content-Type': oggForm.contentType },
+      body: oggForm.body,
+    });
+    assert.equal(oggUpload.status, 201);
+    assert.equal(oggUpload.json.attachment.mimeType, 'video/ogg');
+
+    // 4) Reject forged non-video bytes disguised as .mp4 -> 400
+    const forgedForm = buildMultipartForm(
+      { module: 'notes' },
+      { filename: 'fake.mp4', contentType: 'video/mp4', buffer: Buffer.from('<html>not a video</html>', 'utf8') }
+    );
+    const forgedRes = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/personal/attachments',
+      headers: { ...headers, 'Content-Type': forgedForm.contentType },
+      body: forgedForm.body,
+    });
+    assert.equal(forgedRes.status, 400);
+
+    // 5) Full GET returns 200 + Accept-Ranges: bytes + full exact buffer
+    const fullGet = await sendHttp(port, { path: mp4Url, headers });
+    assert.equal(fullGet.status, 200);
+    assert.equal(fullGet.headers['accept-ranges'], 'bytes');
+    assert.equal(fullGet.headers['content-type'], 'video/mp4');
+    assert.equal(Number(fullGet.headers['content-length']), mp4Buf.length);
+    assert.deepEqual(fullGet.buf, mp4Buf);
+
+    // 6) HEAD returns 200 + Accept-Ranges: bytes + Content-Length + empty body
+    const headRes = await sendHttp(port, { method: 'HEAD', path: mp4Url, headers });
+    assert.equal(headRes.status, 200);
+    assert.equal(headRes.headers['accept-ranges'], 'bytes');
+    assert.equal(Number(headRes.headers['content-length']), mp4Buf.length);
+    assert.equal(headRes.buf.length, 0);
+
+    // 7) Range: bytes=0-15 -> 206 Partial Content + Content-Range + exact 16 bytes
+    const rangeRes = await sendHttp(port, {
+      path: mp4Url,
+      headers: { ...headers, Range: 'bytes=0-15' },
+    });
+    assert.equal(rangeRes.status, 206);
+    assert.equal(rangeRes.headers['accept-ranges'], 'bytes');
+    assert.equal(rangeRes.headers['content-range'], `bytes 0-15/${mp4Buf.length}`);
+    assert.equal(Number(rangeRes.headers['content-length']), 16);
+    assert.equal(rangeRes.buf.length, 16);
+    assert.deepEqual(rangeRes.buf, mp4Buf.subarray(0, 16));
+
+    // 8) Out-of-bounds Range -> 416 Range Not Satisfiable + Content-Range: bytes */total
+    const badRangeRes = await sendHttp(port, {
+      path: mp4Url,
+      headers: { ...headers, Range: 'bytes=9999-10050' },
+    });
+    assert.equal(badRangeRes.status, 416);
+    assert.equal(badRangeRes.headers['content-range'], `bytes */${mp4Buf.length}`);
+  } finally {
+    await app.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
