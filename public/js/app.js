@@ -45,7 +45,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261205v13';
+} from './views/agent-chat.js?v=20261205v16';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v9';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
@@ -255,7 +255,7 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 
 const VIEW_LOADERS = {
   home: () => import('./views/home.js?v=20261205v14'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261205v13'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261205v16'),
   'agent-schedules': () => import('./views/agent-schedules.js?v=20261205v13'),
   'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261205v13'),
   'agent-usage': () => import('./views/agent-usage.js?v=20261205v13'),
@@ -321,6 +321,10 @@ let adSending = false;
 let adForceSpawn = false;
 let adImeComposing = false;
 let adPollTimer = null;
+let adDeltaRafId = null;
+let adRefreshDebounceTimer = null;
+let adHistoryFetching = false;
+let adHistoryRefetchQueued = null;
 let adInputText = '';
 let adRoles = [];
 let adMessages = [];
@@ -1284,6 +1288,14 @@ async function ensureAssistantBootstrap() {
 
 async function fetchAssistantHistory({ silent = false, scrollBottom = false } = {}) {
   if (!store.get().authenticated) return;
+  if (adHistoryFetching) {
+    adHistoryRefetchQueued = {
+      silent: adHistoryRefetchQueued ? adHistoryRefetchQueued.silent && silent : silent,
+      scrollBottom: Boolean(adHistoryRefetchQueued?.scrollBottom || scrollBottom),
+    };
+    return;
+  }
+  adHistoryFetching = true;
   if (!silent) {
     adLoadingHistory = true;
     renderAssistantDrawerStream();
@@ -1316,6 +1328,13 @@ async function fetchAssistantHistory({ silent = false, scrollBottom = false } = 
       renderAssistantDrawerStream();
       toast(err?.message || '读取主助理对话历史失败', 'warn');
     }
+  } finally {
+    adHistoryFetching = false;
+    if (adHistoryRefetchQueued && store.get().authenticated) {
+      const nextOpts = adHistoryRefetchQueued;
+      adHistoryRefetchQueued = null;
+      await fetchAssistantHistory(nextOpts);
+    }
   }
 }
 
@@ -1328,7 +1347,13 @@ function scheduleAssistantPoll() {
       m.status === 'running' ||
       Number(m.spawnedChannel?.runningCount || 0) > 0
   );
-  const delay = hasLiveWork ? 1500 : 8000;
+  const delay = agentChatSseConnected
+    ? hasLiveWork
+      ? 15000
+      : 45000
+    : hasLiveWork
+      ? 1500
+      : 8000;
   adPollTimer = setTimeout(async () => {
     if (!adOpen) return;
     await fetchAssistantHistory({ silent: true, scrollBottom: false });
@@ -2044,6 +2069,14 @@ function closeAssistantDrawer() {
   adOpen = false;
   adEditingSpawnCardKey = '';
   stopAssistantPolling();
+  if (adRefreshDebounceTimer) {
+    clearTimeout(adRefreshDebounceTimer);
+    adRefreshDebounceTimer = null;
+  }
+  if (adDeltaRafId !== null) {
+    cancelAnimationFrame(adDeltaRafId);
+    adDeltaRafId = null;
+  }
   const drawer = document.getElementById('aiAssistantDrawer');
   if (drawer) {
     drawer.classList.remove('open', 'is-open');
@@ -2411,6 +2444,8 @@ async function handleLogout() {
   } catch {
     // ignore logout error
   }
+  stopAgentChatSse();
+  stopUnreadRoomsPoll();
   stopAssistantPolling();
   closeAssistantDrawer();
   adMessages = [];
@@ -3415,6 +3450,8 @@ async function bootstrap() {
 
   const state = store.get();
   if (!state.authenticated || state.setupRequired) {
+    stopAgentChatSse();
+    stopUnreadRoomsPoll();
     shellMounted = false;
     renderedViewKey = null;
     runCleanup(currentCleanup);
@@ -3477,10 +3514,253 @@ async function bootstrap() {
   }
   refreshAiSummaryQuietly();
   startUnreadRoomsPoll();
+  startAgentChatSse();
 }
 
+/* ============================================================================
+ * Shared Agent Chat SSE Manager (`/api/agent-chat/events`)
+ * ============================================================================ */
+const AGENT_CHAT_SSE_DOMAIN_EVENTS = [
+  'message_created',
+  'message_updated',
+  'message_delta',
+  'message_deleted',
+  'room_updated',
+  'rooms_changed',
+  'todos_updated',
+];
+
+let agentChatSse = null;
+let agentChatSseConnected = false;
+let agentChatSseReconnectTimer = null;
+let agentChatSseRetryAttempt = 0;
 let unreadRoomsPollTimer = null;
+let unreadRoomsDebounceTimer = null;
 let unreadRoomsFetching = false;
+
+window.__kuroAgentChatSseConnected = false;
+
+function isAgentChatSseConnected() {
+  return Boolean(agentChatSseConnected);
+}
+
+function setAgentChatSseConnected(next) {
+  const normalized = Boolean(next);
+  window.__kuroAgentChatSseConnected = normalized;
+  if (agentChatSseConnected === normalized) return;
+  agentChatSseConnected = normalized;
+  window.dispatchEvent(
+    new CustomEvent('homenet:sse-state', {
+      detail: { connected: agentChatSseConnected },
+    })
+  );
+  if (store.get().authenticated) {
+    scheduleUnreadRoomsPoll();
+    if (adOpen) {
+      scheduleAssistantPoll();
+    }
+  }
+}
+
+function scheduleDebouncedUnreadRefresh() {
+  if (!store.get().authenticated) return;
+  if (unreadRoomsDebounceTimer) {
+    clearTimeout(unreadRoomsDebounceTimer);
+  }
+  unreadRoomsDebounceTimer = setTimeout(() => {
+    unreadRoomsDebounceTimer = null;
+    if (store.get().authenticated && document.visibilityState === 'visible') {
+      refreshUnreadRoomsSummary();
+    }
+  }, 300);
+}
+
+function scheduleDebouncedAssistantHistoryRefresh() {
+  if (!adOpen || !store.get().authenticated) return;
+  if (adRefreshDebounceTimer) {
+    clearTimeout(adRefreshDebounceTimer);
+  }
+  adRefreshDebounceTimer = setTimeout(async () => {
+    adRefreshDebounceTimer = null;
+    if (!adOpen || !store.get().authenticated) return;
+    await fetchAssistantHistory({ silent: true, scrollBottom: false });
+    if (adOpen) scheduleAssistantPoll();
+  }, 120);
+}
+
+function handleAppSseEvent(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  const evType = payload.type || '';
+
+  // 1. Sidebar unread counts (skip message_delta to avoid spamming /rooms during token streaming)
+  if (
+    evType === 'rooms_changed' ||
+    evType === 'room_updated' ||
+    evType === 'message_created' ||
+    evType === 'message_updated'
+  ) {
+    scheduleDebouncedUnreadRefresh();
+  }
+
+  // 2. Floating Assistant Drawer (`#aiAssistantDrawer` for ASSISTANT_ROOM_ID)
+  if (adOpen && payload.roomId === ASSISTANT_ROOM_ID) {
+    if (evType === 'message_delta' && payload.messageId) {
+      const target = adMessages.find((m) => m.id === payload.messageId);
+      if (target && (target.status === 'queued' || target.status === 'running')) {
+        if (typeof payload.content === 'string') target.content = payload.content;
+        if (typeof payload.thinkingText === 'string') target.thinkingText = payload.thinkingText;
+        if (Array.isArray(payload.traces)) target.traces = payload.traces;
+        target.status = 'running';
+        if (payload.at) target.updatedAt = payload.at;
+        if (!adEditingSpawnCardKey && !adImeComposing && adDeltaRafId === null) {
+          adDeltaRafId = requestAnimationFrame(() => {
+            adDeltaRafId = null;
+            if (!adOpen || adEditingSpawnCardKey || adImeComposing) return;
+            renderAssistantDrawerStream({ stickIfNearBottom: true });
+          });
+        }
+      } else if (!target && !adSending) {
+        scheduleDebouncedAssistantHistoryRefresh();
+      }
+    } else if (
+      evType === 'message_created' ||
+      evType === 'message_updated' ||
+      evType === 'message_deleted'
+    ) {
+      scheduleDebouncedAssistantHistoryRefresh();
+    }
+  }
+}
+
+function scheduleAgentChatSseReconnect() {
+  if (agentChatSseReconnectTimer) {
+    clearTimeout(agentChatSseReconnectTimer);
+    agentChatSseReconnectTimer = null;
+  }
+  if (!store.get().authenticated) return;
+  const delay = Math.min(20000, 2000 * Math.pow(2, agentChatSseRetryAttempt));
+  agentChatSseRetryAttempt = Math.min(agentChatSseRetryAttempt + 1, 6);
+  agentChatSseReconnectTimer = setTimeout(() => {
+    agentChatSseReconnectTimer = null;
+    if (store.get().authenticated) {
+      startAgentChatSse();
+    }
+  }, delay);
+}
+
+function stopAgentChatSse() {
+  if (agentChatSseReconnectTimer) {
+    clearTimeout(agentChatSseReconnectTimer);
+    agentChatSseReconnectTimer = null;
+  }
+  if (unreadRoomsDebounceTimer) {
+    clearTimeout(unreadRoomsDebounceTimer);
+    unreadRoomsDebounceTimer = null;
+  }
+  if (adRefreshDebounceTimer) {
+    clearTimeout(adRefreshDebounceTimer);
+    adRefreshDebounceTimer = null;
+  }
+  if (adDeltaRafId !== null) {
+    cancelAnimationFrame(adDeltaRafId);
+    adDeltaRafId = null;
+  }
+  agentChatSseRetryAttempt = 0;
+  if (agentChatSse) {
+    try {
+      agentChatSse.close();
+    } catch {
+      // ignore close error
+    }
+    agentChatSse = null;
+  }
+  setAgentChatSseConnected(false);
+}
+
+function startAgentChatSse({ force = false } = {}) {
+  if (!store.get().authenticated || typeof EventSource !== 'function') return;
+  if (!force && agentChatSse && agentChatSse.readyState !== EventSource.CLOSED) {
+    return;
+  }
+  if (agentChatSseReconnectTimer) {
+    clearTimeout(agentChatSseReconnectTimer);
+    agentChatSseReconnectTimer = null;
+  }
+  if (agentChatSse) {
+    try {
+      agentChatSse.close();
+    } catch {
+      // ignore close error
+    }
+    agentChatSse = null;
+  }
+
+  let es = null;
+  try {
+    es = new EventSource('/api/agent-chat/events');
+  } catch {
+    setAgentChatSseConnected(false);
+    scheduleAgentChatSseReconnect();
+    return;
+  }
+  agentChatSse = es;
+
+  es.onopen = () => {
+    if (agentChatSse !== es) return;
+    agentChatSseRetryAttempt = 0;
+    setAgentChatSseConnected(true);
+  };
+
+  es.onerror = () => {
+    if (agentChatSse !== es) return;
+    if (es.readyState !== EventSource.OPEN) {
+      setAgentChatSseConnected(false);
+    }
+    if (es.readyState === EventSource.CLOSED) {
+      try {
+        es.close();
+      } catch {
+        // ignore
+      }
+      agentChatSse = null;
+      if (store.get().authenticated) {
+        scheduleAgentChatSseReconnect();
+      }
+    }
+  };
+
+  es.addEventListener('ready', (ev) => {
+    if (agentChatSse !== es) return;
+    agentChatSseRetryAttempt = 0;
+    setAgentChatSseConnected(true);
+    let payload = { type: 'ready', connected: true };
+    try {
+      const parsed = JSON.parse(ev.data || '{}');
+      if (parsed && typeof parsed === 'object') {
+        payload = { type: 'ready', ...parsed };
+      }
+    } catch {
+      // ignore malformed payload
+    }
+    window.dispatchEvent(new CustomEvent('homenet:sse-event', { detail: payload }));
+  });
+
+  for (const eventName of AGENT_CHAT_SSE_DOMAIN_EVENTS) {
+    es.addEventListener(eventName, (ev) => {
+      if (agentChatSse !== es) return;
+      let payload = null;
+      try {
+        payload = JSON.parse(ev.data || '{}');
+      } catch {
+        return;
+      }
+      if (!payload || typeof payload !== 'object') return;
+      if (!payload.type) payload.type = eventName;
+      handleAppSseEvent(payload);
+      window.dispatchEvent(new CustomEvent('homenet:sse-event', { detail: payload }));
+    });
+  }
+}
 
 async function refreshUnreadRoomsSummary() {
   const cur = store.get();
@@ -3517,23 +3797,44 @@ async function refreshUnreadRoomsSummary() {
 
 function stopUnreadRoomsPoll() {
   if (unreadRoomsPollTimer) {
-    clearInterval(unreadRoomsPollTimer);
+    clearTimeout(unreadRoomsPollTimer);
     unreadRoomsPollTimer = null;
   }
+  if (unreadRoomsDebounceTimer) {
+    clearTimeout(unreadRoomsDebounceTimer);
+    unreadRoomsDebounceTimer = null;
+  }
+}
+
+function scheduleUnreadRoomsPoll() {
+  if (unreadRoomsPollTimer) {
+    clearTimeout(unreadRoomsPollTimer);
+    unreadRoomsPollTimer = null;
+  }
+  if (!store.get().authenticated) return;
+  const delay = agentChatSseConnected ? 45000 : 10000;
+  unreadRoomsPollTimer = setTimeout(async () => {
+    unreadRoomsPollTimer = null;
+    if (!store.get().authenticated) return;
+    if (document.visibilityState === 'visible') {
+      await refreshUnreadRoomsSummary();
+    }
+    scheduleUnreadRoomsPoll();
+  }, delay);
 }
 
 function startUnreadRoomsPoll() {
   stopUnreadRoomsPoll();
   refreshUnreadRoomsSummary();
-  unreadRoomsPollTimer = setInterval(() => {
-    if (document.visibilityState === 'visible' && store.get().authenticated) {
-      refreshUnreadRoomsSummary();
-    }
-  }, 10000);
+  scheduleUnreadRoomsPoll();
 }
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && store.get().authenticated) {
+    if (!isAgentChatSseConnected()) {
+      agentChatSseRetryAttempt = 0;
+      startAgentChatSse({ force: true });
+    }
     refreshUnreadRoomsSummary();
   }
 });
@@ -3646,6 +3947,7 @@ window.addEventListener('homenet:unauthorized', (e) => {
   if (!store.get().authenticated || unauthHandling) return;
   unauthHandling = true;
   toast('登录会话已失效，请重新验证身份', 'warn');
+  stopAgentChatSse();
   stopUnreadRoomsPoll();
   stopAssistantPolling();
   closeAssistantDrawer();

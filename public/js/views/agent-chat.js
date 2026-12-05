@@ -1403,6 +1403,12 @@ export function renderSpawnedChannelCardHtml(
 export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let destroyed = false;
   let pollTimer = null;
+  let sseConnected = Boolean(window.__kuroAgentChatSseConnected);
+  let sseRefetchTimer = null;
+  let sseDeltaRafId = null;
+  let fetchingRoomMsgs = false;
+  let refetchRoomMsgsQueued = null;
+  let roomMsgsInflightPromise = null;
 
   const pageMode = ['chat', 'schedules', 'usage', 'settings'].includes(options?.mode)
     ? options.mode
@@ -1815,6 +1821,26 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   }
 
+  function clearSsePendingTimers() {
+    if (sseRefetchTimer) {
+      clearTimeout(sseRefetchTimer);
+      sseRefetchTimer = null;
+    }
+    if (sseDeltaRafId !== null) {
+      cancelAnimationFrame(sseDeltaRafId);
+      sseDeltaRafId = null;
+    }
+  }
+
+  function hasSilentStreamRenderBlocker() {
+    const activeEl = document.activeElement;
+    const streamElNow = hostEl.querySelector('#acStream');
+    const hasOpenSelectInStream =
+      Boolean(document.querySelector('.unified-select-menu')) ||
+      Boolean(activeEl && streamElNow && streamElNow.contains(activeEl) && activeEl.tagName === 'SELECT');
+    return hasOpenSelectInStream || Boolean(editingHeaderRoomId) || Boolean(editingSpawnCardKey);
+  }
+
   function broadcastChannelsSync(source = 'agent-chat') {
     if (ctx?.store) {
       ctx.store.set({
@@ -1967,7 +1993,17 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           m.status === 'running' ||
           Number(m.spawnedChannel?.runningCount || 0) > 0
       );
-    const delay = document.hidden ? 12000 : hasActive ? 1800 : 8000;
+    const delay = sseConnected
+      ? document.hidden
+        ? 60000
+        : hasActive
+          ? 15000
+          : 45000
+      : document.hidden
+        ? 12000
+        : hasActive
+          ? 1800
+          : 8000;
     pollTimer = setTimeout(async () => {
       if (destroyed) return;
       await fetchRoomMessages({ silent: true, scrollBottom: false });
@@ -2013,6 +2049,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     // Optimistically zero unread badge on target room immediately
     rooms = rooms.map((r) => (r.id === targetRoomId ? { ...r, unreadCount: 0 } : r));
     if (changed) {
+      clearSsePendingTimers();
       replyToMessages = [];
       editingHeaderRoomId = '';
       editingHeaderDraftName = '';
@@ -2179,114 +2216,138 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   }
 
   async function fetchRoomMessages({ silent = false, scrollBottom = false, markRead = null } = {}) {
-    if (!activeRoomId) return;
+    if (!activeRoomId || destroyed) return;
+    if (fetchingRoomMsgs) {
+      refetchRoomMsgsQueued = {
+        silent: refetchRoomMsgsQueued ? refetchRoomMsgsQueued.silent && silent : silent,
+        scrollBottom: Boolean(refetchRoomMsgsQueued?.scrollBottom || scrollBottom),
+        markRead:
+          markRead !== null
+            ? Boolean(markRead)
+            : refetchRoomMsgsQueued?.markRead !== undefined
+              ? refetchRoomMsgsQueued.markRead
+              : null,
+      };
+      return roomMsgsInflightPromise || undefined;
+    }
+
+    const reqRoomId = activeRoomId;
     const isVisibleActive = pageMode === 'chat' && document.visibilityState === 'visible';
     const shouldMarkRead = markRead !== null ? Boolean(markRead) : isVisibleActive && !silent;
-    try {
-      const qs = shouldMarkRead ? '?markRead=1' : '';
-      const data = await apiGet(`/api/agent-chat/rooms/${encodeURIComponent(activeRoomId)}/messages${qs}`);
-      if (destroyed) return;
-      const nextMsgs = Array.isArray(data.messages) ? data.messages : [];
-      const prevCount = messages.length;
-      const prevRunningIds = new Set(
-        messages
-          .filter((m) => m.senderType === 'agent' && (m.status === 'queued' || m.status === 'running'))
-          .map((m) => m.id)
-      );
-      const finishedAgentReply = nextMsgs.some(
-        (m) =>
-          m.senderType === 'agent' &&
-          m.status !== 'queued' &&
-          m.status !== 'running' &&
-          (prevRunningIds.has(m.id) || (prevCount > 0 && !messages.some((pm) => pm.id === m.id)))
-      );
-      const roomHadUnread = Number(data.room?.unreadCount || 0) > 0;
-      const autoMarkNow = isVisibleActive && !shouldMarkRead && (finishedAgentReply || nextMsgs.length > prevCount || roomHadUnread);
-      if (data.room) {
-        const idx = rooms.findIndex((r) => r.id === data.room.id);
-        const computedRunning = nextMsgs.filter(
-          (m) => m.senderType === 'agent' && (m.status === 'queued' || m.status === 'running')
-        ).length;
-        const computedPending = nextMsgs.filter(
+    fetchingRoomMsgs = true;
+
+    const runPromise = (async () => {
+      try {
+        const qs = shouldMarkRead ? '?markRead=1' : '';
+        const data = await apiGet(`/api/agent-chat/rooms/${encodeURIComponent(reqRoomId)}/messages${qs}`);
+        if (destroyed || reqRoomId !== activeRoomId) return;
+        const nextMsgs = Array.isArray(data.messages) ? data.messages : [];
+        const prevCount = messages.length;
+        const prevRunningIds = new Set(
+          messages
+            .filter((m) => m.senderType === 'agent' && (m.status === 'queued' || m.status === 'running'))
+            .map((m) => m.id)
+        );
+        const finishedAgentReply = nextMsgs.some(
           (m) =>
             m.senderType === 'agent' &&
-            (m.status === 'approval_required' || m.approval?.state === 'pending')
-        ).length;
-        const mergedRoom = normalizeRoomContract({
-          ...(idx >= 0 ? rooms[idx] : {}),
-          ...data.room,
-          runningCount: data.room.runningCount ?? computedRunning,
-          pendingApprovalCount: data.room.pendingApprovalCount ?? computedPending,
-          unreadCount: shouldMarkRead || autoMarkNow ? 0 : Number(data.room.unreadCount ?? 0),
-        });
-        if (idx >= 0 && mergedRoom) rooms[idx] = mergedRoom;
-      }
-      if (autoMarkNow) {
-        markRoomRead(activeRoomId);
-      }
-      messages = nextMsgs;
-      activeSubagents = Array.isArray(data.activeSubagents) ? data.activeSubagents : [];
-      contextStats = data.contextStats || null;
-      artifacts = Array.isArray(data.artifacts) ? data.artifacts : [];
-      if (Array.isArray(data.todos)) {
-        roomTodos = data.todos;
-      } else if (!silent) {
-        apiGet(`/api/agent-chat/rooms/${encodeURIComponent(activeRoomId)}/todos`)
-          .then((tRes) => {
-            if (!destroyed && Array.isArray(tRes?.todos)) {
-              roomTodos = tRes.todos;
-              if (pageMode === 'chat' && rightTab === 'tasks') render({ preserveFocus: true });
-            }
-          })
-          .catch(() => {});
-      }
-      if (!silent || rightTab === 'artifacts') {
-        fetchRoomArtifacts(activeRoomId);
-      }
-      syncRoomsFromSpawnedMessages(nextMsgs);
-      broadcastChannelsSync('agent-chat');
-      updateSidebarBadge();
+            m.status !== 'queued' &&
+            m.status !== 'running' &&
+            (prevRunningIds.has(m.id) || (prevCount > 0 && !messages.some((pm) => pm.id === m.id)))
+        );
+        const roomHadUnread = Number(data.room?.unreadCount || 0) > 0;
+        const autoMarkNow = isVisibleActive && !shouldMarkRead && (finishedAgentReply || nextMsgs.length > prevCount || roomHadUnread);
+        if (data.room) {
+          const idx = rooms.findIndex((r) => r.id === data.room.id);
+          const computedRunning = nextMsgs.filter(
+            (m) => m.senderType === 'agent' && (m.status === 'queued' || m.status === 'running')
+          ).length;
+          const computedPending = nextMsgs.filter(
+            (m) =>
+              m.senderType === 'agent' &&
+              (m.status === 'approval_required' || m.approval?.state === 'pending')
+          ).length;
+          const mergedRoom = normalizeRoomContract({
+            ...(idx >= 0 ? rooms[idx] : {}),
+            ...data.room,
+            runningCount: data.room.runningCount ?? computedRunning,
+            pendingApprovalCount: data.room.pendingApprovalCount ?? computedPending,
+            unreadCount: shouldMarkRead || autoMarkNow ? 0 : Number(data.room.unreadCount ?? 0),
+          });
+          if (idx >= 0 && mergedRoom) rooms[idx] = mergedRoom;
+        }
+        if (autoMarkNow) {
+          markRoomRead(activeRoomId);
+        }
+        messages = nextMsgs;
+        activeSubagents = Array.isArray(data.activeSubagents) ? data.activeSubagents : [];
+        contextStats = data.contextStats || null;
+        artifacts = Array.isArray(data.artifacts) ? data.artifacts : [];
+        if (Array.isArray(data.todos)) {
+          roomTodos = data.todos;
+        } else if (!silent) {
+          apiGet(`/api/agent-chat/rooms/${encodeURIComponent(activeRoomId)}/todos`)
+            .then((tRes) => {
+              if (!destroyed && reqRoomId === activeRoomId && Array.isArray(tRes?.todos)) {
+                roomTodos = tRes.todos;
+                if (pageMode === 'chat' && rightTab === 'tasks') render({ preserveFocus: true });
+              }
+            })
+            .catch(() => {});
+        }
+        if (!silent || rightTab === 'artifacts') {
+          fetchRoomArtifacts(activeRoomId);
+        }
+        syncRoomsFromSpawnedMessages(nextMsgs);
+        broadcastChannelsSync('agent-chat');
+        updateSidebarBadge();
 
-      // Mode guard: only render chat stream when in chat mode
-      if (pageMode !== 'chat') return;
+        // Mode guard: only render chat stream when in chat mode
+        if (pageMode !== 'chat') return;
 
-      // Silent poll guard: never clobber open dropdowns/inline rename inside stream,
-      // while allowing smooth in-place stream updates even when user's cursor is in #acComposer!
-      if (silent) {
-        const activeEl = document.activeElement;
-        const streamElNow = hostEl.querySelector('#acStream');
-        const hasOpenSelectInStream =
-          Boolean(document.querySelector('.unified-select-menu')) ||
-          Boolean(activeEl && streamElNow && streamElNow.contains(activeEl) && activeEl.tagName === 'SELECT');
-        if (
-          hasOpenSelectInStream ||
-          Boolean(editingHeaderRoomId) ||
-          Boolean(editingSpawnCardKey)
-        ) {
+        // Silent poll guard: never clobber open dropdowns/inline rename inside stream,
+        // while allowing smooth in-place stream updates even when user's cursor is in #acComposer!
+        if (silent && hasSilentStreamRenderBlocker()) {
           return;
         }
-      }
 
-      const curStream = hostEl.querySelector('#acStream');
-      const wasNearBottom = curStream
-        ? curStream.scrollHeight - curStream.scrollTop - curStream.clientHeight <= 80
-        : true;
-      const shouldScrollBottom = scrollBottom
-        ? true
-        : silent
-          ? wasNearBottom && messages.length > prevCount
-          : messages.length > prevCount;
+        const curStream = hostEl.querySelector('#acStream');
+        const wasNearBottom = curStream
+          ? curStream.scrollHeight - curStream.scrollTop - curStream.clientHeight <= 80
+          : true;
+        const shouldScrollBottom = scrollBottom
+          ? true
+          : silent
+            ? wasNearBottom && messages.length > prevCount
+            : messages.length > prevCount;
 
-      if (curStream && lastRenderedRoomId === activeRoomId) {
-        updateChatStageInPlace({
-          scrollBottom: shouldScrollBottom,
-          stickIfNearBottom: silent && wasNearBottom,
-        });
-      } else {
-        render({ preserveFocus: silent, scrollBottom: shouldScrollBottom, stickIfNearBottom: silent && wasNearBottom });
+        if (curStream && lastRenderedRoomId === activeRoomId) {
+          updateChatStageInPlace({
+            scrollBottom: shouldScrollBottom,
+            stickIfNearBottom: silent && wasNearBottom,
+          });
+        } else {
+          render({ preserveFocus: silent, scrollBottom: shouldScrollBottom, stickIfNearBottom: silent && wasNearBottom });
+        }
+      } catch (err) {
+        if (!silent) toast(err?.message || '拉取消息失败', 'danger');
+      } finally {
+        fetchingRoomMsgs = false;
+        if (!destroyed && refetchRoomMsgsQueued) {
+          const nextOpts = refetchRoomMsgsQueued;
+          refetchRoomMsgsQueued = null;
+          await fetchRoomMessages(nextOpts);
+        }
       }
-    } catch (err) {
-      if (!silent) toast(err?.message || '拉取消息失败', 'danger');
+    })();
+
+    roomMsgsInflightPromise = runPromise;
+    try {
+      await runPromise;
+    } finally {
+      if (roomMsgsInflightPromise === runPromise) {
+        roomMsgsInflightPromise = null;
+      }
     }
   }
 
@@ -7424,6 +7485,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           m.status || '',
           m.updatedAt || '',
           String(m.content || '').length,
+          String(m.thinkingText || '').length,
           String(m.error || m.meta?.error || ''),
           m.modelUsed || m.meta?.acpModel || '',
           m.thoughtLevel || '',
@@ -14990,10 +15052,83 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   };
 
+  const scheduleSseRoomRefetch = () => {
+    if (destroyed || pageMode !== 'chat' || loading || !activeRoomId) return;
+    if (sseRefetchTimer) {
+      clearTimeout(sseRefetchTimer);
+    }
+    sseRefetchTimer = setTimeout(async () => {
+      sseRefetchTimer = null;
+      if (destroyed || pageMode !== 'chat' || loading || !activeRoomId) return;
+      await fetchRoomMessages({ silent: true, scrollBottom: false });
+      schedulePoll();
+    }, 120);
+  };
+
+  const onSseState = (e) => {
+    if (destroyed) return;
+    const nextConnected = Boolean(e?.detail?.connected);
+    const wasConnected = sseConnected;
+    sseConnected = nextConnected;
+    if (pageMode === 'chat' && !loading && !wasConnected && nextConnected && activeRoomId) {
+      fetchRoomMessages({ silent: true, scrollBottom: false });
+    }
+    schedulePoll();
+  };
+
+  const onSseEvent = (e) => {
+    if (destroyed || pageMode !== 'chat' || loading) return;
+    const ev = e?.detail;
+    if (!ev || typeof ev !== 'object') return;
+
+    if (ev.type === 'message_delta' && ev.roomId === activeRoomId && ev.messageId) {
+      const target = messages.find((m) => m.id === ev.messageId);
+      if (target && (target.status === 'queued' || target.status === 'running')) {
+        if (typeof ev.content === 'string') target.content = ev.content;
+        if (typeof ev.thinkingText === 'string') target.thinkingText = ev.thinkingText;
+        if (Array.isArray(ev.traces)) target.traces = ev.traces;
+        target.status = 'running';
+        if (ev.at) target.updatedAt = ev.at;
+        if (sseDeltaRafId === null) {
+          sseDeltaRafId = requestAnimationFrame(() => {
+            sseDeltaRafId = null;
+            if (destroyed || pageMode !== 'chat' || loading) return;
+            if (hasSilentStreamRenderBlocker()) return;
+            const curStream = hostEl.querySelector('#acStream');
+            if (curStream && lastRenderedRoomId === activeRoomId) {
+              updateChatStageInPlace({ stickIfNearBottom: true });
+            }
+          });
+        }
+      } else if (!target) {
+        scheduleSseRoomRefetch();
+      }
+      return;
+    }
+
+    if (ev.type === 'room_updated' && ev.action === 'deleted' && ev.roomId === activeRoomId) {
+      fetchBootstrap({ silent: true });
+      return;
+    }
+
+    if (
+      ev.roomId === activeRoomId &&
+      (ev.type === 'message_created' ||
+        ev.type === 'message_updated' ||
+        ev.type === 'message_deleted' ||
+        ev.type === 'todos_updated' ||
+        ev.type === 'room_updated')
+    ) {
+      scheduleSseRoomRefetch();
+    }
+  };
+
   window.addEventListener('homenet:select-channel', onSelectChannelEvent);
   window.addEventListener('homenet:open-new-channel', onOpenNewChannelEvent);
   window.addEventListener('homenet:channels-sync', onExternalChannelsSync);
   window.addEventListener('homenet:assistant-messages-updated', onAssistantMessagesUpdated);
+  window.addEventListener('homenet:sse-event', onSseEvent);
+  window.addEventListener('homenet:sse-state', onSseState);
 
   const onVisChange = () => {
     if (!destroyed && !document.hidden && pageMode === 'chat') {
@@ -15020,6 +15155,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     closeMcpAddRolePopover();
     activeMcpDrawerRedraw = null;
     stopPolling();
+    clearSsePendingTimers();
     unbindHostAvatarErr();
     if (typeof unsubStore === 'function') unsubStore();
     hostEl.removeEventListener('compositionstart', onCompStart);
@@ -15031,6 +15167,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     window.removeEventListener('homenet:open-new-channel', onOpenNewChannelEvent);
     window.removeEventListener('homenet:channels-sync', onExternalChannelsSync);
     window.removeEventListener('homenet:assistant-messages-updated', onAssistantMessagesUpdated);
+    window.removeEventListener('homenet:sse-event', onSseEvent);
+    window.removeEventListener('homenet:sse-state', onSseState);
   };
 }
 

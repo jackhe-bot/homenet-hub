@@ -1,0 +1,450 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+import { loadConfig } from '../server/config.mjs';
+import { createApp } from '../server/index.mjs';
+import { DshAdapter } from '../server/adapters/dsh.mjs';
+import { ASSISTANT_ROOM_ID } from '../server/routes/agent-chat.mjs';
+import { getAgentChatSseClientCount } from '../server/lib/agent-chat-events.mjs';
+
+function sendHttp(port, { method = 'GET', path: reqPath = '/', headers = {}, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const reqHeaders = { Connection: 'close', ...headers };
+    let payload = null;
+    if (body !== null && body !== undefined) {
+      payload = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
+      if (!reqHeaders['Content-Type'] && typeof body === 'object' && !Buffer.isBuffer(body)) {
+        reqHeaders['Content-Type'] = 'application/json';
+      }
+      reqHeaders['Content-Length'] = Buffer.byteLength(payload);
+    }
+    const req = http.request(
+      { host: '127.0.0.1', port, method, path: reqPath, headers: reqHeaders },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let json = null;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            // non-json
+          }
+          resolve({ status: res.statusCode, headers: res.headers, text, json });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (payload !== null) req.write(payload);
+    req.end();
+  });
+}
+
+async function loginSession(port, username = 'admin', password = 'TestPassword123!') {
+  const loginRes = await sendHttp(port, {
+    method: 'POST',
+    path: '/api/auth/login',
+    body: { username, password },
+  });
+  assert.equal(loginRes.status, 200);
+  const cookies = Array.isArray(loginRes.headers['set-cookie'])
+    ? loginRes.headers['set-cookie']
+    : [loginRes.headers['set-cookie']].filter(Boolean);
+  const sess = cookies.find((c) => String(c).startsWith('homenet_session='));
+  assert.ok(sess, 'expected homenet_session cookie');
+  return String(sess).split(';')[0];
+}
+
+function openSseClient(port, cookieHeader) {
+  return new Promise((resolve, reject) => {
+    const events = [];
+    const waiters = [];
+    let buffer = '';
+    let closed = false;
+
+    const notifyWaiters = () => {
+      for (let i = waiters.length - 1; i >= 0; i--) {
+        const w = waiters[i];
+        const found = events.find(w.pred);
+        if (found) {
+          clearTimeout(w.timer);
+          waiters.splice(i, 1);
+          w.resolve(found);
+        }
+      }
+    };
+
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        method: 'GET',
+        path: '/api/agent-chat/events',
+        headers: {
+          Accept: 'text/event-stream',
+          Cookie: cookieHeader,
+        },
+      },
+      (res) => {
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          buffer += chunk;
+          let idx = buffer.indexOf('\n\n');
+          while (idx >= 0) {
+            const rawBlock = buffer.slice(0, idx);
+            buffer = buffer.slice(idx + 2);
+            const lines = rawBlock.split(/\r?\n/);
+            let evName = 'message';
+            const dataLines = [];
+            for (const line of lines) {
+              if (!line || line.startsWith(':')) continue;
+              if (line.startsWith('event:')) evName = line.slice(6).trim();
+              else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+            }
+            if (dataLines.length > 0) {
+              let parsed = null;
+              try {
+                parsed = JSON.parse(dataLines.join('\n'));
+              } catch {
+                parsed = dataLines.join('\n');
+              }
+              events.push({ event: evName, data: parsed });
+              notifyWaiters();
+            }
+            idx = buffer.indexOf('\n\n');
+          }
+        });
+        res.on('end', () => {
+          closed = true;
+        });
+        res.on('close', () => {
+          closed = true;
+        });
+
+        resolve({
+          status: res.statusCode,
+          headers: res.headers,
+          events,
+          isClosed: () => closed,
+          waitForEvent(pred, timeoutMs = 4000) {
+            const existing = events.find(pred);
+            if (existing) return Promise.resolve(existing);
+            return new Promise((resEv, rejEv) => {
+              const timer = setTimeout(() => {
+                rejEv(new Error(`Timed out waiting for SSE event (got ${events.map((e) => e.event).join(', ')})`));
+              }, timeoutMs);
+              waiters.push({ pred, resolve: resEv, timer });
+            });
+          },
+          close() {
+            req.destroy();
+          },
+        });
+      }
+    );
+    req.on('error', (err) => {
+      if (!closed) reject(err);
+    });
+    req.end();
+  });
+}
+
+test('SSE /api/agent-chat/events enforces auth, streams ready + message + room + todo events, and closes cleanly on stop()', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kuro-sse-test-'));
+  const app = createApp({
+    skipDotEnv: true,
+    HOST: '127.0.0.1',
+    PORT: 0,
+    DATA_DIR: tmpDir,
+    DEMO_MODE: 'true',
+    ADMIN_USERNAME: 'admin',
+    ADMIN_PASSWORD: 'TestPassword123!',
+    ENABLE_SCHEDULER: 'false',
+    DSH_API_TOKEN: '',
+  });
+  const { port } = await app.start();
+
+  try {
+    // 1. Unauthenticated rejected with 401
+    const unauth = await sendHttp(port, { method: 'GET', path: '/api/agent-chat/events' });
+    assert.equal(unauth.status, 401);
+
+    // 2. Authenticated SSE stream receives ready + anti-buffering headers
+    const cookie = await loginSession(port);
+    const sse = await openSseClient(port, cookie);
+    assert.equal(sse.status, 200);
+    assert.match(String(sse.headers['content-type'] || ''), /text\/event-stream/i);
+    assert.equal(sse.headers['x-accel-buffering'], 'no');
+    assert.match(String(sse.headers['cache-control'] || ''), /no-cache/i);
+
+    const ready = await sse.waitForEvent((e) => e.event === 'ready');
+    assert.equal(ready.data.connected, true);
+    assert.ok(getAgentChatSseClientCount() >= 1);
+
+    // 3. Sending a chat message pushes message_created & message_updated (completed) immediately
+    const postRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
+      headers: { Cookie: cookie, Origin: `http://127.0.0.1:${port}` },
+      body: { content: '你好小黑' },
+    });
+    assert.equal(postRes.status, 201);
+    const agentMsgId = postRes.json?.agentMessages?.[0]?.id;
+    assert.ok(agentMsgId);
+
+    const createdEv = await sse.waitForEvent(
+      (e) => e.event === 'message_created' && e.data?.messageId === agentMsgId
+    );
+    assert.equal(createdEv.data.roomId, ASSISTANT_ROOM_ID);
+
+    const completedEv = await sse.waitForEvent(
+      (e) => e.event === 'message_updated' && e.data?.messageId === agentMsgId && e.data?.status === 'completed',
+      6000
+    );
+    assert.equal(completedEv.data.roomId, ASSISTANT_ROOM_ID);
+
+    // 4. Todos CRUD emits todos_updated
+    const todoRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/todos`,
+      headers: { Cookie: cookie, Origin: `http://127.0.0.1:${port}` },
+      body: { title: 'SSE 实时验证任务' },
+    });
+    assert.equal(todoRes.status, 201);
+    const todoEv = await sse.waitForEvent(
+      (e) => e.event === 'todos_updated' && e.data?.roomId === ASSISTANT_ROOM_ID
+    );
+    assert.equal(todoEv.data.roomId, ASSISTANT_ROOM_ID);
+
+    // 5. Room creation emits room_updated + rooms_changed
+    const roomRes = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/rooms',
+      headers: { Cookie: cookie, Origin: `http://127.0.0.1:${port}` },
+      body: { name: 'SSE 测试频道', defaultRoleId: 'chief' },
+    });
+    assert.equal(roomRes.status, 201);
+    const newRoomId = roomRes.json?.room?.id;
+    assert.ok(newRoomId);
+    const roomEv = await sse.waitForEvent(
+      (e) => e.event === 'room_updated' && e.data?.roomId === newRoomId && e.data?.action === 'created'
+    );
+    assert.equal(roomEv.data.roomId, newRoomId);
+
+    // 6. Server stop() closes active SSE streams cleanly
+    await app.stop();
+    assert.equal(getAgentChatSseClientCount(), 0);
+    sse.close();
+  } finally {
+    await app.stop().catch(() => {});
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('DshAdapter.chatCompletionViaGateway streams SSE chunks via onDelta and preserves non-stream fallback', async () => {
+  // Local mock OpenAI-compatible streaming gateway
+  const mockServer = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => {
+      raw += c;
+    });
+    req.on('end', () => {
+      const body = JSON.parse(raw || '{}');
+      if (body.stream) {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        });
+        const chunks = ['你好', '，这是', '实时流式回复！'];
+        let i = 0;
+        const sendNext = () => {
+          if (i < chunks.length) {
+            const payload = {
+              id: 'chatcmpl-test',
+              model: body.model || 'test-model',
+              choices: [{ index: 0, delta: { content: chunks[i] }, finish_reason: null }],
+            };
+            res.write(`data: ${JSON.stringify(payload)}\n\n`);
+            i += 1;
+            setTimeout(sendNext, 20);
+          } else {
+            res.write(
+              `data: ${JSON.stringify({
+                id: 'chatcmpl-test',
+                model: body.model || 'test-model',
+                choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+                usage: { prompt_tokens: 12, completion_tokens: 9, total_tokens: 21 },
+              })}\n\n`
+            );
+            res.write('data: [DONE]\n\n');
+            res.end();
+          }
+        };
+        sendNext();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          model: body.model || 'test-model',
+          choices: [{ message: { content: '非流式回复' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 5, completion_tokens: 4, total_tokens: 9 },
+        })
+      );
+    });
+  });
+
+  await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+  const mockPort = mockServer.address().port;
+
+  try {
+    const adapter = new DshAdapter({
+      config: {
+        defaultAcpModel: 'test-model',
+      },
+    });
+    const gwOverride = {
+      modelGatewayUrl: `http://127.0.0.1:${mockPort}/v1`,
+      modelGatewayKey: 'sk-test-key',
+      defaultAcpModel: 'test-model',
+    };
+
+    const seenDeltas = [];
+    const streamed = await adapter.chatCompletionViaGateway({
+      model: 'test-model',
+      messages: [{ role: 'user', content: '测试流式' }],
+      override: gwOverride,
+      onDelta: ({ delta, content }) => {
+        seenDeltas.push({ delta, content });
+      },
+    });
+    assert.equal(streamed.content, '你好，这是实时流式回复！');
+    assert.equal(seenDeltas.length, 3);
+    assert.equal(seenDeltas[0].content, '你好');
+    assert.equal(seenDeltas[2].content, '你好，这是实时流式回复！');
+    assert.equal(streamed.usage.total_tokens, 21);
+
+    const nonStreamed = await adapter.chatCompletionViaGateway({
+      model: 'test-model',
+      messages: [{ role: 'user', content: '测试非流式' }],
+      override: gwOverride,
+    });
+    assert.equal(nonStreamed.content, '非流式回复');
+  } finally {
+    await new Promise((resolve) => mockServer.close(resolve));
+  }
+});
+
+test('End-to-end Model Gateway streaming pushes message_delta and completed message_updated over /api/agent-chat/events', async () => {
+  const mockGw = http.createServer((req, res) => {
+    if (req.url?.includes('/models')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'gpt-stream-test' }] }));
+      return;
+    }
+    let raw = '';
+    req.on('data', (c) => {
+      raw += c;
+    });
+    req.on('end', () => {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      });
+      const pieces = ['第一段', '第二段', '完整流式结论'];
+      let idx = 0;
+      const tick = () => {
+        if (idx < pieces.length) {
+          res.write(
+            `data: ${JSON.stringify({
+              model: 'gpt-stream-test',
+              choices: [{ index: 0, delta: { content: pieces[idx] }, finish_reason: null }],
+            })}\n\n`
+          );
+          idx += 1;
+          setTimeout(tick, 110);
+        } else {
+          res.write(
+            `data: ${JSON.stringify({
+              model: 'gpt-stream-test',
+              choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+              usage: { prompt_tokens: 10, completion_tokens: 12, total_tokens: 22 },
+            })}\n\n`
+          );
+          res.write('data: [DONE]\n\n');
+          res.end();
+        }
+      };
+      tick();
+    });
+  });
+  await new Promise((resolve) => mockGw.listen(0, '127.0.0.1', resolve));
+  const gwPort = mockGw.address().port;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kuro-sse-gw-'));
+  const app = createApp({
+    skipDotEnv: true,
+    HOST: '127.0.0.1',
+    PORT: 0,
+    DATA_DIR: tmpDir,
+    DEMO_MODE: 'false',
+    ADMIN_USERNAME: 'admin',
+    ADMIN_PASSWORD: 'TestPassword123!',
+    ENABLE_SCHEDULER: 'false',
+    DSH_API_TOKEN: '',
+    MODEL_GATEWAY_URL: `http://127.0.0.1:${gwPort}/v1`,
+    MODEL_GATEWAY_API_KEY: 'sk-live-stream',
+    DSH_DEFAULT_ACP_MODEL: 'gpt-stream-test',
+  });
+  const { port } = await app.start();
+
+  try {
+    const cookie = await loginSession(port);
+    const sse = await openSseClient(port, cookie);
+    await sse.waitForEvent((e) => e.event === 'ready');
+
+    const postRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
+      headers: { Cookie: cookie, Origin: `http://127.0.0.1:${port}` },
+      body: { content: '你好' },
+    });
+    assert.equal(postRes.status, 201);
+    const agentMsgId = postRes.json?.agentMessages?.[0]?.id;
+    assert.ok(agentMsgId);
+
+    const deltaEv = await sse.waitForEvent(
+      (e) => e.event === 'message_delta' && e.data?.messageId === agentMsgId && String(e.data?.content || '').includes('第一段'),
+      4000
+    );
+    assert.equal(deltaEv.data.roomId, ASSISTANT_ROOM_ID);
+
+    const doneEv = await sse.waitForEvent(
+      (e) => e.event === 'message_updated' && e.data?.messageId === agentMsgId && e.data?.status === 'completed',
+      5000
+    );
+    assert.equal(doneEv.data.roomId, ASSISTANT_ROOM_ID);
+
+    // Confirm final persisted content matches complete streamed text
+    const msgsRes = await sendHttp(port, {
+      method: 'GET',
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
+      headers: { Cookie: cookie },
+    });
+    assert.equal(msgsRes.status, 200);
+    const saved = (msgsRes.json?.messages || []).find((m) => m.id === agentMsgId);
+    assert.equal(saved?.status, 'completed');
+    assert.equal(saved?.content, '第一段第二段完整流式结论');
+
+    sse.close();
+  } finally {
+    await app.stop().catch(() => {});
+    await new Promise((resolve) => mockGw.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

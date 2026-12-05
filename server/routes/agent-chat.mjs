@@ -72,6 +72,13 @@ import {
   panelCardsToGenUiBlocks,
   sanitizeGenUiBlocks,
 } from '../lib/gen-ui.mjs';
+import {
+  attachAgentChatSseClient,
+  closeAllAgentChatSseClients,
+  emitAgentChatEvent,
+  getAgentChatSseClientCount,
+  onAgentChatSseClientCountChange,
+} from '../lib/agent-chat-events.mjs';
 
 export const ASSISTANT_ROOM_ID = 'room-assistant-main';
 export const DEFAULT_ROOM_ID = 'room-homelab-hub';
@@ -138,6 +145,157 @@ export function configureLocalAcp(patch = null) {
 // Active demo timers tracked by messageId for clean cancellation & shutdown
 const activeDemoTimers = new Map();
 
+// Coalesced server-side DSH active-task sync pump (runs only while SSE clients & active DSH tasks exist)
+let liveDshSyncTimer = null;
+let liveDshSyncRunning = false;
+let liveDshSyncContext = null;
+
+function stopLiveDshSyncPump() {
+  if (liveDshSyncTimer) {
+    clearInterval(liveDshSyncTimer);
+    liveDshSyncTimer = null;
+  }
+}
+
+function hasActiveLiveDshTasks(db) {
+  if (!db?.db) return false;
+  try {
+    const row = db.db
+      .prepare(`
+        SELECT 1 AS hit
+        FROM agent_chat_messages
+        WHERE sender_type = 'agent'
+          AND dsh_task_id != ''
+          AND status NOT IN ('completed', 'failed', 'error', 'denied', 'cancelled', 'expired')
+        LIMIT 1
+      `)
+      .get();
+    return Boolean(row?.hit);
+  } catch {
+    return false;
+  }
+}
+
+async function runLiveDshSyncTick() {
+  if (liveDshSyncRunning) return;
+  const ctx = liveDshSyncContext;
+  if (!ctx?.db?.db || !ctx?.dsh?.isLiveReady?.() || getAgentChatSseClientCount() === 0) {
+    stopLiveDshSyncPump();
+    return;
+  }
+  let activeRooms = [];
+  try {
+    activeRooms = ctx.db.db
+      .prepare(`
+        SELECT DISTINCT room_id
+        FROM agent_chat_messages
+        WHERE sender_type = 'agent'
+          AND dsh_task_id != ''
+          AND status NOT IN ('completed', 'failed', 'error', 'denied', 'cancelled', 'expired')
+      `)
+      .all()
+      .map((r) => r.room_id)
+      .filter(Boolean);
+  } catch {
+    stopLiveDshSyncPump();
+    return;
+  }
+  if (activeRooms.length === 0) {
+    stopLiveDshSyncPump();
+    return;
+  }
+
+  liveDshSyncRunning = true;
+  try {
+    for (const rid of activeRooms) {
+      if (getAgentChatSseClientCount() === 0) break;
+      try {
+        const msgs = getRoomMessages(ctx.db, rid);
+        await syncLiveRoomTasks(ctx.db, ctx.dsh, rid, msgs);
+      } catch {
+        // Ignore single-room sync error; retry next tick
+      }
+    }
+  } finally {
+    liveDshSyncRunning = false;
+  }
+}
+
+function scheduleLiveDshSyncPump(db, dsh) {
+  if (db && dsh) {
+    liveDshSyncContext = { db, dsh };
+  }
+  const ctx = liveDshSyncContext;
+  if (!ctx?.db?.db || !ctx?.dsh?.isLiveReady?.() || getAgentChatSseClientCount() === 0) {
+    stopLiveDshSyncPump();
+    return;
+  }
+  if (!hasActiveLiveDshTasks(ctx.db)) {
+    stopLiveDshSyncPump();
+    return;
+  }
+  if (liveDshSyncTimer) return;
+  liveDshSyncTimer = setInterval(() => {
+    void runLiveDshSyncTick();
+  }, 1800);
+  liveDshSyncTimer.unref?.();
+}
+
+onAgentChatSseClientCountChange((count) => {
+  if (count <= 0) {
+    stopLiveDshSyncPump();
+  } else if (liveDshSyncContext) {
+    scheduleLiveDshSyncPump(liveDshSyncContext.db, liveDshSyncContext.dsh);
+  }
+});
+
+function createDeltaEmitter({ roomId, messageId, minIntervalMs = 90 }) {
+  let lastSentAt = 0;
+  let pending = null;
+  let timer = null;
+  let stopped = false;
+
+  const flush = () => {
+    if (stopped || !pending) return;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    const payload = pending;
+    pending = null;
+    lastSentAt = Date.now();
+    if (getAgentChatSseClientCount() === 0) return;
+    emitAgentChatEvent('message_delta', {
+      roomId,
+      messageId,
+      status: 'running',
+      ...payload,
+    });
+  };
+
+  return {
+    push(patch) {
+      if (stopped || !patch || typeof patch !== 'object') return;
+      pending = { ...(pending || {}), ...patch };
+      const elapsed = Date.now() - lastSentAt;
+      if (elapsed >= minIntervalMs) {
+        flush();
+      } else if (!timer) {
+        timer = setTimeout(flush, Math.max(16, minIntervalMs - elapsed));
+        timer.unref?.();
+      }
+    },
+    stop() {
+      stopped = true;
+      pending = null;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    },
+  };
+}
+
 export function cancelDemoTimer(messageId) {
   const timer = activeDemoTimers.get(messageId);
   if (timer) {
@@ -149,6 +307,9 @@ export function cancelDemoTimer(messageId) {
 }
 
 export function cleanupAgentChatTimers() {
+  stopLiveDshSyncPump();
+  liveDshSyncContext = null;
+  closeAllAgentChatSseClients();
   for (const timer of activeDemoTimers.values()) {
     clearTimeout(timer);
   }
@@ -3830,7 +3991,7 @@ function enrichMessagesWithSpawnedChannels(db, messages = []) {
 function syncSpawnedChannelInParentMessages(db, { roomId, newName, archived, spawnedByMsgId = '', ts = nowIso() }) {
   if (!db?.db || !roomId) return;
   const candidates = db.db
-    .prepare('SELECT id, meta_json FROM agent_chat_messages WHERE id = ? OR meta_json LIKE ?')
+    .prepare('SELECT id, room_id, meta_json FROM agent_chat_messages WHERE id = ? OR meta_json LIKE ?')
     .all(spawnedByMsgId || '', `%${roomId}%`);
   const updateStmt = db.db.prepare(
     'UPDATE agent_chat_messages SET meta_json = ?, updated_at = ? WHERE id = ?'
@@ -3845,6 +4006,9 @@ function syncSpawnedChannelInParentMessages(db, { roomId, newName, archived, spa
       ...(archived !== undefined ? { archived: Boolean(archived) } : {}),
     };
     updateStmt.run(JSON.stringify({ ...meta, spawnedChannel: nextSpawned }), ts, row.id);
+    if (row.room_id) {
+      emitAgentChatEvent('message_updated', { roomId: row.room_id, messageId: row.id, at: ts });
+    }
   }
 }
 
@@ -3956,6 +4120,12 @@ async function dispatchRoleMessagesInRoom({
       db.db
         .prepare('UPDATE agent_chat_messages SET traces_json = ?, meta_json = ?, updated_at = ? WHERE id = ?')
         .run(JSON.stringify(nextTraces), JSON.stringify(nextMeta), guideTs, targetRunning.id);
+      emitAgentChatEvent('message_updated', {
+        roomId,
+        messageId: targetRunning.id,
+        status: targetRunning.status,
+        at: guideTs,
+      });
 
       const refreshed = mapMessageRow(
         db.db.prepare('SELECT * FROM agent_chat_messages WHERE id = ?').get(targetRunning.id)
@@ -4007,6 +4177,12 @@ async function dispatchRoleMessagesInRoom({
           WHERE id = ?
         `)
         .run(cancelReason, JSON.stringify(oldTraces), cancelTs, oldMsg.id);
+      emitAgentChatEvent('message_updated', {
+        roomId,
+        messageId: oldMsg.id,
+        status: 'cancelled',
+        at: cancelTs,
+      });
 
       const existIdx = existingMessages.findIndex((m) => m.id === oldMsg.id);
       if (existIdx >= 0) {
@@ -4440,6 +4616,18 @@ async function dispatchRoleMessagesInRoom({
     );
     agentMessages.push(createdAgentMsg);
     existingMessages.push(createdAgentMsg);
+    emitAgentChatEvent('message_created', {
+      roomId,
+      messageId: agentMsgId,
+      senderType: 'agent',
+      roleId: targetRoleId,
+      status: initialStatus,
+      at: agentTs,
+    });
+    emitAgentChatEvent('rooms_changed', { roomId, action: 'message_created', at: agentTs });
+    if (liveReady && dshTaskId) {
+      scheduleLiveDshSyncPump(db, dsh);
+    }
 
     if (useModelGateway) {
       scheduleModelGatewayExecution(db, dsh, {
@@ -4547,6 +4735,8 @@ function markRoomAsRead(db, roomId) {
   db.db
     .prepare('UPDATE agent_chat_rooms SET last_read_at = ? WHERE id = ?')
     .run(lastReadAt, roomId);
+  emitAgentChatEvent('room_updated', { roomId, action: 'read', at: lastReadAt });
+  emitAgentChatEvent('rooms_changed', { roomId, action: 'read', at: lastReadAt });
   return lastReadAt;
 }
 
@@ -6758,6 +6948,22 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages) {
           curLiveMeta.error = failureErrDetail || liveContent;
         }
 
+        const nextTracesJson = JSON.stringify(nextTraces);
+        const nextApprovalJson = JSON.stringify(nextApproval);
+        const nextReviewCardJson = JSON.stringify(nextReviewCard);
+        const nextUsageJson = JSON.stringify(nextUsage);
+        const nextMetaJson = JSON.stringify(curLiveMeta);
+        const didChange =
+          nextStatus !== msg.status ||
+          liveContent !== msg.content ||
+          nextTracesJson !== JSON.stringify(Array.isArray(msg.traces) ? msg.traces : []) ||
+          nextApprovalJson !== JSON.stringify(msg.approval) ||
+          nextReviewCardJson !== JSON.stringify(msg.reviewCard) ||
+          nextUsageJson !== JSON.stringify(msg.usage) ||
+          nextMetaJson !== JSON.stringify(msg.meta && typeof msg.meta === 'object' ? msg.meta : {});
+
+        if (!didChange) return;
+
         const ts = nowIso();
         db.db
           .prepare(`
@@ -6769,14 +6975,23 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages) {
           .run(
             nextStatus,
             liveContent,
-            JSON.stringify(nextTraces),
-            JSON.stringify(nextApproval),
-            JSON.stringify(nextReviewCard),
-            JSON.stringify(nextUsage),
-            JSON.stringify(curLiveMeta),
+            nextTracesJson,
+            nextApprovalJson,
+            nextReviewCardJson,
+            nextUsageJson,
+            nextMetaJson,
             ts,
             msg.id
           );
+        emitAgentChatEvent('message_updated', {
+          roomId,
+          messageId: msg.id,
+          status: nextStatus,
+          at: ts,
+        });
+        if (TERMINAL_STATUSES.has(nextStatus) || nextStatus === 'approval_required') {
+          emitAgentChatEvent('rooms_changed', { roomId, action: 'message_updated', at: ts });
+        }
       } catch {
         // Keep existing local snapshot if DSH poll fails momentarily
       }
@@ -7108,6 +7323,13 @@ function scheduleDemoExecution(
             ts,
             messageId
           );
+        emitAgentChatEvent('message_updated', {
+          roomId,
+          messageId,
+          status: 'waiting_approval',
+          at: ts,
+        });
+        emitAgentChatEvent('rooms_changed', { roomId, action: 'approval_required', at: ts });
         return;
       }
 
@@ -7280,6 +7502,16 @@ function scheduleDemoExecution(
           ts,
           messageId
         );
+      emitAgentChatEvent('message_updated', {
+        roomId,
+        messageId,
+        status: 'completed',
+        at: ts,
+      });
+      emitAgentChatEvent('rooms_changed', { roomId, action: 'message_completed', at: ts });
+      if (syncedTodos.length > 0) {
+        emitAgentChatEvent('todos_updated', { roomId, at: ts });
+      }
     } catch {
       // Database may have been closed during shutdown/tests
     }
@@ -7467,13 +7699,25 @@ function scheduleModelGatewayExecution(
 
       const disabledGwSet = new Set(getDisabledModelIds(db));
       const targetModel = await resolveGatewayChatModel(dsh, selectedModel, role.defaultModel, disabledGwSet);
-      const gwRes = await dsh.chatCompletionViaGateway({
-        model: targetModel,
-        messages: llmMessages,
-        temperature: 0.4,
-        maxTokens: 2048,
-        timeoutMs: 45000,
-      });
+      const gwDeltaEmitter = createDeltaEmitter({ roomId, messageId, minIntervalMs: 90 });
+      let gwRes;
+      try {
+        gwRes = await dsh.chatCompletionViaGateway({
+          model: targetModel,
+          messages: llmMessages,
+          temperature: 0.4,
+          maxTokens: 2048,
+          timeoutMs: 45000,
+          onDelta: ({ content: partialContent, reasoning }) => {
+            gwDeltaEmitter.push({
+              ...(typeof partialContent === 'string' ? { content: partialContent } : {}),
+              ...(typeof reasoning === 'string' && reasoning ? { thinkingText: reasoning } : {}),
+            });
+          },
+        });
+      } finally {
+        gwDeltaEmitter.stop();
+      }
 
       const latest = db.db
         .prepare('SELECT id, status, meta_json, traces_json FROM agent_chat_messages WHERE id = ?')
@@ -7585,6 +7829,16 @@ function scheduleModelGatewayExecution(
           ts,
           messageId
         );
+      emitAgentChatEvent('message_updated', {
+        roomId,
+        messageId,
+        status: 'completed',
+        at: ts,
+      });
+      emitAgentChatEvent('rooms_changed', { roomId, action: 'message_completed', at: ts });
+      if (syncedTodos.length > 0) {
+        emitAgentChatEvent('todos_updated', { roomId, at: ts });
+      }
     } catch (err) {
       try {
         const latest = db.db
@@ -7624,6 +7878,13 @@ function scheduleModelGatewayExecution(
             ts,
             messageId
           );
+        emitAgentChatEvent('message_updated', {
+          roomId,
+          messageId,
+          status: 'failed',
+          at: ts,
+        });
+        emitAgentChatEvent('rooms_changed', { roomId, action: 'message_failed', at: ts });
       } catch {
         // Ignore if DB already closed during test teardown
       }
@@ -7666,20 +7927,53 @@ function scheduleLocalAcpExecution(
   const deltaPrompt = `[增量指令]\n${userContent}`;
 
   void (async () => {
+    const acpDeltaEmitter = createDeltaEmitter({ roomId, messageId, minIntervalMs: 90 });
+    let acpTextAcc = '';
+    let acpThoughtAcc = '';
+    const acpLiveTraces = new Map();
     try {
-      const acpRes = await acpPool.runPrompt({
-        runId: acpRunId,
-        sessionKey: acpSessionKey,
-        command: localAcpRuntimeOpts.command,
-        args: localAcpRuntimeOpts.args,
-        model: localModel,
-        thoughtLevel,
-        fullPrompt,
-        deltaPrompt,
-        prefixHash: stablePrefixHash,
-        nextPrefixHash: stablePrefixHash,
-        timeoutMs: localAcpRuntimeOpts.timeoutMs,
-      });
+      let acpRes;
+      try {
+        acpRes = await acpPool.runPrompt({
+          runId: acpRunId,
+          sessionKey: acpSessionKey,
+          command: localAcpRuntimeOpts.command,
+          args: localAcpRuntimeOpts.args,
+          model: localModel,
+          thoughtLevel,
+          fullPrompt,
+          deltaPrompt,
+          prefixHash: stablePrefixHash,
+          nextPrefixHash: stablePrefixHash,
+          timeoutMs: localAcpRuntimeOpts.timeoutMs,
+          onChunk: (txt) => {
+            if (!txt) return;
+            acpTextAcc += String(txt);
+            acpDeltaEmitter.push({ content: acpTextAcc });
+          },
+          onThought: (txt) => {
+            if (!txt) return;
+            acpThoughtAcc += String(txt);
+            acpDeltaEmitter.push({ thinkingText: acpThoughtAcc });
+          },
+          onToolUpdate: (toolEntry) => {
+            if (!toolEntry || typeof toolEntry !== 'object') return;
+            const tid = toolEntry.id || `tool-${acpLiveTraces.size + 1}`;
+            acpLiveTraces.set(tid, {
+              id: tid,
+              tool: toolEntry.name || toolEntry.tool || 'acp_tool',
+              name: toolEntry.name || toolEntry.tool || 'acp_tool',
+              status: toolEntry.status || 'running',
+              durationMs: Number(toolEntry.durationMs || 0),
+              output: String(toolEntry.output || toolEntry.status || ''),
+              at: nowIso(),
+            });
+            acpDeltaEmitter.push({ traces: Array.from(acpLiveTraces.values()) });
+          },
+        });
+      } finally {
+        acpDeltaEmitter.stop();
+      }
 
       const current = db.db
         .prepare('SELECT id, status, meta_json, traces_json FROM agent_chat_messages WHERE id = ?')
@@ -7693,6 +7987,7 @@ function scheduleLocalAcpExecution(
         db.db
           .prepare("UPDATE agent_chat_messages SET status = 'cancelled', updated_at = ? WHERE id = ?")
           .run(ts, messageId);
+        emitAgentChatEvent('message_updated', { roomId, messageId, status: 'cancelled', at: ts });
         return;
       }
 
@@ -7776,7 +8071,13 @@ function scheduleLocalAcpExecution(
           ts,
           messageId
         );
+      emitAgentChatEvent('message_updated', { roomId, messageId, status: 'completed', at: ts });
+      emitAgentChatEvent('rooms_changed', { roomId, action: 'message_completed', at: ts });
+      if (syncedTodos.length > 0) {
+        emitAgentChatEvent('todos_updated', { roomId, at: ts });
+      }
     } catch (err) {
+      acpDeltaEmitter.stop();
       try {
         const current = db.db
           .prepare('SELECT id, status, meta_json, traces_json FROM agent_chat_messages WHERE id = ?')
@@ -7816,6 +8117,8 @@ function scheduleLocalAcpExecution(
               ts,
               messageId
             );
+          emitAgentChatEvent('message_updated', { roomId, messageId, status: 'failed', at: ts });
+          emitAgentChatEvent('rooms_changed', { roomId, action: 'message_failed', at: ts });
           return;
         }
 
@@ -7890,6 +8193,13 @@ function scheduleLocalAcpExecution(
               ts,
               messageId
             );
+          emitAgentChatEvent('message_updated', {
+            roomId,
+            messageId,
+            status: 'waiting_approval',
+            at: ts,
+          });
+          emitAgentChatEvent('rooms_changed', { roomId, action: 'approval_required', at: ts });
           return;
         }
 
@@ -7958,6 +8268,8 @@ function scheduleLocalAcpExecution(
             ts,
             messageId
           );
+        emitAgentChatEvent('message_updated', { roomId, messageId, status: 'completed', at: ts });
+        emitAgentChatEvent('rooms_changed', { roomId, action: 'message_completed', at: ts });
       } catch {
         // Ignore if DB already closed during test teardown
       }
@@ -8246,6 +8558,19 @@ export function createRoomScheduleDispatcher({ db, dsh }) {
         tsAgent,
         tsAgent
       );
+
+    emitAgentChatEvent('message_created', {
+      roomId: effectiveRoomId,
+      messageId: agentMsgId,
+      senderType: 'agent',
+      roleId: roleObj.id,
+      status: agentStatus,
+      at: tsAgent,
+    });
+    emitAgentChatEvent('rooms_changed', { roomId: effectiveRoomId, action: 'schedule_message', at: tsAgent });
+    if (liveReady && dshTaskId) {
+      scheduleLiveDshSyncPump(db, dsh);
+    }
 
     return {
       roomId: effectiveRoomId,
@@ -8969,6 +9294,14 @@ export async function handleAgentChatRoutes(ctx) {
   }
   const method = String(req.method || 'GET').toUpperCase();
   const actor = user?.username || 'admin';
+  liveDshSyncContext = { db, dsh };
+
+  // 0. GET /api/agent-chat/events — Native Zero-Dependency SSE real-time push stream
+  if (pathname === '/api/agent-chat/events' && method === 'GET') {
+    attachAgentChatSseClient(req, res, { user });
+    scheduleLiveDshSyncPump(db, dsh);
+    return true;
+  }
 
   // 1. GET /api/agent-chat/bootstrap
   if (pathname === '/api/agent-chat/bootstrap' && method === 'GET') {
@@ -9767,6 +10100,22 @@ export async function handleAgentChatRoutes(ctx) {
       detail: `Resumed quota-limited task ${tid}`,
     });
 
+    const resumedRow = db.db
+      .prepare('SELECT id, room_id FROM agent_chat_messages WHERE dsh_task_id = ? OR id = ? LIMIT 1')
+      .get(tid, tid);
+    if (resumedRow) {
+      emitAgentChatEvent('message_updated', {
+        roomId: resumedRow.room_id,
+        messageId: resumedRow.id,
+        status: 'queued',
+        at: ts,
+      });
+      emitAgentChatEvent('rooms_changed', { roomId: resumedRow.room_id, action: 'resume_quota', at: ts });
+      if (dsh.isLiveReady()) {
+        scheduleLiveDshSyncPump(db, dsh);
+      }
+    }
+
     sendJson(res, 200, { ok: true, id: tid, result });
     return true;
   }
@@ -10277,6 +10626,8 @@ export async function handleAgentChatRoutes(ctx) {
         detail: `Created chat room "${name}" (defaultRole=${defaultRoleId})`,
       });
 
+      emitAgentChatEvent('room_updated', { roomId: id, action: 'created', at: ts });
+      emitAgentChatEvent('rooms_changed', { roomId: id, action: 'created', at: ts });
       sendJson(res, 201, { ok: true, room: getRoomById(db, id) });
       return true;
     }
@@ -10309,6 +10660,8 @@ export async function handleAgentChatRoutes(ctx) {
         db.db
           .prepare('UPDATE agent_chat_rooms SET archived = 0, updated_at = ? WHERE id = ?')
           .run(ts, dmId);
+        emitAgentChatEvent('room_updated', { roomId: dmId, action: 'updated', at: ts });
+        emitAgentChatEvent('rooms_changed', { roomId: dmId, action: 'updated', at: ts });
       }
       sendJson(res, 200, { ok: true, room: getRoomById(db, dmId), created: false });
       return true;
@@ -10349,6 +10702,8 @@ export async function handleAgentChatRoutes(ctx) {
       detail: `Created 1v1 DM with role ${targetRole.name} (${roleId})`,
     });
 
+    emitAgentChatEvent('room_updated', { roomId: dmId, action: 'created', at: ts });
+    emitAgentChatEvent('rooms_changed', { roomId: dmId, action: 'created', at: ts });
     sendJson(res, 201, { ok: true, room: getRoomById(db, dmId), created: true });
     return true;
   }
@@ -10500,6 +10855,8 @@ export async function handleAgentChatRoutes(ctx) {
         detail: `Updated room "${name}" (archived=${archived}, members=[${memberRoleIds.join(',')}])`,
       });
 
+      emitAgentChatEvent('room_updated', { roomId, action: 'updated', at: ts });
+      emitAgentChatEvent('rooms_changed', { roomId, action: 'updated', at: ts });
       sendJson(res, 200, { ok: true, room: getRoomById(db, roomId) });
       return true;
     }
@@ -10531,6 +10888,8 @@ export async function handleAgentChatRoutes(ctx) {
         detail: `Disbanded room "${existing.name}" (kind=${existing.kind}, artifacts preserved)`,
       });
 
+      emitAgentChatEvent('room_updated', { roomId, action: 'deleted', at: ts });
+      emitAgentChatEvent('rooms_changed', { roomId, action: 'deleted', at: ts });
       sendJson(res, 200, { ok: true, deletedId: roomId, artifactsPreserved: true });
       return true;
     }
@@ -11071,6 +11430,16 @@ export async function handleAgentChatRoutes(ctx) {
             roles,
           });
           const spawnedChannelRoom = getRoomById(db, newChannelId);
+          emitAgentChatEvent('message_created', {
+            roomId,
+            messageId: assistantMsgId,
+            senderType: 'agent',
+            roleId: 'chief',
+            status: 'completed',
+            at: spawnReplyTs,
+          });
+          emitAgentChatEvent('room_updated', { roomId: newChannelId, action: 'created', at: channelInitTs });
+          emitAgentChatEvent('rooms_changed', { roomId: newChannelId, action: 'created', at: channelInitTs });
 
           sendJson(res, 201, {
             ok: true,
@@ -11184,6 +11553,14 @@ export async function handleAgentChatRoutes(ctx) {
         db.db.prepare('SELECT * FROM agent_chat_messages WHERE id = ?').get(userMsgId)
       );
       existingMessages.push(userMessage);
+      emitAgentChatEvent('message_created', {
+        roomId,
+        messageId: userMsgId,
+        senderType: 'user',
+        roleId: '',
+        status: 'completed',
+        at: userTs,
+      });
 
       // Update room last active role, last user message time, and auto-joined channel members
       if (autoJoinedRoleIds.length > 0) {
@@ -11488,6 +11865,7 @@ export async function handleAgentChatRoutes(ctx) {
         .prepare('DELETE FROM agent_chat_messages WHERE id = ? AND room_id = ?')
         .run(targetMsg.id, roomId);
       cleanedFailedMsgId = targetMsg.id;
+      emitAgentChatEvent('message_deleted', { roomId, messageId: targetMsg.id });
     }
 
     db.addAudit({
@@ -11555,6 +11933,7 @@ export async function handleAgentChatRoutes(ctx) {
     }
 
     db.db.prepare('DELETE FROM agent_chat_messages WHERE id = ? AND room_id = ?').run(msgId, roomId);
+    emitAgentChatEvent('message_deleted', { roomId, messageId: msgId });
 
     // Recalculate latest remaining divider_msg_id
     const prevDivider = db.db
@@ -11617,6 +11996,7 @@ export async function handleAgentChatRoutes(ctx) {
       auditAction: 'compact_role_context',
     });
 
+    emitAgentChatEvent('room_updated', { roomId, action: 'compacted' });
     sendJson(res, 200, result);
     return true;
   }
@@ -11687,6 +12067,7 @@ export async function handleAgentChatRoutes(ctx) {
         detail: `Created ${created.length} todo(s) in room ${roomId}`,
       });
 
+      emitAgentChatEvent('todos_updated', { roomId, at: ts });
       sendJson(res, 201, {
         ok: true,
         todo: created[0] || null,
@@ -11748,6 +12129,7 @@ export async function handleAgentChatRoutes(ctx) {
         detail: `Updated todo "${title}" (status=${status})`,
       });
 
+      emitAgentChatEvent('todos_updated', { roomId, at: ts });
       const updatedTodo = mapTodoRow(
         db.db.prepare('SELECT * FROM agent_chat_todos WHERE id = ?').get(todoId)
       );
@@ -11757,6 +12139,7 @@ export async function handleAgentChatRoutes(ctx) {
 
     if (method === 'DELETE') {
       db.db.prepare('DELETE FROM agent_chat_todos WHERE id = ? AND room_id = ?').run(todoId, roomId);
+      emitAgentChatEvent('todos_updated', { roomId });
       db.addAudit({
         actor,
         module: 'agent_chat',
@@ -11927,6 +12310,16 @@ export async function handleAgentChatRoutes(ctx) {
     });
 
     const updated = mapMessageRow(db.db.prepare('SELECT * FROM agent_chat_messages WHERE id = ?').get(msgId));
+    emitAgentChatEvent('message_updated', {
+      roomId: msg.roomId,
+      messageId: msgId,
+      status: nextStatus,
+      at: ts,
+    });
+    emitAgentChatEvent('rooms_changed', { roomId: msg.roomId, action: 'approval_decided', at: ts });
+    if (msg.dshTaskId && dsh.isLiveReady() && !TERMINAL_STATUSES.has(nextStatus)) {
+      scheduleLiveDshSyncPump(db, dsh);
+    }
     sendJson(res, 200, {
       ok: true,
       message: updated,
@@ -11995,6 +12388,13 @@ export async function handleAgentChatRoutes(ctx) {
     });
 
     const updated = mapMessageRow(db.db.prepare('SELECT * FROM agent_chat_messages WHERE id = ?').get(msgId));
+    emitAgentChatEvent('message_updated', {
+      roomId: msg.roomId,
+      messageId: msgId,
+      status: nextStatus,
+      at: ts,
+    });
+    emitAgentChatEvent('rooms_changed', { roomId: msg.roomId, action: 'message_cancelled', at: ts });
     sendJson(res, 200, { ok: true, message: updated });
     return true;
   }
@@ -12095,6 +12495,12 @@ export async function handleAgentChatRoutes(ctx) {
     });
 
     const updated = mapMessageRow(db.db.prepare('SELECT * FROM agent_chat_messages WHERE id = ?').get(msgId));
+    emitAgentChatEvent('message_updated', {
+      roomId: msg.roomId,
+      messageId: msgId,
+      status: updated?.status || msg.status,
+      at: ts,
+    });
     sendJson(res, 200, { ok: true, message: updated, switched: switchEvent });
     return true;
   }

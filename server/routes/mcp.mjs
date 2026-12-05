@@ -27,6 +27,7 @@ import { previewTarget } from '../mesh-routing.mjs';
 import { normalizeRuleGroup } from '../rule-templates.mjs';
 import { validateRuleSources } from '../rule-source-validation.mjs';
 import { describeSite } from '../site-access.mjs';
+import { emitAgentChatEvent } from '../lib/agent-chat-events.mjs';
 import {
   getUsageAccounting,
   invalidateSharedUsageSources,
@@ -1938,6 +1939,16 @@ const MCP_TOOLS = [
           ts,
           ts
         );
+
+      emitAgentChatEvent('message_created', {
+        roomId,
+        messageId: agentMsgId,
+        senderType: 'agent',
+        roleId,
+        status: agentStatus,
+        at: ts,
+      });
+      emitAgentChatEvent('rooms_changed', { roomId, action: 'mcp_message', at: ts });
 
       return {
         ok: true,

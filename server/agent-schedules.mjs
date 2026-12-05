@@ -7,6 +7,7 @@ import {
   makeIdempotencyKey,
 } from './adapters/dsh.mjs';
 import { DEFAULT_ROOM_ID, ensureAgentChatSchema } from './routes/agent-chat.mjs';
+import { emitAgentChatEvent } from './lib/agent-chat-events.mjs';
 
 export const SHANGHAI_OFFSET_MS = 8 * 3600 * 1000;
 
@@ -803,6 +804,19 @@ async function executeLocalScheduleRow({ db, dsh, dispatchRoomHook }, row, trigg
           tsAgent,
           tsAgent
         );
+      emitAgentChatEvent('message_created', {
+        roomId: effectiveRoomId,
+        messageId: agentMsgId,
+        senderType: 'agent',
+        roleId,
+        status: agentStatus,
+        at: tsAgent,
+      });
+      emitAgentChatEvent('rooms_changed', {
+        roomId: effectiveRoomId,
+        action: 'schedule_message',
+        at: tsAgent,
+      });
     } else {
       const liveReady = Boolean(dsh && typeof dsh.isLiveReady === 'function' && dsh.isLiveReady());
       if (liveReady) {

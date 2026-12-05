@@ -1784,6 +1784,202 @@ export class DshAdapter {
     return this._rawHttpRequest('GET', targetUrlStr, opts);
   }
 
+  async _rawHttpStreamChatCompletion(
+    targetUrlStr,
+    {
+      tlsInsecure = true,
+      apiKey = '',
+      body = undefined,
+      timeoutMs = 45000,
+      onDelta = null,
+    } = {}
+  ) {
+    const start = Date.now();
+    const targetUrl = new URL(targetUrlStr);
+    const isHttps = targetUrl.protocol === 'https:';
+    const transport = isHttps ? https : http;
+    const payload = JSON.stringify(body ?? {});
+    const headers = {
+      Accept: 'text/event-stream, application/json',
+      Connection: 'close',
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': Buffer.byteLength(payload),
+    };
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+      headers['x-litellm-api-key'] = apiKey;
+    }
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const doneResolve = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      const doneReject = (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+
+      const req = transport.request(
+        {
+          protocol: targetUrl.protocol,
+          hostname: targetUrl.hostname,
+          port: targetUrl.port || (isHttps ? 443 : 80),
+          path: `${targetUrl.pathname}${targetUrl.search}`,
+          method: 'POST',
+          headers,
+          agent: isHttps ? (tlsInsecure ? this._insecureAgent : this._secureAgent) : undefined,
+        },
+        (res) => {
+          const statusCode = Number(res.statusCode || 0);
+          const contentType = String(res.headers['content-type'] || '').toLowerCase();
+          const isSse = statusCode >= 200 && statusCode < 300 && contentType.includes('text/event-stream');
+
+          if (!isSse) {
+            const chunks = [];
+            let totalBytes = 0;
+            const maxBytes = 4 * 1024 * 1024;
+            res.on('data', (chunk) => {
+              totalBytes += chunk.length;
+              if (totalBytes <= maxBytes) chunks.push(chunk);
+            });
+            res.on('end', () => {
+              const text = Buffer.concat(chunks).toString('utf8');
+              doneResolve({
+                streamed: false,
+                statusCode,
+                json: parseJsonSafe(text, null),
+                text,
+                latencyMs: Date.now() - start,
+              });
+            });
+            res.on('error', (err) => {
+              doneReject(createHttpError(502, `模型网关读取响应失败：${err?.message || 'stream error'}`));
+            });
+            return;
+          }
+
+          let lineBuf = '';
+          let contentAcc = '';
+          let reasoningAcc = '';
+          let actualModel = '';
+          let finishReason = '';
+          let rawUsage = null;
+          const maxBytes = 4 * 1024 * 1024;
+          let totalBytes = 0;
+
+          const processLine = (rawLine) => {
+            const line = rawLine.replace(/\r$/, '');
+            if (!line || line.startsWith(':')) return;
+            if (!line.startsWith('data:')) return;
+            const dataStr = line.slice(5).trim();
+            if (!dataStr || dataStr === '[DONE]') return;
+            const parsed = parseJsonSafe(dataStr, null);
+            if (!parsed || typeof parsed !== 'object') return;
+            if (parsed.model && typeof parsed.model === 'string') {
+              actualModel = parsed.model;
+            }
+            if (parsed.usage && typeof parsed.usage === 'object') {
+              rawUsage = parsed.usage;
+            }
+            const choice = Array.isArray(parsed.choices) ? parsed.choices[0] : null;
+            if (choice?.finish_reason) {
+              finishReason = String(choice.finish_reason);
+            }
+            const deltaObj = choice?.delta && typeof choice.delta === 'object' ? choice.delta : null;
+            let contentDelta = '';
+            if (typeof deltaObj?.content === 'string') {
+              contentDelta = deltaObj.content;
+            } else if (Array.isArray(deltaObj?.content)) {
+              contentDelta = deltaObj.content
+                .map((p) => (typeof p === 'string' ? p : String(p?.text ?? '')))
+                .join('');
+            } else if (typeof choice?.text === 'string') {
+              contentDelta = choice.text;
+            }
+            const reasoningDelta =
+              typeof deltaObj?.reasoning_content === 'string'
+                ? deltaObj.reasoning_content
+                : typeof deltaObj?.reasoning === 'string'
+                  ? deltaObj.reasoning
+                  : '';
+
+            if (contentDelta) contentAcc += contentDelta;
+            if (reasoningDelta) reasoningAcc += reasoningDelta;
+            if ((contentDelta || reasoningDelta) && typeof onDelta === 'function') {
+              try {
+                onDelta({
+                  delta: contentDelta,
+                  content: contentAcc,
+                  reasoningDelta,
+                  reasoning: reasoningAcc,
+                });
+              } catch {
+                // Ignore callback errors
+              }
+            }
+          };
+
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => {
+            totalBytes += Buffer.byteLength(chunk);
+            if (totalBytes > maxBytes) return;
+            lineBuf += chunk;
+            let nlIdx = lineBuf.indexOf('\n');
+            while (nlIdx >= 0) {
+              const line = lineBuf.slice(0, nlIdx);
+              lineBuf = lineBuf.slice(nlIdx + 1);
+              processLine(line);
+              nlIdx = lineBuf.indexOf('\n');
+            }
+          });
+          res.on('end', () => {
+            if (lineBuf.trim()) {
+              processLine(lineBuf);
+            }
+            doneResolve({
+              streamed: true,
+              statusCode,
+              content: contentAcc,
+              reasoning: reasoningAcc,
+              model: actualModel,
+              finishReason: finishReason || 'stop',
+              usage: rawUsage,
+              latencyMs: Date.now() - start,
+            });
+          });
+          res.on('error', (err) => {
+            doneReject(createHttpError(502, `模型网关流式读取中断：${err?.message || 'stream error'}`));
+          });
+        }
+      );
+
+      req.setTimeout(timeoutMs, () => {
+        const timeoutErr = createHttpError(504, `模型网关请求超时（>${timeoutMs}ms）`);
+        timeoutErr.code = 'ETIMEDOUT';
+        req.destroy(timeoutErr);
+      });
+      req.on('error', (err) => {
+        if (err?.statusCode === 504 || err?.code === 'ETIMEDOUT') {
+          doneReject(err.statusCode ? err : createHttpError(504, `模型网关请求超时（>${timeoutMs}ms）`));
+          return;
+        }
+        if (err?.statusCode) {
+          doneReject(err);
+          return;
+        }
+        const netErr = createHttpError(502, `无法连接模型网关：${err?.message || 'network error'}`);
+        netErr.code = err?.code || 'ECONNREFUSED';
+        doneReject(netErr);
+      });
+      req.write(payload);
+      req.end();
+    });
+  }
+
   async chatCompletionViaGateway({
     model = '',
     messages = [],
@@ -1791,6 +1987,7 @@ export class DshAdapter {
     maxTokens = 2048,
     timeoutMs = 45000,
     override = null,
+    onDelta = null,
   } = {}) {
     const cfg = this.getEffectiveConfig(override);
     const gwUrl = String(cfg.modelGatewayUrl || '').trim().replace(/\/+$/, '');
@@ -1849,19 +2046,34 @@ export class DshAdapter {
       : 0.4;
     const safeMaxTokens = parseIntClamped(maxTokens, 2048, 16, 32768);
     const reqTimeout = parseIntClamped(timeoutMs, 45000, 1000, 120000);
+    const wantStream = typeof onDelta === 'function';
 
-    const res = await this._rawHttpRequest('POST', endpoint, {
-      tlsInsecure: cfg.tlsInsecure,
-      apiKey,
-      body: {
-        model: requestedModel,
-        messages: normalizedMessages,
-        temperature: safeTemp,
-        max_tokens: safeMaxTokens,
-        stream: false,
-      },
-      timeoutMs: reqTimeout,
-    });
+    const res = wantStream
+      ? await this._rawHttpStreamChatCompletion(endpoint, {
+          tlsInsecure: cfg.tlsInsecure,
+          apiKey,
+          body: {
+            model: requestedModel,
+            messages: normalizedMessages,
+            temperature: safeTemp,
+            max_tokens: safeMaxTokens,
+            stream: true,
+          },
+          timeoutMs: reqTimeout,
+          onDelta,
+        })
+      : await this._rawHttpRequest('POST', endpoint, {
+          tlsInsecure: cfg.tlsInsecure,
+          apiKey,
+          body: {
+            model: requestedModel,
+            messages: normalizedMessages,
+            temperature: safeTemp,
+            max_tokens: safeMaxTokens,
+            stream: false,
+          },
+          timeoutMs: reqTimeout,
+        });
 
     if (res.statusCode < 200 || res.statusCode >= 300) {
       if (res.statusCode === 401 || res.statusCode === 403) {
@@ -1872,6 +2084,37 @@ export class DshAdapter {
         status,
         this._extractGatewayError(res, `模型网关对话请求失败（HTTP ${res.statusCode}）`)
       );
+    }
+
+    if (res.streamed) {
+      const content = String(res.content || '').trim();
+      if (!content) {
+        throw createHttpError(502, '模型网关返回了空的回复内容，请检查上游模型配置');
+      }
+      const actualModel = String(res.model || requestedModel).trim() || requestedModel;
+      const rawUsage = res.usage && typeof res.usage === 'object' ? res.usage : null;
+      const promptTokens = Number(rawUsage?.prompt_tokens ?? rawUsage?.input_tokens ?? 0) || 0;
+      const completionTokens = Number(rawUsage?.completion_tokens ?? rawUsage?.output_tokens ?? 0) || 0;
+      const totalTokens =
+        Number(rawUsage?.total_tokens ?? promptTokens + completionTokens) ||
+        promptTokens + completionTokens;
+      return {
+        content,
+        model: actualModel,
+        finishReason: String(res.finishReason || 'stop'),
+        latencyMs: res.latencyMs,
+        usage: rawUsage
+          ? {
+              prompt_tokens: promptTokens,
+              completion_tokens: completionTokens,
+              total_tokens: totalTokens,
+              inputTokens: promptTokens,
+              outputTokens: completionTokens,
+              totalTokens,
+              model: actualModel,
+            }
+          : null,
+      };
     }
 
     if (!res.json || typeof res.json !== 'object') {
