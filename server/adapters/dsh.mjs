@@ -1242,6 +1242,10 @@ export class DshAdapter {
     return this._gatewayModelsCache;
   }
 
+  getCachedHost12QuotaSummary() {
+    return this._host12QuotaCache?.data || null;
+  }
+
   invalidateGatewayModelsCache() {
     this._gatewayModelsCache = { at: 0, ids: null, url: '' };
     this._gatewayModelsInfoCache = { at: 0, url: '', keyHash: '', data: null };
@@ -2116,7 +2120,9 @@ export class DshAdapter {
       /(?:^|\/)(?:o1|o3|o4|gpt-5|gpt-6)/i.test(requestedModel);
     const isAntigravityModel = /^antigravity\//i.test(requestedModel);
     const cleanEffort = String(reasoningEffort || '').trim().toLowerCase();
-    const validEffort = ['none', 'low', 'medium', 'high'].includes(cleanEffort) ? cleanEffort : '';
+    const mappedEffort = cleanEffort === 'minimal' ? (isReasoningModel ? 'none' : 'low') : cleanEffort;
+    const validEffort = ['none', 'low', 'medium', 'high', 'xhigh'].includes(mappedEffort) ? mappedEffort : '';
+    const agyValidEffort = ['low', 'medium', 'high', 'xhigh'].includes(mappedEffort) ? mappedEffort : '';
     const safeTemp = Number.isFinite(Number(temperature))
       ? Math.min(2, Math.max(0, Number(temperature)))
       : 0.4;
@@ -2141,8 +2147,8 @@ export class DshAdapter {
         }
       } else {
         payload.temperature = safeTemp;
-        if (isAntigravityModel && validEffort) {
-          payload.reasoning_effort = validEffort;
+        if (isAntigravityModel && agyValidEffort) {
+          payload.reasoning_effort = agyValidEffort;
         }
       }
       return payload;

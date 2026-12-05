@@ -79,6 +79,18 @@ import {
   getAgentChatSseClientCount,
   onAgentChatSseClientCountChange,
 } from '../lib/agent-chat-events.mjs';
+import {
+  DEFAULT_ROUTING_PRESET,
+  PRESET_META,
+  ROUTING_PRESETS,
+  buildRoutingStatusSnapshot,
+  clampEffortToModel,
+  defaultCircuitBreaker,
+  getModelCapability,
+  normalizeRoutingPreset,
+  parseInlineRoutingDirective,
+  routeModelRequest,
+} from '../lib/model-router.mjs';
 
 export const ASSISTANT_ROOM_ID = 'room-assistant-main';
 export const DEFAULT_ROOM_ID = 'room-homelab-hub';
@@ -91,6 +103,7 @@ const VALID_IN_FLIGHT_POLICIES = new Set(['auto', 'interrupt_merge', 'guide', 'p
 const VALID_EXECUTION_MODES = new Set(['dsh_acp', 'dsh_role', 'local_acp']);
 const VALID_USAGE_DAYS = new Set([7, 30, 90]);
 const VALID_THOUGHT_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
+const VALID_GATEWAY_EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
 const ACP_MODEL_ID_RE = /^[a-zA-Z0-9._:@/+-]{1,128}$/;
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'error', 'denied', 'cancelled', 'expired']);
 const LIFECYCLE_ONLY_TRACE_TOOLS = new Set(['queued', 'running', 'completed', 'event', 'pending']);
@@ -429,6 +442,66 @@ function saveDisabledModelIds(db, ids = []) {
   return clean;
 }
 
+function getAutoRoutingPreset(db) {
+  const raw = readAgentChatConfigValue(db, 'auto_routing_preset');
+  return normalizeRoutingPreset(raw);
+}
+
+function saveAutoRoutingPreset(db, preset) {
+  const clean = normalizeRoutingPreset(preset);
+  upsertConfigKey(db, 'auto_routing_preset', clean);
+  return clean;
+}
+
+function extractRouterCatalogSets(
+  catalogModels = [],
+  { gwInfo = null, cachedGwModels = null, liveReady = false, gatewayAvailable = false } = {}
+) {
+  const gwSet = new Set();
+  const dshSet = new Set();
+
+  if (gatewayAvailable) {
+    if (gwInfo?.synced && Array.isArray(gwInfo.models)) {
+      for (const gm of gwInfo.models) {
+        if (!gm || gm.blocked) continue;
+        if (gm.modelName) gwSet.add(String(gm.modelName).trim());
+        if (gm.providerModel) gwSet.add(String(gm.providerModel).trim());
+      }
+    }
+    if (Array.isArray(cachedGwModels?.ids)) {
+      for (const id of cachedGwModels.ids) {
+        if (id) gwSet.add(String(id).trim());
+      }
+    }
+    for (const m of Array.isArray(catalogModels) ? catalogModels : []) {
+      if (!m || m.available === false || m.blocked) continue;
+      if (m.gatewayManaged || m.gatewaySynced) {
+        if (m.id) gwSet.add(String(m.id).trim());
+      }
+    }
+  }
+
+  if (liveReady) {
+    for (const m of Array.isArray(catalogModels) ? catalogModels : []) {
+      if (!m || m.available === false || m.blocked) continue;
+      if (m.isDshSchedulable !== false) {
+        if (m.id) dshSet.add(String(m.id).trim());
+      }
+    }
+  }
+
+  return {
+    availableGatewayIds: gatewayAvailable
+      ? gwSet.size > 0
+        ? gwSet
+        : gwInfo?.synced
+          ? gwSet
+          : null
+      : new Set(),
+    availableDshIds: liveReady ? dshSet : new Set(),
+  };
+}
+
 function annotateModelsWithUserToggle(models = [], disabledSet = new Set()) {
   const list = Array.isArray(models) ? models : [];
   return list.map((m) => {
@@ -612,6 +685,7 @@ function getEnrichedPublicConfig(db, dsh) {
     ...pub,
     executionMode: getEffectiveExecutionMode(db, dsh),
     disabledModelIds: getDisabledModelIds(db),
+    autoRoutingPreset: getAutoRoutingPreset(db),
   };
 }
 
@@ -1325,6 +1399,8 @@ function mapMessageRow(row) {
     thoughtLevel,
     autoModelSelected: Boolean(meta?.autoModelSelected),
     tierReason: String(meta?.tierReason || ''),
+    routingBadge: String(meta?.routingBadge || ''),
+    routingMeta: meta?.routingMeta && typeof meta.routingMeta === 'object' ? meta.routingMeta : null,
     modelSwitches: Array.isArray(meta?.modelSwitches) ? meta.modelSwitches : [],
     elapsedMs: derivedElapsed,
     tokenEst,
@@ -3009,11 +3085,11 @@ export function resolveRouting({
       : roles.map((r) => r.id)
   );
   const allEnabledRoles = roles.filter((r) => r.enabled !== false);
-  const availableRoles = allEnabledRoles.filter((r) => memberSet.has(r.id) || r.id === 'chief');
-  // In #channels & main assistant, @mention can summon any enabled role (auto-joined on dispatch in #channels)
-  const mentionLookupRoles = isDmRoom ? availableRoles : allEnabledRoles;
+  const availableRoles = allEnabledRoles.filter((r) => memberSet.has(r.id));
+  // Only allow @mentions targeting roles actually visible in the current room
+  const mentionLookupRoles = isAssistantRoom ? allEnabledRoles.filter((r) => r.id === 'chief') : availableRoles;
   const allRoleById = new Map(allEnabledRoles.map((r) => [r.id, r]));
-  const roleById = new Map((isDmRoom ? availableRoles : allEnabledRoles).map((r) => [r.id, r]));
+  const roleById = new Map(mentionLookupRoles.map((r) => [r.id, r]));
   const fallbackRoleId =
     availableRoles.some((r) => r.id === (room.defaultRoleId ?? room.default_role_id))
       ? (room.defaultRoleId ?? room.default_role_id)
@@ -4118,6 +4194,26 @@ async function dispatchRoleMessagesInRoom({
   } catch {
     catalogModels = [];
   }
+  let cachedGwInfo = null;
+  if (gatewayAvailable && typeof dsh.listGatewayModels === 'function') {
+    try {
+      cachedGwInfo = await dsh.listGatewayModels({ forceRefresh: false });
+    } catch {
+      cachedGwInfo = null;
+    }
+  }
+  const cachedQuotaSummary =
+    typeof dsh.getCachedHost12QuotaSummary === 'function' ? dsh.getCachedHost12QuotaSummary() : null;
+  if (!cachedQuotaSummary && liveReady && typeof dsh.fetchHost12QuotaSummary === 'function') {
+    void dsh.fetchHost12QuotaSummary({ force: false }).catch(() => {});
+  }
+  const autoRoutingPreset = getAutoRoutingPreset(db);
+  const routerCatalogSets = extractRouterCatalogSets(catalogModels, {
+    gwInfo: cachedGwInfo,
+    cachedGwModels: dsh.getCachedGatewayModels?.(),
+    liveReady,
+    gatewayAvailable,
+  });
   let overallInFlightAction = 'normal';
   let overallAffectedMsgId = '';
 
@@ -4267,6 +4363,13 @@ async function dispatchRoleMessagesInRoom({
       }
     }
 
+    // Parse optional inline routing directive (/free, /fast, /deep, /max) and strip from prompt text
+    const inlineDirectiveParsed = parseInlineRoutingDirective(effectiveUserContent);
+    const inlineDirective = inlineDirectiveParsed.directive;
+    if (inlineDirective && inlineDirectiveParsed.strippedText.trim()) {
+      effectiveUserContent = inlineDirectiveParsed.strippedText.trim();
+    }
+
     if (textAttachmentBlock) {
       effectiveUserContent = `${effectiveUserContent}\n\n${textAttachmentBlock}`;
     }
@@ -4299,13 +4402,22 @@ async function dispatchRoleMessagesInRoom({
     }
 
     // Assemble role-targeted context with cross-divider quote anchor + affinity tiering + role compaction + role skills
+    const cleanedDirectiveText =
+      inlineDirective && inlineDirectiveParsed.strippedText.trim()
+        ? inlineDirectiveParsed.strippedText.trim()
+        : '';
+    const contextMessages = cleanedDirectiveText
+      ? existingMessages.map((m) =>
+          m && m.id === userMsgId ? { ...m, content: cleanedDirectiveText } : m
+        )
+      : existingMessages;
     const roleContext = assembleRoomContext({
       room: updatedRoom,
-      messages: existingMessages,
+      messages: contextMessages,
       roles,
       targetRoleId,
       roleContextRow: getRoleContextRow(db, roomId, targetRoleId),
-      currentQuery: content,
+      currentQuery: cleanedDirectiveText || content,
       replyToMsgId,
       replyToMessageIds,
       pageContext,
@@ -4336,7 +4448,8 @@ async function dispatchRoleMessagesInRoom({
     const displaySenderName = resolveDisplaySenderName(roleObj, updatedRoom);
 
     const isLiveChiefSmartTier = Boolean(liveReady && gatewayAvailable && !isDemoMode && targetRoleId === 'chief' && !useTeam);
-    // Dynamic model & thought level decision via selectAcpTier (assistant-driven)
+    const effectiveIsChitchat = isChitchat && !inlineDirective;
+    // Dynamic model & thought level decision via selectAcpTier (assistant-driven baseline)
     const tierPlan = selectAcpTier(effectiveUserContent, {
       roleId: isLiveChiefSmartTier ? '' : targetRoleId,
     });
@@ -4355,12 +4468,10 @@ async function dispatchRoleMessagesInRoom({
       hasImages: Array.isArray(imageDataUrls) && imageDataUrls.length > 0,
       tierPlan,
     });
-    const useModelGateway = fastGatewayEligible;
-    const useLocalAcp = !liveReady && !useModelGateway && !useTeam && configuredExecMode === 'local_acp';
-    const isUnconfigured = !liveReady && !useModelGateway && !useLocalAcp && !isDemoMode;
+    let useModelGateway = fastGatewayEligible;
 
     const dynamicGeminiModel = `antigravity/${tierPlan.model}`;
-    const tierReason =
+    let tierReason =
       useModelGateway && liveReady
         ? tierPlan.tier === 'fast'
           ? 'Hermes 快路径 → 12 号机流式网关极速直答'
@@ -4396,6 +4507,103 @@ async function dispatchRoleMessagesInRoom({
       ? dynamicGeminiModel
       : '';
 
+    // Lookup previous assistant turn's routingMeta for multi-turn hysteresis
+    let previousTurnMeta = null;
+    {
+      const { segment: histSeg } = getActiveSegmentAfterLastDivider(existingMessages, currentDividerId);
+      for (let hi = histSeg.length - 1; hi >= 0; hi--) {
+        const hm = histSeg[hi];
+        if (!hm || hm.senderType !== 'agent') continue;
+        if (hm.status === 'cancelled' || hm.status === 'failed') continue;
+        if (hm.roleId && hm.roleId !== targetRoleId) continue;
+        const rm = hm.routingMeta || hm.meta?.routingMeta;
+        if (rm && typeof rm === 'object' && rm.tier) {
+          previousTurnMeta = rm;
+          break;
+        }
+        if (hm.meta?.tier) {
+          previousTurnMeta = { tier: hm.meta.tier, intent: '', pool: '' };
+          break;
+        }
+      }
+    }
+
+    // Unified 4-Pool Auto-Router decision
+    let adoptedRouteResult = null;
+    let routingBadge = '';
+    let routingMeta = null;
+    let routingFallbackChain = [];
+
+    if (isAutoTierEligible && (liveReady || gatewayAvailable) && !isDemoMode && !useTeam) {
+      const allowGatewayForRouter = Boolean(fastGatewayEligible);
+      const routerInputText = inlineDirective
+        ? `/${inlineDirective} ${effectiveUserContent}`
+        : effectiveUserContent;
+      const routerCandidate = routeModelRequest({
+        text: routerInputText,
+        roleId: targetRoleId,
+        historyTokens: Number(roleContext?.contextStats?.usedTokens || 0),
+        hasImages: Array.isArray(imageDataUrls) && imageDataUrls.length > 0,
+        hasTextAttachments: Boolean(textAttachmentBlock),
+        previousTurnMeta,
+        preset: autoRoutingPreset,
+        quotaSummary: cachedQuotaSummary,
+        availableGatewayIds: allowGatewayForRouter ? routerCatalogSets.availableGatewayIds : new Set(),
+        availableDshIds: liveReady ? routerCatalogSets.availableDshIds : new Set(),
+        disabledIds: disabledModelSet,
+        roleThoughtLevel: roleManualThought || '',
+        circuitBreaker: defaultCircuitBreaker,
+        liveReady,
+        gatewayAvailable: allowGatewayForRouter,
+        nowMs,
+      });
+
+      // Avoid falling into Paid Fallback solely because a DSH-only catalog uses suffixed model IDs (e.g. *-high)
+      const hasNonPaidCatalogFallback = Boolean(
+        routerCandidate.isPaidFallback &&
+          liveReady &&
+          catalogModels.some(
+            (m) =>
+              m &&
+              m.id &&
+              m.available !== false &&
+              !m.blocked &&
+              !disabledModelSet.has(m.id) &&
+              !isPaidApiGatewayModel(m.id) &&
+              !defaultCircuitBreaker.isCoolingDown(m.id, nowMs).cooling
+          )
+      );
+
+      if (routerCandidate.model && !hasNonPaidCatalogFallback) {
+        adoptedRouteResult = routerCandidate;
+        routingBadge = routerCandidate.routingBadge;
+        routingMeta = routerCandidate.routingMeta;
+        routingFallbackChain = routerCandidate.fallbackChain;
+        tierReason = routerCandidate.tierReason;
+        if (routerCandidate.transport === 'dsh_acp' && liveReady) {
+          useModelGateway = false;
+        } else if (routerCandidate.transport === 'gateway' && allowGatewayForRouter) {
+          useModelGateway = true;
+        }
+      }
+    }
+
+    // Transport fix: if explicit user/role model is opencode/* or DSH-only (not in LiteLLM gateway),
+    // dispatch via dsh_acp instead of letting resolveGatewayChatModel silently hijack it.
+    if (!adoptedRouteResult && useModelGateway && effectiveRoleDefaultModel && liveReady) {
+      const gwSet = routerCatalogSets.availableGatewayIds;
+      const dshSet = routerCatalogSets.availableDshIds;
+      const isOpenCodeModel = /^opencode\//i.test(effectiveRoleDefaultModel);
+      const missingFromGateway =
+        gwSet instanceof Set && gwSet.size > 0 && !gwSet.has(effectiveRoleDefaultModel);
+      if (isOpenCodeModel || (missingFromGateway && dshSet.has(effectiveRoleDefaultModel))) {
+        useModelGateway = false;
+      }
+    }
+
+    const useLocalAcp = !liveReady && !useModelGateway && !useTeam && configuredExecMode === 'local_acp';
+    const isUnconfigured = !liveReady && !useModelGateway && !useLocalAcp && !isDemoMode;
+
     const isRoleModelDshSchedulable = Boolean(
       effectiveRoleDefaultModel &&
         catalogModels.some(
@@ -4408,12 +4616,16 @@ async function dispatchRoleMessagesInRoom({
       !useTeam &&
       !useLocalAcp &&
       (configuredExecMode === 'dsh_acp' ||
+        Boolean(adoptedRouteResult && adoptedRouteResult.transport === 'dsh_acp') ||
         isAcpModelId(effectiveRoleDefaultModel || roleObj.defaultModel) ||
         isRoleModelDshSchedulable);
     let selectedAcpModel = '';
     let autoModelSelected = false;
     if (!isUnconfigured && (useLocalAcp || shouldUseDshAcp || useModelGateway)) {
-      if (isAutoTierEligible) {
+      if (adoptedRouteResult) {
+        selectedAcpModel = adoptedRouteResult.model;
+        autoModelSelected = true;
+      } else if (isAutoTierEligible) {
         selectedAcpModel = await dsh.resolveAcpModel({
           dynamicModel: effectiveDynamicModel,
           roleDefaultModel: effectiveRoleDefaultModel,
@@ -4474,6 +4686,7 @@ async function dispatchRoleMessagesInRoom({
     if (
       !isUnconfigured &&
       !useModelGateway &&
+      !adoptedRouteResult &&
       targetRoleId === 'chief' &&
       !isLiveChiefSmartTier &&
       isAutoTierEligible &&
@@ -4488,13 +4701,15 @@ async function dispatchRoleMessagesInRoom({
     const modelSuffixEffort = extractModelEffortSuffix(effectiveModelUsed);
     let effectiveThoughtLevel = isUnconfigured
       ? ''
-      : roleManualThought
-        ? roleManualThought
-        : modelSuffixEffort
-          ? modelSuffixEffort
-          : targetRoleId === 'chief' && !isLiveChiefSmartTier
-            ? 'high'
-            : tierPlan.thoughtLevel || 'medium';
+      : adoptedRouteResult
+        ? adoptedRouteResult.effort
+        : roleManualThought
+          ? roleManualThought
+          : modelSuffixEffort
+            ? modelSuffixEffort
+            : targetRoleId === 'chief' && !isLiveChiefSmartTier
+              ? 'high'
+              : tierPlan.thoughtLevel || 'medium';
     let dshScheduledEffort = null;
     if (!isUnconfigured && effectiveModelUsed) {
       const matchedCatalogModel = catalogModels.find((m) => m && m.id === effectiveModelUsed);
@@ -4511,14 +4726,17 @@ async function dispatchRoleMessagesInRoom({
         // DSH contract: models with efforts: [] (all antigravity/* & deepseek-*) or baked-in effort suffix
         // MUST send effort: null in scheduled_model, otherwise DSH rejects with 'schedule model unavailable'.
         dshScheduledEffort = null;
-        if (hasExplicitEmptyEfforts && !modelSuffixEffort) {
+        // Only clear effectiveThoughtLevel for DSH dispatch; keep router-computed effort for LiteLLM gateway!
+        if (hasExplicitEmptyEfforts && !modelSuffixEffort && !useModelGateway) {
           effectiveThoughtLevel = '';
         }
       } else if (supportedEfforts.length > 0) {
         if (!effectiveThoughtLevel || !supportedEfforts.includes(effectiveThoughtLevel)) {
-          effectiveThoughtLevel = supportedEfforts.includes('medium')
-            ? 'medium'
-            : supportedEfforts[0];
+          if (!useModelGateway || !VALID_GATEWAY_EFFORTS.has(effectiveThoughtLevel)) {
+            effectiveThoughtLevel = supportedEfforts.includes('medium')
+              ? 'medium'
+              : supportedEfforts[0];
+          }
         }
         dshScheduledEffort = effectiveThoughtLevel;
       } else {
@@ -4650,8 +4868,11 @@ async function dispatchRoleMessagesInRoom({
           ...(userMsgId ? { triggerMessageId: userMsgId } : {}),
           thoughtLevel: effectiveThoughtLevel,
           autoModelSelected,
-          tier: tierPlan.tier,
+          tier: adoptedRouteResult ? adoptedRouteResult.legacyTier : tierPlan.tier,
           tierReason,
+          ...(routingBadge ? { routingBadge } : {}),
+          ...(routingMeta ? { routingMeta } : {}),
+          ...(routingFallbackChain.length > 0 ? { routingFallbackChain } : {}),
           routeCode: routing.reason || routing.routeMode,
           ...(pageContext ? { pageContext } : {}),
           ...(initialModelSwitches.length > 0 ? { modelSwitches: initialModelSwitches } : {}),
@@ -4733,11 +4954,15 @@ async function dispatchRoleMessagesInRoom({
         imageDataUrls,
         selectedModel: effectiveModelUsed,
         thoughtLevel: effectiveThoughtLevel,
-        tier: tierPlan.tier,
+        tier: adoptedRouteResult ? adoptedRouteResult.legacyTier : tierPlan.tier,
+        fallbackChain: routingFallbackChain,
+        routingMeta,
+        routingBadge,
+        tierReason,
         copilotCtx,
         pageContext,
         activePageSnapshot,
-        isChitchat,
+        isChitchat: effectiveIsChitchat,
       });
     } else if (useLocalAcp) {
       scheduleLocalAcpExecution(db, dsh, {
@@ -7735,6 +7960,10 @@ function scheduleModelGatewayExecution(
     selectedModel = DEFAULT_ACP_MODEL,
     thoughtLevel = 'medium',
     tier = 'default',
+    fallbackChain = [],
+    routingMeta = null,
+    routingBadge = '',
+    tierReason = '',
     copilotCtx = null,
     pageContext = null,
     activePageSnapshot = null,
@@ -7834,7 +8063,12 @@ function scheduleModelGatewayExecution(
       }
       const recentHistory = historyTurns.slice(-10);
       const lastTurn = recentHistory[recentHistory.length - 1];
-      if (lastTurn && lastTurn.role === 'user' && lastTurn.content === String(userContent || '').trim()) {
+      if (
+        lastTurn &&
+        lastTurn.role === 'user' &&
+        (lastTurn.content === String(userContent || '').trim() ||
+          parseInlineRoutingDirective(lastTurn.content).strippedText.trim() === String(userContent || '').trim())
+      ) {
         recentHistory.pop();
       }
       if (snapshots.length === 0 && recentHistory.length === 0 && !isChitchat && promptContext) {
@@ -7864,42 +8098,120 @@ function scheduleModelGatewayExecution(
       ];
 
       const disabledGwSet = new Set(getDisabledModelIds(db));
-      const targetModel = await resolveGatewayChatModel(
-        dsh,
-        selectedModel,
-        role.defaultModel,
-        disabledGwSet,
-        { tier, avoidPaidApi: true }
-      );
-      const gwReasoningEffort = isChitchat
-        ? 'low'
-        : VALID_THOUGHT_LEVELS.has(String(thoughtLevel || '').toLowerCase())
-          ? String(thoughtLevel).toLowerCase()
+      const baseEffort = VALID_GATEWAY_EFFORTS.has(String(thoughtLevel || '').toLowerCase())
+        ? String(thoughtLevel).toLowerCase()
+        : isChitchat
+          ? 'low'
           : tier === 'fast'
             ? 'low'
             : tier === 'deep'
               ? 'high'
               : 'medium';
+
+      // Build ordered gateway attempt list (up to 3 cross-pool failover attempts)
+      const gwAttempts = [];
+      const seenAttemptModels = new Set();
+      const pushAttempt = (cand) => {
+        if (!cand || !cand.model || seenAttemptModels.has(cand.model) || disabledGwSet.has(cand.model)) return;
+        seenAttemptModels.add(cand.model);
+        const capInfo = getModelCapability(cand.model);
+        const rawEff =
+          cand.effort !== undefined && cand.effort !== null
+            ? String(cand.effort).trim().toLowerCase()
+            : baseEffort;
+        const effort = capInfo ? clampEffortToModel(rawEff, cand.model) : rawEff;
+        gwAttempts.push({
+          model: cand.model,
+          effort,
+          pool: cand.pool || capInfo?.pool || '',
+          poolLabel: cand.poolLabel || '',
+          isPaidFallback: Boolean(cand.isPaidFallback || capInfo?.isPaidFallback || isPaidApiGatewayModel(cand.model)),
+        });
+      };
+
+      const gatewayChain = Array.isArray(fallbackChain)
+        ? fallbackChain.filter((c) => c && c.transport === 'gateway' && c.model && !disabledGwSet.has(c.model))
+        : [];
+      if (gatewayChain.length > 0) {
+        for (const item of gatewayChain) {
+          pushAttempt(item);
+          if (gwAttempts.length >= 3) break;
+        }
+      }
+      if (gwAttempts.length === 0) {
+        const resolvedPrimary = await resolveGatewayChatModel(
+          dsh,
+          selectedModel,
+          role.defaultModel,
+          disabledGwSet,
+          { tier, avoidPaidApi: true }
+        );
+        pushAttempt({ model: resolvedPrimary, effort: baseEffort });
+      }
+
       const gwDeltaEmitter = createDeltaEmitter({ roomId, messageId, minIntervalMs: 90 });
       let gwRes;
+      let usedAttempt = gwAttempts[0];
+      const failoverSwitches = [];
       try {
-        gwRes = await dsh.chatCompletionViaGateway({
-          model: targetModel,
-          messages: llmMessages,
-          temperature: 0.4,
-          reasoningEffort: gwReasoningEffort,
-          maxTokens: 2048,
-          timeoutMs: 45000,
-          onDelta: ({ content: partialContent, reasoning }) => {
-            gwDeltaEmitter.push({
-              ...(typeof partialContent === 'string' ? { content: partialContent } : {}),
-              ...(typeof reasoning === 'string' && reasoning ? { thinkingText: reasoning } : {}),
+        for (let attemptIdx = 0; attemptIdx < gwAttempts.length; attemptIdx++) {
+          const cand = gwAttempts[attemptIdx];
+          usedAttempt = cand;
+          let receivedTextChunk = false;
+          try {
+            gwRes = await dsh.chatCompletionViaGateway({
+              model: cand.model,
+              messages: llmMessages,
+              temperature: 0.4,
+              reasoningEffort: cand.effort,
+              maxTokens: 2048,
+              timeoutMs: 45000,
+              onDelta: ({ content: partialContent, reasoning }) => {
+                if (typeof partialContent === 'string' && partialContent.length > 0) {
+                  receivedTextChunk = true;
+                }
+                gwDeltaEmitter.push({
+                  ...(typeof partialContent === 'string' ? { content: partialContent } : {}),
+                  ...(typeof reasoning === 'string' && reasoning ? { thinkingText: reasoning } : {}),
+                });
+              },
             });
-          },
-        });
+            defaultCircuitBreaker.recordSuccess(cand.model);
+            break;
+          } catch (attemptErr) {
+            const statusCode = Number(attemptErr?.statusCode || attemptErr?.status || 0);
+            const errMsg = String(attemptErr?.message || attemptErr || 'gateway error');
+            defaultCircuitBreaker.recordFailure(cand.model, { statusCode, reason: errMsg });
+
+            const canRetryNext =
+              !receivedTextChunk &&
+              attemptIdx + 1 < gwAttempts.length &&
+              statusCode !== 401 &&
+              statusCode !== 403;
+            if (!canRetryNext) {
+              throw attemptErr;
+            }
+            const midRow = db.db
+              .prepare('SELECT status FROM agent_chat_messages WHERE id = ?')
+              .get(messageId);
+            if (!midRow || TERMINAL_STATUSES.has(midRow.status) || midRow.status === 'cancelling') {
+              return;
+            }
+            const nextCand = gwAttempts[attemptIdx + 1];
+            failoverSwitches.push({
+              fromModel: cand.model,
+              fromThought: cand.effort,
+              toModel: nextCand.model,
+              toThought: nextCand.effort,
+              reason: `熔断自动切流：${cand.model} 失败 (${statusCode || 'err'}: ${errMsg.slice(0, 80)}) → 切至 ${nextCand.model}`,
+              at: nowIso(),
+            });
+          }
+        }
       } finally {
         gwDeltaEmitter.stop();
       }
+      const gwReasoningEffort = usedAttempt?.effort ?? baseEffort;
 
       const latest = db.db
         .prepare('SELECT id, status, meta_json, traces_json FROM agent_chat_messages WHERE id = ?')
@@ -7919,10 +8231,17 @@ function scheduleModelGatewayExecution(
         output: `[${snap.label || snap.view}] ${snap.summaryText}`,
         at: ts,
       }));
+      const failoverTraces = failoverSwitches.map((sw) => ({
+        id: generateId('tr'),
+        tool: 'model_switch',
+        output: `model_switch: ${sw.fromModel} (${sw.fromThought || '-'}) → ${sw.toModel} (${sw.toThought || '-'}) · ${sw.reason}`,
+        at: sw.at,
+      }));
       const mergedTraces = [
         ...existingTraces,
         ...snapshotTraces,
-        ...(isChitchat
+        ...failoverTraces,
+        ...(isChitchat && failoverTraces.length === 0
           ? []
           : [
               {
@@ -7984,12 +8303,56 @@ function scheduleModelGatewayExecution(
         isChitchat,
       });
 
+      const prevSwitches = Array.isArray(latestMeta?.modelSwitches) ? latestMeta.modelSwitches : [];
+      const combinedSwitches = [...prevSwitches, ...failoverSwitches];
+      const fallbackUsed = failoverSwitches.length > 0;
+      const baseRoutingMeta =
+        (latestMeta?.routingMeta && typeof latestMeta.routingMeta === 'object' ? latestMeta.routingMeta : null) ||
+        (routingMeta && typeof routingMeta === 'object' ? routingMeta : null);
+      const nextRoutingMeta = baseRoutingMeta
+        ? {
+            ...baseRoutingMeta,
+            effort: gwReasoningEffort,
+            ...(fallbackUsed
+              ? {
+                  fallbackUsed: true,
+                  fallbackFrom: gwAttempts[0]?.model || selectedModel,
+                  pool: usedAttempt?.pool || baseRoutingMeta.pool || '',
+                  poolLabel: usedAttempt?.poolLabel || baseRoutingMeta.poolLabel || '',
+                  isPaidFallback: Boolean(usedAttempt?.isPaidFallback),
+                }
+              : {}),
+          }
+        : fallbackUsed
+          ? {
+              fallbackUsed: true,
+              fallbackFrom: gwAttempts[0]?.model || selectedModel,
+              pool: usedAttempt?.pool || '',
+              poolLabel: usedAttempt?.poolLabel || '',
+              isPaidFallback: Boolean(usedAttempt?.isPaidFallback),
+              effort: gwReasoningEffort,
+            }
+          : null;
+      const nextRoutingBadge = fallbackUsed
+        ? usedAttempt?.isPaidFallback
+          ? '⚡ 熔断兜底'
+          : latestMeta?.routingBadge || routingBadge || '✦ 降级切流'
+        : latestMeta?.routingBadge || routingBadge || '';
+      const baseTierReason = String(latestMeta?.tierReason || tierReason || '').trim();
+      const nextTierReason = fallbackUsed
+        ? `${baseTierReason ? `${baseTierReason} · ` : ''}主选 ${gwAttempts[0]?.model || selectedModel} 异常熔断 → 已无缝切至 ${gwRes.model}${usedAttempt?.isPaidFallback ? '（付费兜底）' : ''}`
+        : baseTierReason;
+
       const nextMeta = {
         ...latestMeta,
         mode: 'model_gateway',
         executionMode: 'model_gateway',
         modelUsed: gwRes.model,
-        thoughtLevel: gwReasoningEffort || thoughtLevel,
+        thoughtLevel: gwReasoningEffort,
+        ...(nextTierReason ? { tierReason: nextTierReason } : {}),
+        ...(nextRoutingBadge ? { routingBadge: nextRoutingBadge } : {}),
+        ...(nextRoutingMeta ? { routingMeta: nextRoutingMeta } : {}),
+        ...(combinedSwitches.length > 0 ? { modelSwitches: combinedSwitches } : {}),
         latencyMs: gwRes.latencyMs,
         elapsedMs: gwRes.latencyMs,
         ...(panelCards.length > 0 ? { panelCards } : {}),
@@ -9529,6 +9892,7 @@ export async function handleAgentChatRoutes(ctx) {
       latencyMs: 0,
     };
 
+    let bootGwInfo = null;
     if (liveReady) {
       const start = Date.now();
       try {
@@ -9537,9 +9901,9 @@ export async function handleAgentChatRoutes(ctx) {
         connection = { mode: 'live', connected: true, latencyMs: Date.now() - start };
         if (publicConfig.hasModelGatewayKey) {
           try {
-            const gwInfo = await dsh.listGatewayModels({ forceRefresh: false });
-            if (gwInfo.synced && Array.isArray(gwInfo.models)) {
-              models = dsh._mergeGatewayModelsIntoCatalog(models, gwInfo.models);
+            bootGwInfo = await dsh.listGatewayModels({ forceRefresh: false });
+            if (bootGwInfo.synced && Array.isArray(bootGwInfo.models)) {
+              models = dsh._mergeGatewayModelsIntoCatalog(models, bootGwInfo.models);
             }
           } catch {
             // Optional gateway merge
@@ -9558,6 +9922,27 @@ export async function handleAgentChatRoutes(ctx) {
     const annotatedBootModels = annotateModelsWithUserToggle(models, bootDisabledSet);
     const availableBootModels = annotatedBootModels.filter((m) => m && m.available !== false && m.enabled !== false);
     const enrichedRoles = await enrichRolesWithEffectiveModel(db, dsh, roles, models);
+    const bootCachedQuota =
+      typeof dsh.getCachedHost12QuotaSummary === 'function' ? dsh.getCachedHost12QuotaSummary() : null;
+    if (!bootCachedQuota && liveReady && typeof dsh.fetchHost12QuotaSummary === 'function') {
+      void dsh.fetchHost12QuotaSummary({ force: false }).catch(() => {});
+    }
+    const bootRouterSets = extractRouterCatalogSets(annotatedBootModels, {
+      gwInfo: bootGwInfo,
+      cachedGwModels: dsh.getCachedGatewayModels?.(),
+      liveReady,
+      gatewayAvailable: gatewayReady,
+    });
+    const routingStatus = buildRoutingStatusSnapshot({
+      preset: publicConfig.autoRoutingPreset,
+      quotaSummary: bootCachedQuota,
+      availableGatewayIds: bootRouterSets.availableGatewayIds,
+      availableDshIds: bootRouterSets.availableDshIds,
+      disabledIds: publicConfig.disabledModelIds || [],
+      circuitBreaker: defaultCircuitBreaker,
+      liveReady,
+      gatewayAvailable: gatewayReady,
+    });
 
     sendJson(res, 200, {
       ok: true,
@@ -9574,6 +9959,7 @@ export async function handleAgentChatRoutes(ctx) {
       managedModels: annotatedBootModels,
       availableModels: availableBootModels,
       planModels,
+      routingStatus,
     });
     return true;
   }
@@ -9657,6 +10043,15 @@ export async function handleAgentChatRoutes(ctx) {
       }
       upsertConfigKey(db, 'default_acp_model', modelId);
       updatedFields.push('defaultAcpModel');
+    }
+
+    if (body.autoRoutingPreset !== undefined) {
+      const rawPreset = String(body.autoRoutingPreset ?? '').trim().toLowerCase();
+      if (!ROUTING_PRESETS.includes(rawPreset)) {
+        return sendError(res, 400, 'autoRoutingPreset 必须为 balanced、speed 或 free_first');
+      }
+      saveAutoRoutingPreset(db, rawPreset);
+      updatedFields.push('autoRoutingPreset');
     }
 
     if (body.modelGatewayUrl !== undefined) {
@@ -9866,6 +10261,34 @@ export async function handleAgentChatRoutes(ctx) {
       deepseekBalance,
     });
 
+    const usageGatewayAvailable = Boolean(dsh.isModelGatewayChatReady?.());
+    const usageRouterSets = extractRouterCatalogSets(catalog, {
+      gwInfo: gatewayModels,
+      cachedGwModels: gwCache,
+      liveReady,
+      gatewayAvailable: usageGatewayAvailable,
+    });
+    const usageQuotaSummary =
+      geminiQuota?.status === 'ready' || gptQuota?.status === 'ready' || deepseekBalance?.status === 'ready'
+        ? {
+            google: geminiQuota,
+            gpt: gptQuota,
+            deepseek: deepseekBalance,
+          }
+        : typeof dsh.getCachedHost12QuotaSummary === 'function'
+          ? dsh.getCachedHost12QuotaSummary()
+          : null;
+    const routingStatus = buildRoutingStatusSnapshot({
+      preset: publicConfig.autoRoutingPreset,
+      quotaSummary: usageQuotaSummary,
+      availableGatewayIds: usageRouterSets.availableGatewayIds,
+      availableDshIds: usageRouterSets.availableDshIds,
+      disabledIds: publicConfig.disabledModelIds || [],
+      circuitBreaker: defaultCircuitBreaker,
+      liveReady,
+      gatewayAvailable: usageGatewayAvailable,
+    });
+
     sendJson(res, 200, {
       ok: true,
       days,
@@ -9883,6 +10306,7 @@ export async function handleAgentChatRoutes(ctx) {
       localUsage,
       quotaLimitedTasks,
       providerQuotas,
+      routingStatus,
       config: publicConfig,
       roles,
     });

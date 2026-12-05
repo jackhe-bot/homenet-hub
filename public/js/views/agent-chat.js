@@ -1097,6 +1097,7 @@ function renderHtmlPreviewCardsHtml(msgId, rawMarkdown) {
                 <button type="button" class="ac-html-vp-btn ${mode === 'desktop' ? 'active' : ''}" data-html-vp="${esc(key)}" data-vp-mode="desktop" title="桌面宽屏预览">桌面</button>
                 <button type="button" class="ac-html-vp-btn ${mode === 'mobile' ? 'active' : ''}" data-html-vp="${esc(key)}" data-vp-mode="mobile" title="手机端 390px 预览">手机</button>
               </div>
+              <button type="button" class="ac-html-act-btn" data-html-copy="${esc(key)}" title="复制 HTML 源码">复制源码</button>
               <button type="button" class="ac-html-act-btn" data-html-fullscreen="${esc(key)}" title="全屏交互预览">⤢ 全屏</button>
               <button type="button" class="ac-html-act-btn" data-html-newtab="${esc(key)}" title="在新标签页打开">↗ 新标签</button>
               <button type="button" class="ac-html-act-btn" data-html-collapse="${esc(key)}">${collapsed ? '展开' : '收起'}</button>
@@ -1198,6 +1199,23 @@ function hydrateHtmlPreviewCards(scopeEl) {
       card?.querySelectorAll('[data-html-vp]').forEach((b) => {
         b.classList.toggle('active', b.getAttribute('data-vp-mode') === mode);
       });
+    });
+  });
+
+  scopeEl.querySelectorAll('[data-html-copy]').forEach((btn) => {
+    if (btn.dataset.htmlBound) return;
+    btn.dataset.htmlBound = '1';
+    btn.addEventListener('click', async () => {
+      const entry = htmlPreviewRegistry.get(btn.getAttribute('data-html-copy') || '');
+      if (!entry?.htmlDoc) return;
+      try {
+        await navigator.clipboard.writeText(entry.htmlDoc);
+        const orig = btn.textContent;
+        btn.textContent = '已复制 ✓';
+        setTimeout(() => { btn.textContent = orig; }, 1600);
+      } catch {
+        toast('复制失败，请手动在「新标签」中查看源码', 'warn');
+      }
     });
   });
 
@@ -1923,6 +1941,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let revealedSecretIds = new Set();
   let composerText = '';
   let composerHtml = '';
+  let composerAttachments = []; // Array<{ id, title, mimeType, category, previewUrl, sizeBytes }>
   let teamEgmMode = false;
   let forceSpawnChannel = false;
   let replyToMessages = []; // Array<{ id, sender, excerpt, time, roleId }>
@@ -2009,7 +2028,97 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let loading = true;
   let loadError = '';
   let config = null;
+  let routingStatus = null; // { preset, presets, pools, tierPreview }
+  let routingPresetBusy = false;
   let connection = null;
+
+  const DEFAULT_ROUTING_PRESETS = Object.freeze([
+    { id: 'balanced', label: '均衡省额', shortDesc: '主力 Codex + Claude，保护低额 Gemini，DeepSeek 兜底' },
+    { id: 'speed', label: '极速优先', shortDesc: '全真流式低延迟，L0–L2 秒回' },
+    { id: 'free_first', label: '免费优先', shortDesc: 'L0–L2 优先 OpenCode 免费池，L3+ 用订阅' },
+  ]);
+
+  const ROUTING_POOL_STATE_META = Object.freeze({
+    NORMAL: { label: '充裕', cls: 'is-normal' },
+    CONSERVE: { label: '保护', cls: 'is-conserve' },
+    CRITICAL: { label: '告急', cls: 'is-critical' },
+    STANDBY: { label: '兜底', cls: 'is-standby' },
+    EXHAUSTED: { label: '耗尽', cls: 'is-unavailable' },
+    UNAVAILABLE: { label: '不可用', cls: 'is-unavailable' },
+  });
+
+  function getActiveRoutingStatus() {
+    return usageData?.routingStatus || routingStatus || null;
+  }
+
+  function getRoutingPresetsList() {
+    const srv = getActiveRoutingStatus()?.presets;
+    return Array.isArray(srv) && srv.length ? srv : DEFAULT_ROUTING_PRESETS;
+  }
+
+  function getEffectiveRoutingPreset() {
+    const raw = String(config?.autoRoutingPreset || getActiveRoutingStatus()?.preset || 'balanced').trim();
+    return ['balanced', 'speed', 'free_first'].includes(raw) ? raw : 'balanced';
+  }
+
+  function getRoutingPresetMeta(presetId) {
+    const id = String(presetId || '').trim();
+    return (
+      getRoutingPresetsList().find((p) => p.id === id) ||
+      DEFAULT_ROUTING_PRESETS.find((p) => p.id === id) ||
+      DEFAULT_ROUTING_PRESETS[0]
+    );
+  }
+
+  function getRoutingPresetLabel(presetId) {
+    return getRoutingPresetMeta(presetId)?.label || '均衡省额';
+  }
+
+  async function handleSwitchAutoRoutingPreset(presetId, { refreshUsage = false, silentToast = false } = {}) {
+    const nextId = String(presetId || '').trim();
+    if (!['balanced', 'speed', 'free_first'].includes(nextId)) return false;
+    if (routingPresetBusy) return false;
+    routingPresetBusy = true;
+    try {
+      const res = await apiPut('/api/agent-chat/config', { autoRoutingPreset: nextId });
+      if (destroyed) return false;
+      config = res?.config ? res.config : { ...(config || {}), autoRoutingPreset: nextId };
+      if (res?.routingStatus && typeof res.routingStatus === 'object') {
+        routingStatus = res.routingStatus;
+        if (usageData) {
+          usageData = { ...usageData, config, routingStatus: res.routingStatus };
+        }
+      } else {
+        if (routingStatus && typeof routingStatus === 'object') {
+          routingStatus = { ...routingStatus, preset: nextId };
+        }
+        if (usageData) {
+          usageData = {
+            ...usageData,
+            config,
+            ...(usageData.routingStatus
+              ? { routingStatus: { ...usageData.routingStatus, preset: nextId } }
+              : {}),
+          };
+        }
+      }
+      if (!silentToast) {
+        toast(`已切换自动策略：${getRoutingPresetLabel(nextId)}`, 'ok');
+      }
+      if (pageMode === 'usage') {
+        render({ preserveFocus: true });
+      }
+      if (refreshUsage && pageMode === 'usage') {
+        await fetchUsage({ days: usageDays, silent: true });
+      }
+      return true;
+    } catch (err) {
+      if (!destroyed) toast(err?.message || '切换自动路由策略失败', 'danger');
+      return false;
+    } finally {
+      routingPresetBusy = false;
+    }
+  }
   let aiEngineStatus = null;
   let roles = [];
   let models = [];
@@ -2759,6 +2868,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       roomSwapAnimPending = true;
       composerText = '';
       composerHtml = '';
+      composerAttachments = [];
       mentionOpen = false;
       skillMenuOpen = false;
       broadcastChannelsSync('agent-chat');
@@ -2840,6 +2950,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const data = await apiGet('/api/agent-chat/bootstrap');
       if (destroyed) return;
       config = data.config || {};
+      if (data.routingStatus && typeof data.routingStatus === 'object') {
+        routingStatus = data.routingStatus;
+      }
       connection = data.connection || { mode: 'demo', connected: false };
       aiEngineStatus = data.aiEngineStatus || null;
       if (aiEngineStatus && ctx?.store) {
@@ -3908,8 +4021,29 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (!art || !art.id) return;
     const isImg = art.category === 'image' || String(art.mimeType || '').startsWith('image/');
     const rawName = String(art.title || art.filename || art.label || (isImg ? '图片' : '文件')).replace(/^(?:🖼️|📄|📎)\s*/, '');
-    const chipIco = isImg ? AC_ICONS.image : AC_ICONS.fileText;
-    const chipHtml = `<span class="ac-inline-chip is-attachment ${isImg ? 'is-image' : 'is-file'}" contenteditable="false" data-chip-type="attachment" data-artifact-id="${esc(art.id)}" data-chip-value="${esc(rawName)}">${chipIco}<span class="ac-inline-chip-lbl">${esc(rawName)}</span><button type="button" class="ac-inline-chip-x" data-remove-inline-chip="1" aria-label="移除">✕</button></span>`;
+    if (isImg) {
+      const previewUrl =
+        art.localPreviewUrl ||
+        art.previewUrl ||
+        `/api/agent-chat/artifacts/${encodeURIComponent(art.id)}/content`;
+      if (!composerAttachments.some((x) => x.id === art.id)) {
+        composerAttachments = [
+          ...composerAttachments,
+          {
+            id: art.id,
+            title: rawName,
+            mimeType: art.mimeType || 'image/png',
+            category: 'image',
+            previewUrl,
+            sizeBytes: art.sizeBytes || 0,
+          },
+        ];
+      }
+      syncComposerAttachTrayInPlace();
+      return;
+    }
+    const chipIco = AC_ICONS.fileText;
+    const chipHtml = `<span class="ac-inline-chip is-attachment is-file" contenteditable="false" data-chip-type="attachment" data-artifact-id="${esc(art.id)}" data-chip-value="${esc(rawName)}">${chipIco}<span class="ac-inline-chip-lbl">${esc(rawName)}</span><button type="button" class="ac-inline-chip-x" data-remove-inline-chip="1" aria-label="移除">✕</button></span>`;
     const comp = hostEl.querySelector('#acComposer');
     if (comp) {
       insertInlineChipAtCaret(comp, chipHtml, null);
@@ -3933,16 +4067,19 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       for (const file of files) {
         try {
           const dataBase64 = await readFileAsBase64Local(file);
+          const mimeType = file.type || 'application/octet-stream';
+          const isImgFile = mimeType.startsWith('image/');
+          const localPreviewUrl = isImgFile ? `data:${mimeType};base64,${dataBase64}` : '';
           const res = await apiPost('/api/agent-chat/artifacts/upload', {
             filename: file.name || `clipboard-${Date.now()}.png`,
-            mimeType: file.type || 'application/octet-stream',
+            mimeType,
             dataBase64,
             roomId: activeRoomId,
           });
           if (destroyed) return;
           const art = res?.artifact;
           if (art && art.id) {
-            insertAttachmentChipInComposer(art);
+            insertAttachmentChipInComposer({ ...art, ...(localPreviewUrl ? { localPreviewUrl } : {}) });
             roomArtifacts = [art, ...roomArtifacts.filter((x) => x.id !== art.id)];
             okCount += 1;
           }
@@ -4143,6 +4280,20 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     syncRichComposerState(el);
   }
 
+  function getMentionableRolesForCurrentRoom() {
+    const curRoom = activeRoom();
+    if (!curRoom || isDmRoom(curRoom) || isAssistantRoom(curRoom)) {
+      return [];
+    }
+    const rawMembers = Array.isArray(curRoom.memberRoleIds) && curRoom.memberRoleIds.length
+      ? curRoom.memberRoleIds
+      : Array.isArray(curRoom.members) && curRoom.members.length
+        ? curRoom.members
+        : null;
+    const memberSet = rawMembers ? new Set(rawMembers.filter(Boolean)) : null;
+    return roles.filter((r) => r && r.enabled !== false && (!memberSet || memberSet.has(r.id)));
+  }
+
   function serializeRichComposer(el) {
     const explicitRoleIds = [];
     const seenRoleIds = new Set();
@@ -4151,9 +4302,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const attachmentIds = [];
     const seenAttIds = new Set();
     const allCmdSkills = getCommandSkills();
+    const mentionableIds = new Set(getMentionableRolesForCurrentRoom().map((r) => r.id));
 
     const addRoleId = (rid) => {
-      if (rid && !seenRoleIds.has(rid)) {
+      if (rid && mentionableIds.has(rid) && !seenRoleIds.has(rid)) {
         seenRoleIds.add(rid);
         explicitRoleIds.push(rid);
       }
@@ -4170,6 +4322,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         attachmentIds.push(aid);
       }
     };
+    for (const att of composerAttachments) {
+      if (att && att.id) addAttId(att.id);
+    }
 
     const parts = [];
     const walk = (node) => {
@@ -4479,6 +4634,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     const prevHtml = composerEl ? composerEl.innerHTML : composerHtml;
     const prevQuotes = [...replyToMessages];
+    const prevAttachments = [...composerAttachments];
     const quoteIds = replyToMessages.map((q) => q.id).filter(Boolean);
 
     sending = true;
@@ -4492,11 +4648,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     // Clear composer & update send button state in-place (ZERO full-page render flicker!)
     composerText = '';
     composerHtml = '';
+    composerAttachments = [];
     replyToMessages = [];
     forceSpawnChannel = false;
     if (composerEl) composerEl.innerHTML = '';
     hostEl.querySelector('#acMentionPop')?.classList.remove('open');
     hostEl.querySelector('#acSkillPop')?.classList.remove('open');
+    syncComposerAttachTrayInPlace();
     syncComposerQuoteBarInPlace();
     syncComposerUiInPlace();
 
@@ -4574,9 +4732,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     } catch (err) {
       composerText = rawText;
       composerHtml = prevHtml;
+      composerAttachments = prevAttachments;
       replyToMessages = prevQuotes;
       if (shouldForceSpawn) forceSpawnChannel = true;
       if (composerEl) composerEl.innerHTML = prevHtml;
+      syncComposerAttachTrayInPlace();
       syncComposerQuoteBarInPlace();
       toast(err?.message || '发送消息失败', 'danger');
     } finally {
@@ -4731,6 +4891,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (destroyed) return;
       usageData = data;
       if (data.config) config = data.config;
+      if (data.routingStatus && typeof data.routingStatus === 'object') {
+        routingStatus = data.routingStatus;
+      }
       if (Array.isArray(data.roles)) roles = data.roles;
       if (Array.isArray(data.catalog)) models = data.catalog;
       usageLoading = false;
@@ -7147,6 +7310,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const replyStyleCls = !isUser
       ? `ac-reply-style-${replyStyle.kind} is-tone-${replyStyle.tone}`
       : '';
+    const isStreamingStatus = !isUser && (m.status === 'running' || m.status === 'queued');
+    const isStillRevealing = Boolean(!isUser && revealStates.get(m.id));
+    const htmlPreviewCardsHtml =
+      !isUser && !isStreamingStatus && !isStillRevealing && displayContent
+        ? renderHtmlPreviewCardsHtml(m.id, displayContent)
+        : '';
+    const hasRenderedHtmlPreview = Boolean(htmlPreviewCardsHtml);
 
     return `
       <div class="ac-msg ${isUser ? 'user' : 'agent'} ${replyStyleCls}" data-msg-id="${esc(m.id)}" data-reply-style="${esc(replyStyle.kind)}">
@@ -7170,7 +7340,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   })()
                 : ''
             }
-            ${!isUser && !isAiUnconfigured && m.autoModelSelected ? `<span class="ac-pill indigo" title="${esc(m.tierReason || '助理根据复杂度动态选型')}">✦ 自动选型</span>` : ''}
+            ${
+              !isUser && !isAiUnconfigured && (m.autoModelSelected || m.routingBadge || m.routingMeta)
+                ? renderMessageRouteBadgeHtml(m)
+                : ''
+            }
             ${!isUser && !isAiUnconfigured && switchCount > 0 ? `<span class="ac-pill teal" title="执行过程中动态切换了模型或思考强度">⇄ 切换 ${switchCount} 次</span>` : ''}
             ${routeBadge}
             ${statusPill}
@@ -7188,7 +7362,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             }
             ${
               (() => {
-                const isStreamingStatus = !isUser && (m.status === 'running' || m.status === 'queued');
+                if (hasRenderedHtmlPreview) return '';
                 const revealSt = !isUser ? revealStates.get(m.id) : null;
                 const showThinkingStage =
                   isStreamingStatus &&
@@ -7266,11 +7440,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 `;
               })()
             }
-            ${
-              !isUser && !isStreamingStatus && !streamRevealMap.get(m.id)?.isServerStreaming && displayContent
-                ? renderHtmlPreviewCardsHtml(m.id, displayContent)
-                : ''
-            }
+            ${htmlPreviewCardsHtml}
             ${msgAttachmentsHtml}
             ${genUiHtml}
             ${panelCardsHtml}
@@ -7325,6 +7495,65 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </div>
         </div>
       </div>
+    `;
+  }
+
+  function renderMessageRouteBadgeHtml(m) {
+    if (!m) return '';
+    const rm = m.routingMeta && typeof m.routingMeta === 'object' ? m.routingMeta : null;
+    const isPaidFallback = Boolean(rm?.isPaidFallback);
+    const badgeText = String(m.routingBadge || '✦ 自动选型').trim() || '✦ 自动选型';
+    const pillTone = isPaidFallback ? 'amber' : 'indigo';
+    const tierReasonText = String(m.tierReason || rm?.summary || '').trim();
+
+    let tooltipInner = '';
+    if (rm) {
+      const tierStr = [rm.tier, rm.tierLabel].filter(Boolean).join(' ');
+      const scoreNum = Number(rm.score);
+      const scoreStr = rm.score !== undefined && rm.score !== null && rm.score !== '' && Number.isFinite(scoreNum)
+        ? `${Math.round(scoreNum)}分`
+        : '';
+      const headTitle = [tierStr, scoreStr].filter(Boolean).join(' · ') || '智能自动路由';
+      const presetLbl = rm.preset ? getRoutingPresetLabel(rm.preset) : '';
+      const effortLbl = rm.effort ? (formatThoughtShort(rm.effort) || rm.effort) : '';
+      const poolLbl = String(rm.poolLabel || rm.pool || '').trim();
+      const intentLbl = String(rm.intentLabel || rm.intent || '').trim();
+      const reasonLine = tierReasonText || (intentLbl ? `意图：${intentLbl}` : '');
+      const fallbackLine = rm.fallbackUsed
+        ? (rm.fallbackFrom
+            ? `从 ${rm.fallbackFrom} 自动切至当前模型`
+            : '主池受限，已自动切至当前模型')
+        : '';
+
+      tooltipInner = `
+        <div class="ac-rt-head">
+          <span class="ac-rt-title">${esc(headTitle)}</span>
+          ${presetLbl ? `<span class="ac-rt-preset">${esc(presetLbl)}</span>` : ''}
+        </div>
+        <div class="ac-rt-rows">
+          ${poolLbl ? `<div class="ac-rt-row"><span class="ac-rt-k">命中池</span><span class="ac-rt-v">${esc(poolLbl)}</span></div>` : ''}
+          ${effortLbl ? `<div class="ac-rt-row"><span class="ac-rt-k">思考强度</span><span class="ac-rt-v mono">${esc(effortLbl)}</span></div>` : ''}
+          ${reasonLine ? `<div class="ac-rt-row"><span class="ac-rt-k">路由依据</span><span class="ac-rt-v">${esc(reasonLine)}</span></div>` : ''}
+          ${fallbackLine ? `<div class="ac-rt-row is-fallback"><span class="ac-rt-k">熔断切换</span><span class="ac-rt-v">${esc(fallbackLine)}</span></div>` : ''}
+        </div>
+      `;
+    } else {
+      const fallbackDesc = tierReasonText || '助理根据复杂度与配额动态选型';
+      tooltipInner = `
+        <div class="ac-rt-head">
+          <span class="ac-rt-title">智能自动选型</span>
+        </div>
+        <div class="ac-rt-simple">${esc(fallbackDesc)}</div>
+      `;
+    }
+
+    return `
+      <span class="ac-route-badge-wrap">
+        <span class="ac-pill ${pillTone} ac-route-badge" tabindex="0" aria-label="${esc(badgeText)}">${esc(badgeText)}</span>
+        <div class="ac-route-tooltip" role="tooltip">
+          ${tooltipInner}
+        </div>
+      </span>
     `;
   }
 
@@ -7678,7 +7907,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
   }
 
-  async function handleQuickSwitchRoleModel(roleId, { modelId = '', autoModel = false, thoughtLevel = undefined } = {}) {
+  async function handleQuickSwitchRoleModel(roleId, { modelId = '', autoModel = false, thoughtLevel = undefined, silentToast = false } = {}) {
     if (!roleId) return;
     const roleObj = roles.find((r) => r.id === roleId);
     const roleName = roleObj?.name || (roleId === 'chief' ? '小黑' : roleId);
@@ -7743,12 +7972,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           updateRightInspectorInPlace({ animate: false });
         }
       }
-      toast(
-        autoModel
-          ? `已为「${roleName}」开启智能自动选型`
-          : `已将「${roleName}」切换为 ${shortModelName(modelId)}`,
-        'ok'
-      );
+      if (!silentToast) {
+        toast(
+          autoModel
+            ? `已为「${roleName}」开启智能自动选型`
+            : `已将「${roleName}」切换为 ${shortModelName(modelId)}`,
+          'ok'
+        );
+      }
     } catch (err) {
       if (!destroyed) toast(err?.message || '切换角色模型失败', 'danger');
     }
@@ -8027,6 +8258,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const curInfoInit = resolveRoleDisplayModel(getRole());
     const curProvKeyInit = !curInfoInit.isAuto ? resolveModelProviderMetaShared(curInfoInit.raw).key : '';
     const activeEntryInit = !curInfoInit.isAuto ? findEntryForModelId(curInfoInit.raw) : null;
+    const routingPresetsInit = getRoutingPresetsList();
+    const activePresetInit = getEffectiveRoutingPreset();
+    const activePresetObjInit = getRoutingPresetMeta(activePresetInit);
 
     pop.innerHTML = `
       <div class="ac-rap-head">
@@ -8047,6 +8281,24 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </span>
           ${curInfoInit.isAuto ? '<span class="ac-rap-check" aria-hidden="true">✓</span>' : ''}
         </button>
+        <div class="ac-mp-preset-box" id="acMpPresetBox">
+          <div class="ac-seg ac-mp-preset-seg" role="radiogroup" aria-label="自动路由策略">
+            ${routingPresetsInit
+              .map(
+                (p) => `
+              <button
+                type="button"
+                class="ac-seg-btn ${p.id === activePresetInit ? 'active' : ''}"
+                data-mp-preset="${esc(p.id)}"
+                aria-pressed="${String(p.id === activePresetInit)}"
+              >${esc(p.label)}</button>
+            `
+              )
+              .join('')}
+          </div>
+          <div class="ac-mp-preset-desc" id="acMpPresetDesc">${esc(activePresetObjInit?.shortDesc || '')}</div>
+          <div class="ac-mp-preset-tip">支持消息前缀 <span class="mono">/free</span> · <span class="mono">/fast</span> · <span class="mono">/deep</span> · <span class="mono">/max</span></div>
+        </div>
       </div>
       <div class="ac-rap-list ac-mp-list">
         ${
@@ -8126,6 +8378,28 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       await handleQuickSwitchRoleModel(roleId, { autoModel: true });
       refreshSelectionBadgesInPlace();
       refreshThoughtSectionInPlace();
+    });
+
+    pop.querySelectorAll('[data-mp-preset]').forEach((pBtn) => {
+      pBtn.addEventListener('click', async () => {
+        const presetId = pBtn.getAttribute('data-mp-preset') || '';
+        if (!presetId) return;
+        const presetMeta = getRoutingPresetMeta(presetId);
+        pop.querySelectorAll('[data-mp-preset]').forEach((b) => {
+          const on = b === pBtn;
+          b.classList.toggle('active', on);
+          b.setAttribute('aria-pressed', String(on));
+        });
+        const descEl = pop.querySelector('#acMpPresetDesc');
+        if (descEl) descEl.textContent = presetMeta?.shortDesc || '';
+        const ok = await handleSwitchAutoRoutingPreset(presetId, { refreshUsage: false });
+        if (ok && !resolveRoleDisplayModel(getRole()).isAuto) {
+          await handleQuickSwitchRoleModel(roleId, { autoModel: true, silentToast: true });
+        }
+        refreshSelectionBadgesInPlace();
+        refreshThoughtSectionInPlace();
+        requestAnimationFrame(repositionPop);
+      });
     });
 
     pop.querySelectorAll('[data-mp-entry]').forEach((btn) => {
@@ -8241,6 +8515,69 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         syncComposerQuoteBarInPlace();
       });
     });
+  }
+
+  function renderComposerAttachTrayHtml() {
+    if (!composerAttachments.length) return '';
+    return `
+      <div class="ac-composer-att-tray">
+        ${composerAttachments
+          .map((att) => {
+            const url = att.previewUrl || `/api/agent-chat/artifacts/${encodeURIComponent(att.id)}/content`;
+            const title = att.title || '图片';
+            return `
+              <div class="ac-composer-att-thumb" title="${esc(title)}">
+                <button
+                  type="button"
+                  class="ac-composer-att-img-btn"
+                  data-chat-lightbox-url="${esc(url)}"
+                  data-chat-lightbox-title="${esc(title)}"
+                  title="点击查看大图：${esc(title)}"
+                >
+                  <img src="${esc(url)}" alt="${esc(title)}" />
+                </button>
+                <button
+                  type="button"
+                  class="ac-composer-att-rm"
+                  data-remove-composer-att="${esc(att.id)}"
+                  title="移除图片"
+                  aria-label="移除图片"
+                >✕</button>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  function bindComposerAttachTrayEvents(scopeEl) {
+    if (!scopeEl) return;
+    scopeEl.querySelectorAll('[data-remove-composer-att]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const aid = btn.getAttribute('data-remove-composer-att') || '';
+        composerAttachments = composerAttachments.filter((x) => x.id !== aid);
+        syncComposerAttachTrayInPlace();
+      });
+    });
+    scopeEl.querySelectorAll('[data-chat-lightbox-url]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const url = btn.getAttribute('data-chat-lightbox-url') || '';
+        const title = btn.getAttribute('data-chat-lightbox-title') || '图片预览';
+        if (url) openChatLightbox(url, title);
+      });
+    });
+  }
+
+  function syncComposerAttachTrayInPlace() {
+    const slot = hostEl.querySelector('#acComposerAttachSlot');
+    if (!slot) return;
+    slot.innerHTML = renderComposerAttachTrayHtml();
+    bindComposerAttachTrayEvents(slot);
   }
 
   function syncComposerQuoteBarInPlace() {
@@ -9560,6 +9897,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             <div id="acQuoteSlot">${renderQuoteBarHtml()}</div>
 
             <div class="ac-composer-box">
+              <div id="acComposerAttachSlot">${renderComposerAttachTrayHtml()}</div>
               <div
                 class="ac-textarea ac-rich-composer"
                 id="acComposer"
@@ -10965,11 +11303,113 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             </div>
           `;
 
+      const renderAutoRouterCardHtml = () => {
+        const rs = getActiveRoutingStatus();
+        const presets = getRoutingPresetsList();
+        const activePreset = getEffectiveRoutingPreset();
+        const pools = Array.isArray(rs?.pools) ? rs.pools : [];
+        const tierPreview = Array.isArray(rs?.tierPreview) ? rs.tierPreview : [];
+
+        const poolsHtml = pools.length
+          ? pools
+              .map((pool) => {
+                const stKey = String(pool?.state || 'NORMAL').toUpperCase();
+                const stMeta = ROUTING_POOL_STATE_META[stKey] || { label: stKey || '正常', cls: 'is-normal' };
+                const hasPct = typeof pool?.remainingPct === 'number' && Number.isFinite(pool.remainingPct);
+                const pctStr = hasPct ? `${Math.round(pool.remainingPct)}%` : '';
+                const summary = String(pool?.summary || '').trim() || '状态正常';
+                const modelsTip = Array.isArray(pool?.activeModels) && pool.activeModels.length
+                  ? `\n可用模型：${pool.activeModels.join(', ')}`
+                  : '';
+                return `
+                  <div class="ac-pool-item ${stMeta.cls}" title="${esc(`${pool?.label || pool?.id || ''} · ${summary}${modelsTip}`)}">
+                    <div class="ac-pool-top">
+                      <span class="ac-pool-dot ${stMeta.cls}" aria-hidden="true"></span>
+                      <span class="ac-pool-name">${esc(pool?.label || pool?.id || '模型池')}</span>
+                      <span class="ac-pool-badge ${stMeta.cls}">${esc(stMeta.label)}</span>
+                      ${pctStr ? `<span class="ac-pool-pct mono">${esc(pctStr)}</span>` : ''}
+                    </div>
+                    <div class="ac-pool-summary">${esc(summary)}</div>
+                  </div>
+                `;
+              })
+              .join('')
+          : `<div class="ac-pool-empty">正在加载四池配额与实时水位…</div>`;
+
+        const tierChipsHtml = tierPreview.length
+          ? `
+            <div class="ac-tier-preview-strip" aria-label="L0–L5 分层选型实时预览">
+              ${tierPreview
+                .map((t) => {
+                  const tierCode = String(t?.tier || '').trim();
+                  const fullLbl = String(t?.label || '').trim();
+                  const shortLbl = fullLbl.length > 2 ? fullLbl.slice(0, 2) : fullLbl;
+                  const primaryId = String(t?.primary || '').trim();
+                  const parsed = primaryId ? parseModelEffortVariant(primaryId) : null;
+                  const modelShort = parsed?.baseShort || shortModelName(primaryId) || '—';
+                  const effKey = String(t?.effort || '').trim().toLowerCase();
+                  const effShort = effKey === 'medium' ? 'Med' : (formatThoughtShort(effKey) || effKey);
+                  const tip = [
+                    `${tierCode}${fullLbl ? ` ${fullLbl}` : ''}`,
+                    primaryId ? `模型：${primaryId}` : '',
+                    effKey ? `思考：${formatThoughtShort(effKey) || effKey}` : '',
+                    t?.pool ? `池：${t.pool}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+                  return `
+                    <span class="ac-tier-chip" title="${esc(tip)}">
+                      <span class="ac-tier-code mono">${esc(tierCode)}</span>
+                      ${shortLbl ? `<span class="ac-tier-lbl">${esc(shortLbl)}</span>` : ''}
+                      <span class="ac-tier-arrow" aria-hidden="true">→</span>
+                      <span class="ac-tier-model mono">${esc(modelShort)}</span>
+                      ${effShort ? `<span class="ac-tier-eff mono">· ${esc(effShort)}</span>` : ''}
+                    </span>
+                  `;
+                })
+                .join('')}
+            </div>
+          `
+          : '';
+
+        return `
+          <div class="ac-usage-card ac-router-card">
+            <div class="ac-router-head">
+              <div class="ac-router-title-wrap">
+                <span class="ac-router-title">✦ 智能自动路由</span>
+                <span class="ac-router-sub">四池配额感知 · 思考强度解耦</span>
+              </div>
+              <div class="ac-seg ac-router-preset-seg" role="radiogroup" aria-label="自动路由全局策略">
+                ${presets
+                  .map(
+                    (p) => `
+                  <button
+                    type="button"
+                    class="ac-seg-btn ${p.id === activePreset ? 'active' : ''}"
+                    data-router-preset="${esc(p.id)}"
+                    aria-pressed="${String(p.id === activePreset)}"
+                    title="${esc(p.shortDesc || p.label)}"
+                    ${routingPresetBusy ? 'disabled' : ''}
+                  >${esc(p.label)}</button>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+            <div class="ac-pool-strip">
+              ${poolsHtml}
+            </div>
+            ${tierChipsHtml}
+          </div>
+        `;
+      };
+
       return `
         <div class="ac-usage ac-usage-viewport">
           ${subbarHtml}
           ${gwConnStripHtml}
           ${renderGwModelFormPanel()}
+          ${renderAutoRouterCardHtml()}
 
           <div class="ac-usage-card ac-models-card">
             <div class="ac-usage-card-head">
@@ -14791,6 +15231,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       render({ preserveFocus: true });
     });
 
+    hostEl.querySelectorAll('[data-router-preset]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const presetId = btn.getAttribute('data-router-preset') || '';
+        if (!presetId || presetId === getEffectiveRoutingPreset() || routingPresetBusy) return;
+        await handleSwitchAutoRoutingPreset(presetId, { refreshUsage: true });
+      });
+    });
+
     hostEl.querySelectorAll('[data-toggle-model-enabled]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const raw = btn.getAttribute('data-toggle-model-enabled') || '';
@@ -15293,6 +15741,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
 
     bindQuoteBarEvents(hostEl.querySelector('#acQuoteSlot'));
+    bindComposerAttachTrayEvents(hostEl.querySelector('#acComposerAttachSlot'));
 
     hostEl.querySelectorAll('[data-reply-msg]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -15526,8 +15975,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (m) {
           skillMenuOpen = false;
           hostEl.querySelector('#acSkillPop')?.classList.remove('open');
+          const mentionPool = getMentionableRolesForCurrentRoom();
           const q = m[1].toLowerCase();
-          mentionCandidates = roles.filter(
+          mentionCandidates = mentionPool.filter(
             (r) =>
               !q ||
               r.name.toLowerCase().includes(q) ||
@@ -15659,7 +16109,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     hostEl.querySelector('#acBtnAt')?.addEventListener('click', () => {
       skillMenuOpen = false;
       hostEl.querySelector('#acSkillPop')?.classList.remove('open');
-      mentionCandidates = [...roles];
+      mentionCandidates = getMentionableRolesForCurrentRoom();
+      if (mentionCandidates.length === 0) {
+        mentionOpen = false;
+        hostEl.querySelector('#acMentionPop')?.classList.remove('open');
+        return;
+      }
       mentionIdx = 0;
       mentionOpen = !mentionOpen;
       const pop = hostEl.querySelector('#acMentionPop');
