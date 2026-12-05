@@ -21,7 +21,7 @@ import {
   refreshAuth,
   refreshOverview,
 } from './state.js?v=20261205v9';
-import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v9';
+import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v12';
 import {
   esc,
   toast,
@@ -45,7 +45,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261205v11';
+} from './views/agent-chat.js?v=20261205v12';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v9';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
@@ -255,11 +255,11 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 
 const VIEW_LOADERS = {
   home: () => import('./views/home.js?v=20261205v9'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261205v11'),
-  'agent-schedules': () => import('./views/agent-schedules.js?v=20261205v9'),
-  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261205v9'),
-  'agent-usage': () => import('./views/agent-usage.js?v=20261205v9'),
-  'agent-settings': () => import('./views/agent-settings.js?v=20261205v9'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261205v12'),
+  'agent-schedules': () => import('./views/agent-schedules.js?v=20261205v12'),
+  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261205v12'),
+  'agent-usage': () => import('./views/agent-usage.js?v=20261205v12'),
+  'agent-settings': () => import('./views/agent-settings.js?v=20261205v12'),
   homepage: () => import('./views/homepage.js?v=20261205v9'),
   iconhub: () => import('./views/iconhub.js?v=20261205v9'),
   notes: () => import('./views/notes.js?v=20261205v9'),
@@ -267,9 +267,9 @@ const VIEW_LOADERS = {
   pve: () => import('./views/pve.js?v=20261205v9'),
   'vps-sub': () => import('./views/vps-sub.js?v=20261205v9'),
   mesh: () => import('./views/mesh.js?v=20261205v9'),
-  openlucky: () => import('./views/openlucky.js?v=20261205v9'),
+  openlucky: () => import('./views/openlucky.js?v=20261205v12'),
   logs: () => import('./views/logs.js?v=20261205v9'),
-  settings: () => import('./views/settings.js?v=20261205v9'),
+  settings: () => import('./views/settings.js?v=20261205v12'),
 };
 
 function readCollapsedGroups() {
@@ -2066,7 +2066,7 @@ function toggleAssistantDrawer() {
 async function openSettings(options = {}) {
   if (!store.get().authenticated) return;
   try {
-    settingsModPromise = settingsModPromise || import('./views/settings.js?v=20261205v9');
+    settingsModPromise = settingsModPromise || import('./views/settings.js?v=20261205v12');
     const mod = await settingsModPromise;
     if (typeof mod.openSettingsModal === 'function') {
       mod.openSettingsModal(buildViewCtx(), options);

@@ -131,6 +131,33 @@ test('OpenLucky access log filter drops 101 upgrade disconnects and benign probe
       statusCode: 404,
       error: '',
     },
+    {
+      id: 'benign-luci-protocol-directip',
+      createdAt: now,
+      host: 'istore.jackhe.cn',
+      method: 'GET',
+      path: '/luci-static/resources/protocol/directip.js',
+      statusCode: 404,
+      error: '上游返回 HTTP 404',
+    },
+    {
+      id: 'benign-luci-protocol-mbim',
+      createdAt: now,
+      host: 'istore.jackhe.cn',
+      method: 'GET',
+      path: '/luci-static/resources/protocol/mbim.js',
+      statusCode: 404,
+      error: '上游返回 HTTP 404',
+    },
+    {
+      id: 'benign-luci-protocol-wwan',
+      createdAt: now,
+      host: 'istore.jackhe.cn',
+      method: 'GET',
+      path: '/luci-static/resources/protocol/wwan.js',
+      statusCode: 404,
+      error: '上游返回 HTTP 404',
+    },
 
     // Real errors & security events (must NEVER be filtered)
     {

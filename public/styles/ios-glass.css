@@ -3280,44 +3280,20 @@ body,
   transform: scale(0.97);
 }
 
-/* 12.8 Native Desktop Caret & Text-Selection Hygiene (Zero Stray Blinking Caret) */
+/* 12.8 Native Desktop Caret & Text-Selection Hygiene (Zero Stray Blinking Caret)
+ * Default the entire UI chrome to user-select: none + transparent caret so clicking
+ * whitespace, cards, toolbars, or input wrappers never drops a stray blinking caret
+ * (even when browser F7 Caret Browsing is enabled). Opt in ONLY real editable fields
+ * (with visible caret) and readable/copyable bodies (selectable, invisible caret). */
+html,
 body {
-  caret-color: transparent;
-}
-
-.sidebar,
-#appTopbar,
-.topbar,
-.bento-kpi,
-.kpi-card,
-.ac-kpi,
-.ac-sched-kpi,
-.hw-cell,
-.home-svc-tile,
-.home-vm-box,
-.home-art-card,
-.nav-item,
-.nav-home-solo,
-.nav-group-trigger,
-.sidebar-native-link,
-.chat-sb-row,
-.sidebar-channel-row,
-button,
-.ios-seg-btn,
-.ac-tab-btn,
-.topbar-mode-btn,
-.badge,
-.ac-pill,
-.hn-hash-label,
-.pill,
-.chip {
   user-select: none;
   -webkit-user-select: none;
   caret-color: transparent;
 }
 
-/* Strictly restore blinking caret & selection on editable fields */
-input,
+/* Strictly restore blinking caret & selection ONLY on real text-entry controls */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="color"]):not([type="file"]),
 textarea,
 [contenteditable="true"],
 [contenteditable=""] {
@@ -3326,18 +3302,25 @@ textarea,
   caret-color: var(--accent, auto);
 }
 
-/* Allow comfortable text copying in readable bodies without flashing a caret */
+/* Allow comfortable drag-select copying in readable bodies without flashing a caret */
 pre,
 code,
 .ac-msg-body,
 .ac-msg-text,
 .ac-art-preview-code,
+.ac-mcp-code,
+.ac-mcp-endpoint-url,
 .ps-note-body,
 .ps-note-text,
+.ps-note-title-view,
+.log-msg,
+.log-line,
+.audit-detail,
+.selectable-text,
 td {
   user-select: text;
   -webkit-user-select: text;
-  caret-color: transparent;
+  caret-color: transparent !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -3426,7 +3409,8 @@ td {
  * ============================================================================ */
 .ol-table-card[data-table-side] .ol-rule-grid-wan,
 .ol-table-card[data-table-side] .ol-rule-grid-lan {
-  grid-template-columns: 20px minmax(112px, 1.05fr) minmax(126px, 1.1fr) minmax(112px, 0.92fr) minmax(156px, 1fr) 56px minmax(58px, 0.48fr) minmax(82px, 0.62fr) 62px 38px 66px;
+  grid-template-columns: 20px minmax(112px, 1.05fr) minmax(126px, 1.1fr) minmax(112px, 0.92fr) minmax(156px, 1fr) 74px minmax(72px, 0.56fr) minmax(82px, 0.62fr) 62px 38px 66px;
+  column-gap: 10px;
 }
 
 .ol-row .ol-cell-sec,
