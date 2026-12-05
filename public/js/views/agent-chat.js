@@ -6300,7 +6300,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             <input class="ac-input mono" id="acRlModel" list="acModelDatalist" placeholder="dsh-auto 或具体模型名" value="${esc(models[0]?.id || 'dsh-auto')}" />
             <datalist id="acModelDatalist">
               <option value="dsh-auto"></option>
-              ${models.map((m) => `<option value="${esc(m.id)}"></option>`).join('')}
+              ${dedupeBaseModels(models).map((m) => `<option value="${esc(m.id)}"></option>`).join('')}
             </datalist>
           </div>
         </div>
@@ -6598,7 +6598,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       : isChiefInAssistant
         ? '小黑'
         : m.roleName || m.senderName || role?.name || m.roleId || 'Agent';
-    const subTag = !isUser && m.subagentSeq > 1 ? `<span class="ac-pill blue mono">子代理 #${m.subagentSeq}</span>` : (!isUser && m.subagentSeq === 1 && m.status === 'running' ? `<span class="ac-pill blue mono">#1</span>` : '');
+    const hasConcurrentRoomRun =
+      activeSubagents.length > 1 || activeSubagents.some((s) => Number(s?.subagentSeq || 1) > 1);
+    const isConcurrentSubagentMsg =
+      !isUser && (Number(m.subagentSeq || 1) > 1 || Boolean(m.meta?.isConcurrent) || (m.status === 'running' && hasConcurrentRoomRun));
+    const subTag = !isUser && Number(m.subagentSeq || 1) > 1
+      ? `<span class="ac-pill blue mono">子代理 #${m.subagentSeq}</span>`
+      : (!isUser && isConcurrentSubagentMsg && Number(m.subagentSeq || 1) === 1 ? `<span class="ac-pill blue mono">#1</span>` : '');
     const routeBadge = !isUser && !isAiUnconfigured && m.routeMode && ROUTE_MODE_LABELS[m.routeMode]
       ? `<span class="ac-pill ${ROUTE_MODE_LABELS[m.routeMode].cls}" title="${esc(m.routeReason || '')}">${esc(ROUTE_MODE_LABELS[m.routeMode].text)}</span>`
       : '';
@@ -6841,12 +6847,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const effectiveModel = m.modelUsed || m.meta?.acpModel || m.usage?.model || '';
     const effectiveThought = m.thoughtLevel || m.meta?.thoughtLevel || '';
     const switchCount = Array.isArray(m.modelSwitches) ? m.modelSwitches.length : 0;
-    const switchableModels = [
-      'antigravity/gemini-4-hydrogen',
-      'antigravity/gemini-4-neon',
-      'antigravity/gemini-4-carbon',
-      ...models.filter((opt) => opt.available !== false).map((opt) => opt.id),
-    ].filter((v, i, arr) => v && arr.indexOf(v) === i);
 
     const msgAttRaw = [
       ...(Array.isArray(m.meta?.attachments) ? m.meta.attachments : []),
@@ -7096,22 +7096,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${!isUser && role && !inAssistant && !isDmRoom(curRoom) ? `<button type="button" class="ac-act-btn" data-insert-at="@${esc(role.name)}">@${esc(role.name)}</button>` : ''}
             ${
               !isUser && (m.status === 'running' || m.status === 'queued')
-                ? `
-              <select class="ac-input ac-role-bind-select ac-compact-select" data-native-select="true" data-switch-model-msg="${esc(m.id)}" title="运行中动态切换模型">
-                ${switchableModels
-                  .map(
-                    (mid) =>
-                      `<option value="${esc(mid)}" ${mid === effectiveModel ? 'selected' : ''}>${esc(shortModelName(mid))}</option>`
-                  )
-                  .join('')}
-              </select>
-              <select class="ac-input ac-compact-select" data-native-select="true" data-switch-thought-msg="${esc(m.id)}" title="运行中动态切换思考强度" style="width:auto;height:26px;font-size:11.5px;padding:2px 8px;border-radius:8px;">
-                <option value="low" ${effectiveThought === 'low' ? 'selected' : ''}>思考: low</option>
-                <option value="medium" ${!effectiveThought || effectiveThought === 'medium' ? 'selected' : ''}>思考: medium</option>
-                <option value="high" ${effectiveThought === 'high' ? 'selected' : ''}>思考: high</option>
-              </select>
-              <button type="button" class="ac-act-btn" data-cancel-msg="${esc(m.id)}">⏹ 停止子代理</button>
-            `
+                ? `<button type="button" class="ac-act-btn" data-cancel-msg="${esc(m.id)}">${isConcurrentSubagentMsg ? '⏹ 停止子代理' : '⏹ 停止生成'}</button>`
                 : ''
             }
           </div>
@@ -7158,6 +7143,33 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       baseShort: short,
       effortSuffix: '',
     };
+  }
+
+  function dedupeBaseModels(rawList = []) {
+    const out = [];
+    const seen = new Map();
+    for (const m of Array.isArray(rawList) ? rawList : []) {
+      const id = String(m?.id || m || '').trim();
+      if (!id) continue;
+      const parsed = parseModelEffortVariant(id);
+      const key = parsed.baseId.toLowerCase();
+      if (!seen.has(key)) {
+        const entry = {
+          id: parsed.baseId,
+          shortName: parsed.baseShort,
+          provider: m?.provider || '',
+          hasDirectBase: !parsed.effortSuffix,
+        };
+        seen.set(key, entry);
+        out.push(entry);
+      } else if (!parsed.effortSuffix) {
+        const existing = seen.get(key);
+        existing.id = id;
+        existing.hasDirectBase = true;
+        if (!existing.provider && m?.provider) existing.provider = m.provider;
+      }
+    }
+    return out;
   }
 
   function fmtContextTokens(n) {
@@ -8121,7 +8133,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         : (room?.members || []).map((id) => rMap.get(id)).filter(Boolean);
     const defaultRole = inDm ? dmRole : rMap.get(room?.lastActiveRoleId || room?.defaultRoleId);
 
-    const subagentBarHtml = activeSubagents.length
+    const hasConcurrentSubagents =
+      activeSubagents.length > 1 || activeSubagents.some((s) => Number(s?.subagentSeq || 1) > 1);
+    const subagentBarHtml = hasConcurrentSubagents
       ? `
         <div class="ac-subagent-bar">
           <span style="font-size:11px;font-weight:700;color:var(--accent-text);">并发子代理 (${activeSubagents.length})：</span>
@@ -9173,7 +9187,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const activityBannerHtml = activeSubagents.length
       ? `
         <div class="ac-activity-banner">
-          <span class="ac-shimmer">✦ ${esc(activeSubagents.map((s) => `${s.roleName || s.senderName || s.roleId}#${s.subagentSeq || 1}`).join('、'))} 执行中…</span>
+          <span class="ac-shimmer">✦ ${esc(
+            hasConcurrentSubagents
+              ? `${activeSubagents.map((s) => `${s.roleName || s.senderName || s.roleId}#${s.subagentSeq || 1}`).join('、')} 执行中…`
+              : `${activeSubagents[0]?.roleName || activeSubagents[0]?.senderName || activeSubagents[0]?.roleId || '小黑'} 正在回复…`
+          )}</span>
         </div>
       `
       : '';
@@ -11083,17 +11101,22 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     let editorHtml = `<div class="ac-roles-editor-empty">请从左侧选择一个角色，或点击「+ 新增角色」创建</div>`;
     if (roleObj && draft) {
+      const normalizedDraftModel =
+        draft.model && draft.model !== 'dsh-auto'
+          ? parseModelEffortVariant(draft.model).baseId
+          : draft.model || 'dsh-auto';
+      const dedupedActiveModels = dedupeBaseModels(
+        models.filter((m) => m.available !== false && !m.disabled && !m.userDisabled && m.enabled !== false)
+      );
       const modelOpts = [
         { id: 'dsh-auto', label: '跟随全局兜底模型 (dsh-auto)' },
-        ...models
-          .filter((m) => m.available !== false && !m.disabled && !m.userDisabled && m.enabled !== false)
-          .map((m) => ({
-            id: m.id,
-            label: `${shortModelName(m.id)}${m.provider ? ` · ${m.provider}` : ''}`,
-          })),
+        ...dedupedActiveModels.map((m) => ({
+          id: m.id,
+          label: `${m.shortName}${m.provider ? ` · ${m.provider}` : ''}`,
+        })),
       ];
-      if (draft.model && draft.model !== 'dsh-auto' && !modelOpts.some((o) => o.id === draft.model)) {
-        modelOpts.push({ id: draft.model, label: `${shortModelName(draft.model)} (已停用)` });
+      if (normalizedDraftModel && normalizedDraftModel !== 'dsh-auto' && !modelOpts.some((o) => o.id === normalizedDraftModel)) {
+        modelOpts.push({ id: normalizedDraftModel, label: `${shortModelName(normalizedDraftModel)} (已停用)` });
       }
 
       const parsedKeywords = String(draft.keywordsText || '')
@@ -11150,7 +11173,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   ${modelOpts
                     .map(
                       (opt) =>
-                        `<option value="${esc(opt.id)}" ${(draft.model || 'dsh-auto') === opt.id ? 'selected' : ''}>${esc(opt.label)}</option>`
+                        `<option value="${esc(opt.id)}" ${(normalizedDraftModel || 'dsh-auto') === opt.id ? 'selected' : ''}>${esc(opt.label)}</option>`
                     )
                     .join('')}
                 </select>
@@ -11643,8 +11666,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   placeholder="antigravity/gemini-4-neon"
                 />
                 <datalist id="acAcpModelsList">
-                  ${models
-                    .filter((m) => m.available !== false)
+                  ${dedupeBaseModels(models.filter((m) => m.available !== false))
                     .map((m) => `<option value="${esc(m.id)}"></option>`)
                     .join('')}
                 </datalist>
@@ -11916,7 +11938,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             <div>
               <label class="ac-field-label" for="acSchedModel">指定模型（留空跟随角色）</label>
               <input class="ac-input mono" id="acSchedModel" list="acSchedModelList" placeholder="留空跟随角色默认模型" value="${esc(schedFormDraft.model)}" />
-              <datalist id="acSchedModelList">${models.filter((m) => m.available !== false).map((m) => `<option value="${esc(m.id)}"></option>`).join('')}</datalist>
+              <datalist id="acSchedModelList">${dedupeBaseModels(models.filter((m) => m.available !== false)).map((m) => `<option value="${esc(m.id)}"></option>`).join('')}</datalist>
             </div>
             <div>
               <label class="ac-field-label" for="acSchedEffort">思考深度</label>
@@ -13365,22 +13387,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     });
 
-    streamEl.querySelectorAll('[data-switch-model-msg]').forEach((sel) => {
-      sel.addEventListener('change', (e) => {
-        const msgId = sel.getAttribute('data-switch-model-msg');
-        const model = e.target.value;
-        if (msgId && model) handleSwitchMessageModel(msgId, { model });
-      });
-    });
-
-    streamEl.querySelectorAll('[data-switch-thought-msg]').forEach((sel) => {
-      sel.addEventListener('change', (e) => {
-        const msgId = sel.getAttribute('data-switch-thought-msg');
-        const thoughtLevel = e.target.value;
-        if (msgId && thoughtLevel) handleSwitchMessageModel(msgId, { thoughtLevel });
-      });
-    });
-
     streamEl.querySelectorAll('[data-enter-spawn-channel]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const rid = btn.getAttribute('data-enter-spawn-channel') || '';
@@ -14489,22 +14495,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       btn.addEventListener('click', () => {
         const tid = btn.getAttribute('data-resume-quota');
         if (tid) handleResumeQuotaTask(tid);
-      });
-    });
-
-    hostEl.querySelectorAll('[data-switch-model-msg]').forEach((sel) => {
-      sel.addEventListener('change', (e) => {
-        const msgId = sel.getAttribute('data-switch-model-msg');
-        const model = e.target.value;
-        if (msgId && model) handleSwitchMessageModel(msgId, { model });
-      });
-    });
-
-    hostEl.querySelectorAll('[data-switch-thought-msg]').forEach((sel) => {
-      sel.addEventListener('change', (e) => {
-        const msgId = sel.getAttribute('data-switch-thought-msg');
-        const thoughtLevel = e.target.value;
-        if (msgId && thoughtLevel) handleSwitchMessageModel(msgId, { thoughtLevel });
       });
     });
 

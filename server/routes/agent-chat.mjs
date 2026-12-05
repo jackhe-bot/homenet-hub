@@ -6907,6 +6907,7 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages) {
     (m) =>
       m.senderType === 'agent' &&
       m.dshTaskId &&
+      m.meta?.executionMode !== 'model_gateway' &&
       (!TERMINAL_STATUSES.has(m.status) ||
         (m.status === 'completed' && isPlaceholderAgentContent(m.content)))
   );
@@ -7971,7 +7972,7 @@ function scheduleModelGatewayExecution(
       db.db
         .prepare(`
           UPDATE agent_chat_messages
-          SET status = 'completed', content = ?, traces_json = ?, usage_json = ?, meta_json = ?, updated_at = ?
+          SET status = 'completed', dsh_task_id = '', content = ?, traces_json = ?, usage_json = ?, meta_json = ?, updated_at = ?
           WHERE id = ?
         `)
         .run(
@@ -8007,7 +8008,7 @@ function scheduleModelGatewayExecution(
         db.db
           .prepare(`
             UPDATE agent_chat_messages
-            SET status = 'failed', content = ?, traces_json = ?, usage_json = 'null', meta_json = ?, updated_at = ?
+            SET status = 'failed', dsh_task_id = '', content = ?, traces_json = ?, usage_json = 'null', meta_json = ?, updated_at = ?
             WHERE id = ?
           `)
           .run(
@@ -8213,7 +8214,7 @@ function scheduleLocalAcpExecution(
       db.db
         .prepare(`
           UPDATE agent_chat_messages
-          SET status = 'completed', content = ?, traces_json = ?, usage_json = ?, meta_json = ?, updated_at = ?
+          SET status = 'completed', dsh_task_id = '', content = ?, traces_json = ?, usage_json = ?, meta_json = ?, updated_at = ?
           WHERE id = ?
         `)
         .run(
