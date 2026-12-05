@@ -24,6 +24,7 @@ import {
 import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v12';
 import {
   esc,
+  fmtRelative,
   toast,
   openModal,
   closeDrawer,
@@ -45,7 +46,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261206v37';
+} from './views/agent-chat.js?v=20261206v40';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v9';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
@@ -96,6 +97,7 @@ const IMAGE_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 2
 const ALERT_ICO_SVG = `<svg class="ac-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`;
 const SHIELD_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`;
 const SPARKLE_HERO_SVG = `<svg class="ac-ico chat-hero-sparkle" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>`;
+const BELL_ICO_SVG = `<svg class="topbar-notif-bell-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>`;
 
 const HOME_NAV_ITEM = {
   id: 'home',
@@ -254,12 +256,12 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 };
 
 const VIEW_LOADERS = {
-  home: () => import('./views/home.js?v=20261206v36'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261206v37'),
-  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v37'),
-  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v37'),
-  'agent-usage': () => import('./views/agent-usage.js?v=20261206v37'),
-  'agent-settings': () => import('./views/agent-settings.js?v=20261206v37'),
+  home: () => import('./views/home.js?v=20261206v39'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261206v40'),
+  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v40'),
+  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v40'),
+  'agent-usage': () => import('./views/agent-usage.js?v=20261206v40'),
+  'agent-settings': () => import('./views/agent-settings.js?v=20261206v40'),
   homepage: () => import('./views/homepage.js?v=20261205v9'),
   iconhub: () => import('./views/iconhub.js?v=20261205v9'),
   notes: () => import('./views/notes.js?v=20261205v15'),
@@ -334,6 +336,23 @@ let adEditingSpawnDraft = '';
 let adPendingAttachments = [];
 let adUploading = false;
 const adAppliedMutationKeys = new Set();
+
+/* ============================================================================
+ * Top-Right Assistant Notification Center State (Global across Panel & Chat)
+ * ============================================================================ */
+let notifOpen = false;
+let notifTab = 'unread'; // 'unread' | 'all'
+let notifTabUserChosen = false;
+let notifLoading = false;
+let notifRefreshing = false;
+let notifFetching = false;
+let notifItems = [];
+let notifUnreadCount = 0;
+let notifHighUnreadCount = 0;
+let notifTotalCount = 0;
+let notifOpeningKey = '';
+let notifPollTimer = null;
+let notifRefreshDebounceTimer = null;
 
 export async function refreshCurrentView() {
   renderedViewKey = null;
@@ -945,10 +964,14 @@ function openDisbandChannelConfirmModal(roomId, roomName) {
   });
 }
 
-function handleSelectChannelFromShell(roomId, { focusComposer = false, jumpMsgId = '' } = {}) {
+function handleSelectChannelFromShell(
+  roomId,
+  { focusComposer = false, jumpMsgId = '', explicitSession = false } = {}
+) {
   if (!roomId) return;
   const cur = store.get();
   closeSettings(true);
+  closeTopbarNotifPopover();
   hideNavFloatTip();
   hideRichTooltip();
   document.getElementById('appShell')?.classList.remove('mobile-nav-open');
@@ -973,13 +996,491 @@ function handleSelectChannelFromShell(roomId, { focusComposer = false, jumpMsgId
     });
     window.dispatchEvent(
       new CustomEvent('homenet:select-channel', {
-        detail: { roomId, focusComposer, jumpMsgId },
+        detail: { roomId, focusComposer, jumpMsgId, explicitSession },
       })
     );
   } else {
     if (clearedRooms) store.set({ channelsList: clearedRooms });
-    store.navigate('agent-chat', { roomId, focusComposer, jumpMsgId });
+    store.navigate('agent-chat', { roomId, focusComposer, jumpMsgId, explicitSession });
   }
+}
+
+/* ============================================================================
+ * Top-Right Assistant Notification Center (`/api/assistant/notifications`)
+ * ============================================================================ */
+function isHighSeverityNotif(item) {
+  const sev = String(item?.severity || '').toLowerCase();
+  return sev === 'high' || sev === 'critical' || sev === 'danger' || sev === 'urgent';
+}
+
+function resolveNotifSourceMeta(item) {
+  const src = String(item?.source || '').toLowerCase();
+  const kind = String(item?.kind || '').toLowerCase();
+  const explicitLabel = String(item?.sourceLabel || '').trim();
+  if (src.includes('mail') || src.includes('email') || kind.includes('mail')) {
+    return { label: explicitLabel || '重要邮件', cls: 'mail' };
+  }
+  if (src.includes('proposal') || kind.includes('proposal')) {
+    return { label: explicitLabel || '待确认提案', cls: 'proposal' };
+  }
+  if (src.includes('ledger') || src.includes('finance') || kind.includes('ledger')) {
+    return { label: explicitLabel || '记账动态', cls: 'ledger' };
+  }
+  if (src.includes('followup') || src.includes('todo') || kind.includes('followup')) {
+    return { label: explicitLabel || '待跟进事项', cls: 'followup' };
+  }
+  if (
+    src.includes('infra') ||
+    src.includes('pve') ||
+    src.includes('vps') ||
+    src.includes('mesh') ||
+    src.includes('gateway') ||
+    src.includes('alert') ||
+    kind.includes('infra')
+  ) {
+    return { label: explicitLabel || '基础设施', cls: 'infra' };
+  }
+  return { label: explicitLabel || '重要通知', cls: 'default' };
+}
+
+function recomputeNotifCountsLocally() {
+  let unread = 0;
+  let highUnread = 0;
+  for (const it of notifItems) {
+    if (it && it.unread) {
+      unread += 1;
+      if (isHighSeverityNotif(it)) highUnread += 1;
+    }
+  }
+  notifUnreadCount = unread;
+  notifHighUnreadCount = highUnread;
+  notifTotalCount = notifItems.length;
+}
+
+function syncTopbarNotifBadge() {
+  const btn = document.getElementById('btnTopbarNotif');
+  const badge = document.getElementById('topbarNotifBadge');
+  const unread = Math.max(0, Number(notifUnreadCount || 0));
+  const highUnread = Math.max(0, Number(notifHighUnreadCount || 0));
+
+  if (btn) {
+    btn.classList.toggle('active', notifOpen);
+    btn.classList.toggle('has-unread', unread > 0);
+    btn.classList.toggle('has-urgent', highUnread > 0);
+    btn.setAttribute('aria-expanded', String(notifOpen));
+    btn.title =
+      unread > 0
+        ? `小黑重要通知 · ${unread} 条未读${highUnread > 0 ? `（含 ${highUnread} 条高优）` : ''}`
+        : '小黑重要通知';
+  }
+  if (badge) {
+    if (unread > 0) {
+      badge.textContent = formatUnreadBadge(unread);
+      badge.style.display = 'inline-flex';
+      badge.classList.toggle('is-urgent', highUnread > 0);
+    } else {
+      badge.textContent = '';
+      badge.style.display = 'none';
+      badge.classList.remove('is-urgent');
+    }
+  }
+}
+
+function renderTopbarNotifCardHtml(item) {
+  const key = String(item?.key || '');
+  const isUnread = Boolean(item?.unread);
+  const isHigh = isHighSeverityNotif(item);
+  const sev = String(item?.severity || '').toLowerCase();
+  const sevCls = isHigh ? 'high' : sev === 'warn' || sev === 'warning' || sev === 'medium' ? 'warn' : 'info';
+  const srcMeta = resolveNotifSourceMeta(item);
+  const occ = Math.max(1, Number(item?.occurrenceCount || 1));
+  const relTime = item?.createdAt ? fmtRelative(item.createdAt) : '刚刚';
+  const isOpening = Boolean(notifOpeningKey && notifOpeningKey === key);
+  const hasRoom = Boolean(item?.roomId);
+  const footerText = isOpening
+    ? '正在打开小黑专属会话…'
+    : hasRoom
+      ? '继续专属会话 →'
+      : '点击进入小黑专属会话续问 →';
+
+  return `
+    <div
+      class="topbar-notif-card ${isUnread ? 'is-unread' : ''} ${isHigh ? 'is-high' : ''} ${isOpening ? 'is-opening' : ''}"
+      role="button"
+      tabindex="0"
+      data-notif-open="${esc(key)}"
+      aria-busy="${String(isOpening)}"
+    >
+      <div class="topbar-notif-meta">
+        <span class="topbar-notif-sev-dot sev-${sevCls}" aria-hidden="true"></span>
+        <span class="topbar-notif-source-pill src-${srcMeta.cls}">${esc(srcMeta.label)}</span>
+        ${occ > 1 ? `<span class="topbar-notif-occ-pill mono" title="累计触发 ${occ} 次">×${esc(String(occ))}</span>` : ''}
+        <span class="topbar-notif-time mono">${esc(relTime)}</span>
+        <button
+          type="button"
+          class="topbar-notif-dismiss"
+          data-notif-dismiss="${esc(key)}"
+          title="忽略此通知"
+          aria-label="忽略此通知"
+        >✕</button>
+      </div>
+      <div class="topbar-notif-title">${esc(item?.title || '小黑重要提醒')}</div>
+      ${item?.summary ? `<div class="topbar-notif-summary">${esc(item.summary)}</div>` : ''}
+      ${item?.reason ? `<div class="topbar-notif-reason">${esc(item.reason)}</div>` : ''}
+      <div class="topbar-notif-foot">
+        <span class="topbar-notif-foot-hint">${esc(footerText)}</span>
+      </div>
+    </div>
+  `;
+}
+
+function renderTopbarNotifPopover() {
+  const pop = document.getElementById('topbarNotifPopover');
+  if (!pop) return;
+
+  const unreadList = notifItems.filter((it) => it && it.unread);
+  const unreadCnt = Math.max(unreadList.length, Number(notifUnreadCount || 0));
+  const totalCnt = Math.max(notifItems.length, Number(notifTotalCount || 0));
+  const activeTab = notifTab === 'all' ? 'all' : 'unread';
+  const visibleItems = activeTab === 'unread' ? unreadList : notifItems;
+
+  let bodyHtml = '';
+  if (notifLoading && !notifItems.length) {
+    bodyHtml = `
+      <div class="topbar-notif-empty">
+        <div class="topbar-notif-empty-title">正在同步重要通知…</div>
+      </div>
+    `;
+  } else if (!visibleItems.length) {
+    bodyHtml = `
+      <div class="topbar-notif-empty">
+        <div class="topbar-notif-empty-ic" aria-hidden="true">${BELL_ICO_SVG}</div>
+        <div class="topbar-notif-empty-title">${activeTab === 'unread' ? '暂无未读重要通知' : '暂无重要通知'}</div>
+        <div class="topbar-notif-empty-desc">小黑正在按你的关注清单静默值守</div>
+        ${
+          activeTab === 'unread' && notifItems.length > 0
+            ? `<button type="button" class="topbar-notif-switch-all" data-notif-switch-all="1">查看全部 ${notifItems.length} 条记录</button>`
+            : ''
+        }
+      </div>
+    `;
+  } else {
+    bodyHtml = visibleItems.map((it) => renderTopbarNotifCardHtml(it)).join('');
+  }
+
+  pop.innerHTML = `
+    <div class="topbar-notif-head">
+      <div class="topbar-notif-head-left">
+        <span class="topbar-notif-head-title">小黑重要通知</span>
+        <span class="topbar-notif-head-pill mono ${notifHighUnreadCount > 0 ? 'is-urgent' : unreadCnt > 0 ? 'has-unread' : ''}">
+          ${unreadCnt > 0 ? `${unreadCnt} 未读` : '已清空'}
+        </span>
+      </div>
+      <div class="topbar-notif-head-actions">
+        <button
+          type="button"
+          class="topbar-notif-act-btn is-icon ${notifRefreshing ? 'is-spinning' : ''}"
+          id="btnTopbarNotifRefresh"
+          title="立即刷新重要通知"
+          aria-label="刷新通知"
+        >↻</button>
+        <button
+          type="button"
+          class="topbar-notif-act-btn"
+          id="btnTopbarNotifReadAll"
+          ${unreadCnt <= 0 ? 'disabled' : ''}
+          title="将所有未读通知标记为已读"
+        >全部已读</button>
+        <button
+          type="button"
+          class="topbar-notif-act-btn is-accent"
+          id="btnTopbarNotifWatchlist"
+          title="前往管理我的动态关注清单"
+        >⚙ 关注清单</button>
+      </div>
+    </div>
+    <div class="topbar-notif-tabs" role="tablist" aria-label="通知筛选">
+      <button
+        type="button"
+        role="tab"
+        aria-selected="${String(activeTab === 'unread')}"
+        class="topbar-notif-tab ${activeTab === 'unread' ? 'active' : ''}"
+        data-notif-tab="unread"
+      >未读 <span class="mono">(${unreadCnt})</span></button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected="${String(activeTab === 'all')}"
+        class="topbar-notif-tab ${activeTab === 'all' ? 'active' : ''}"
+        data-notif-tab="all"
+      >全部 <span class="mono">(${totalCnt})</span></button>
+    </div>
+    <div class="topbar-notif-list" id="topbarNotifList">
+      ${bodyHtml}
+    </div>
+  `;
+}
+
+function closeTopbarNotifPopover() {
+  if (!notifOpen) return;
+  notifOpen = false;
+  const pop = document.getElementById('topbarNotifPopover');
+  if (pop) {
+    pop.classList.remove('open');
+    pop.setAttribute('aria-hidden', 'true');
+  }
+  syncTopbarNotifBadge();
+}
+
+function openTopbarNotifPopover() {
+  if (!store.get().authenticated) return;
+  const dropdown = document.getElementById('userDropdown');
+  const userBtn = document.getElementById('btnUserMenu');
+  dropdown?.classList.remove('open');
+  userBtn?.setAttribute('aria-expanded', 'false');
+
+  notifOpen = true;
+  if (!notifTabUserChosen) {
+    notifTab = notifUnreadCount > 0 ? 'unread' : 'all';
+  }
+  const pop = document.getElementById('topbarNotifPopover');
+  if (pop) {
+    renderTopbarNotifPopover();
+    pop.classList.add('open');
+    pop.setAttribute('aria-hidden', 'false');
+  }
+  syncTopbarNotifBadge();
+  fetchAssistantNotifications({ silent: notifItems.length > 0, forceRender: true });
+}
+
+function toggleTopbarNotifPopover() {
+  if (notifOpen) closeTopbarNotifPopover();
+  else openTopbarNotifPopover();
+}
+
+async function fetchAssistantNotifications({ silent = true, forceRender = false, manual = false } = {}) {
+  if (!store.get().authenticated) return;
+  if (notifFetching && !manual) return;
+  notifFetching = true;
+  if (!silent && !notifItems.length) {
+    notifLoading = true;
+    if (notifOpen || forceRender) renderTopbarNotifPopover();
+  }
+  if (manual) {
+    notifRefreshing = true;
+    if (notifOpen) renderTopbarNotifPopover();
+  }
+  try {
+    const res = await apiGet('/api/assistant/notifications?includeRead=1&limit=30');
+    if (!store.get().authenticated || !res) return;
+    const rawItems = Array.isArray(res.items) ? res.items : [];
+    notifItems = rawItems.filter((it) => it && typeof it === 'object' && it.key);
+    notifUnreadCount = Number.isFinite(Number(res.unreadCount))
+      ? Math.max(0, Number(res.unreadCount))
+      : notifItems.filter((it) => it.unread).length;
+    notifHighUnreadCount = Number.isFinite(Number(res.highUnreadCount))
+      ? Math.max(0, Number(res.highUnreadCount))
+      : notifItems.filter((it) => it.unread && isHighSeverityNotif(it)).length;
+    notifTotalCount = Number.isFinite(Number(res.totalCount))
+      ? Math.max(notifItems.length, Number(res.totalCount))
+      : notifItems.length;
+
+    if (!notifTabUserChosen) {
+      notifTab = notifUnreadCount > 0 ? 'unread' : 'all';
+    }
+    syncTopbarNotifBadge();
+    if (notifOpen || forceRender) {
+      renderTopbarNotifPopover();
+    }
+  } catch (err) {
+    if (manual) {
+      toast(err?.message || '刷新重要通知失败', 'warn');
+    }
+  } finally {
+    notifLoading = false;
+    notifRefreshing = false;
+    notifFetching = false;
+    if (notifOpen && manual) {
+      renderTopbarNotifPopover();
+    }
+  }
+}
+
+async function markAssistantNotificationRead({ key = '', all = false, dismiss = false } = {}) {
+  if (!store.get().authenticated) return;
+  const payload = {};
+  if (key) payload.key = key;
+  if (all) payload.all = true;
+  if (dismiss) payload.dismiss = true;
+  try {
+    const res = await apiPost('/api/assistant/notifications/read', payload);
+    if (all) {
+      notifItems = notifItems.map((it) => ({ ...it, unread: false }));
+    } else if (dismiss && key) {
+      notifItems = notifItems.filter((it) => it.key !== key);
+    } else if (key) {
+      notifItems = notifItems.map((it) => (it.key === key ? { ...it, unread: false } : it));
+    }
+    recomputeNotifCountsLocally();
+    if (Number.isFinite(Number(res?.unreadCount))) {
+      notifUnreadCount = Math.max(0, Number(res.unreadCount));
+    }
+    if (Number.isFinite(Number(res?.highUnreadCount))) {
+      notifHighUnreadCount = Math.max(0, Number(res.highUnreadCount));
+    }
+    syncTopbarNotifBadge();
+    if (notifOpen) renderTopbarNotifPopover();
+    if (all) toast('已将全部重要通知标为已读', 'ok');
+  } catch (err) {
+    toast(err?.message || (dismiss ? '忽略通知失败' : '标记已读失败'), 'danger');
+  }
+}
+
+async function openAssistantNotificationSession(key) {
+  const cleanKey = String(key || '').trim();
+  if (!cleanKey || notifOpeningKey) return;
+  const item = notifItems.find((it) => it.key === cleanKey);
+  if (!item) return;
+
+  notifOpeningKey = cleanKey;
+  if (notifOpen) renderTopbarNotifPopover();
+
+  try {
+    const res = await apiPost('/api/assistant/notifications/open-session', {
+      key: item.key,
+      title: item.title || '',
+      summary: item.summary || '',
+      source: item.source || '',
+      sourceLabel: item.sourceLabel || '',
+      reason: item.reason || '',
+      rawDetail: item.rawDetail ?? null,
+      kind: item.kind || '',
+      proposalId: item.proposalId || '',
+    });
+    const targetRoomId = String(res?.roomId || item.roomId || '').trim();
+    if (!targetRoomId) {
+      toast('打开专属会话失败：未返回会话 ID', 'danger');
+      return;
+    }
+
+    notifItems = notifItems.map((it) =>
+      it.key === cleanKey ? { ...it, unread: false, roomId: targetRoomId } : it
+    );
+    recomputeNotifCountsLocally();
+    if (Number.isFinite(Number(res?.unreadCount))) {
+      notifUnreadCount = Math.max(0, Number(res.unreadCount));
+    }
+    syncTopbarNotifBadge();
+    closeTopbarNotifPopover();
+
+    // Ensure sidebar & agent-chat know about the newly created session room before switching
+    const curRooms = getEffectiveChannelsList();
+    if (res?.room && res.room.id) {
+      const norm = normalizeRoomContract(res.room);
+      if (norm) {
+        const nextRooms = [...curRooms.filter((r) => r.id !== norm.id), norm];
+        store.set({ channelsList: nextRooms });
+        window.dispatchEvent(
+          new CustomEvent('homenet:channels-sync', {
+            detail: { rooms: nextRooms, room: norm, source: 'shell' },
+          })
+        );
+      }
+    } else if (res?.created || !curRooms.some((r) => r.id === targetRoomId)) {
+      try {
+        const roomsRes = await apiGet('/api/agent-chat/rooms');
+        const rawList = Array.isArray(roomsRes?.rooms)
+          ? roomsRes.rooms
+          : Array.isArray(roomsRes)
+            ? roomsRes
+            : null;
+        if (rawList) {
+          const nextRooms = normalizeRoomsList(rawList);
+          store.set({ channelsList: nextRooms });
+          window.dispatchEvent(
+            new CustomEvent('homenet:channels-sync', {
+              detail: { rooms: nextRooms, source: 'shell' },
+            })
+          );
+        }
+      } catch {
+        // agent-chat selectChannelInPlace also falls back to /bootstrap if missing
+      }
+    }
+
+    handleSelectChannelFromShell(targetRoomId, {
+      focusComposer: true,
+      explicitSession: true,
+    });
+    refreshAiSummaryQuietly();
+  } catch (err) {
+    toast(err?.message || '进入小黑专属会话失败', 'danger');
+  } finally {
+    notifOpeningKey = '';
+    if (notifOpen) renderTopbarNotifPopover();
+  }
+}
+
+function stopAssistantNotifPoll() {
+  if (notifPollTimer) {
+    clearTimeout(notifPollTimer);
+    notifPollTimer = null;
+  }
+  if (notifRefreshDebounceTimer) {
+    clearTimeout(notifRefreshDebounceTimer);
+    notifRefreshDebounceTimer = null;
+  }
+}
+
+function resetAssistantNotifState() {
+  stopAssistantNotifPoll();
+  closeTopbarNotifPopover();
+  notifTab = 'unread';
+  notifTabUserChosen = false;
+  notifLoading = false;
+  notifRefreshing = false;
+  notifFetching = false;
+  notifItems = [];
+  notifUnreadCount = 0;
+  notifHighUnreadCount = 0;
+  notifTotalCount = 0;
+  notifOpeningKey = '';
+  syncTopbarNotifBadge();
+}
+
+function scheduleAssistantNotifPoll() {
+  if (notifPollTimer) {
+    clearTimeout(notifPollTimer);
+    notifPollTimer = null;
+  }
+  if (!store.get().authenticated) return;
+  notifPollTimer = setTimeout(async () => {
+    notifPollTimer = null;
+    if (!store.get().authenticated) return;
+    if (document.visibilityState === 'visible') {
+      await fetchAssistantNotifications({ silent: true });
+    }
+    scheduleAssistantNotifPoll();
+  }, 60000);
+}
+
+function startAssistantNotifPoll() {
+  stopAssistantNotifPoll();
+  fetchAssistantNotifications({ silent: true });
+  scheduleAssistantNotifPoll();
+}
+
+function scheduleDebouncedNotifRefresh() {
+  if (!store.get().authenticated) return;
+  if (notifRefreshDebounceTimer) {
+    clearTimeout(notifRefreshDebounceTimer);
+  }
+  notifRefreshDebounceTimer = setTimeout(() => {
+    notifRefreshDebounceTimer = null;
+    if (store.get().authenticated && document.visibilityState === 'visible') {
+      fetchAssistantNotifications({ silent: true });
+    }
+  }, 400);
 }
 
 function bindSidebarChannelsEvents(host) {
@@ -2214,6 +2715,7 @@ function closeCommandPalette() {
 function openCommandPalette() {
   const state = store.get();
   if (!state.authenticated) return;
+  closeTopbarNotifPopover();
   const host = document.getElementById('cmdPaletteHost');
   if (!host) return;
 
@@ -2447,6 +2949,7 @@ function openCommandPalette() {
 function switchTopbarMode(targetMode) {
   const cur = store.get();
   closeSettings(true);
+  closeTopbarNotifPopover();
   hideNavFloatTip();
   hideRichTooltip();
   document.getElementById('appShell')?.classList.remove('mobile-nav-open');
@@ -2474,6 +2977,7 @@ async function handleLogout() {
   stopAgentChatSse();
   stopUnreadRoomsPoll();
   stopAssistantPolling();
+  resetAssistantNotifState();
   closeAssistantDrawer();
   adMessages = [];
   closeDrawer(true);
@@ -2756,6 +3260,29 @@ function buildShellHtml(state) {
               <span class="ai-assistant-label">AI 助理</span>
               <span class="kbd">Ctrl J</span>
             </button>
+
+            <!-- Global Assistant Notification Center (Visible in BOTH Panel & Chat modes) -->
+            <div class="topbar-notif-wrap" id="topbarNotifWrap">
+              <button
+                class="topbar-notif-btn"
+                id="btnTopbarNotif"
+                type="button"
+                aria-haspopup="dialog"
+                aria-expanded="false"
+                aria-controls="topbarNotifPopover"
+                title="小黑重要通知"
+              >
+                ${BELL_ICO_SVG}
+                <span class="topbar-notif-badge mono" id="topbarNotifBadge" style="display:none;"></span>
+              </button>
+              <div
+                class="topbar-notif-popover"
+                id="topbarNotifPopover"
+                role="dialog"
+                aria-label="小黑重要通知中心"
+                aria-hidden="true"
+              ></div>
+            </div>
 
             <button class="theme-toggle-btn" id="btnTopbarTheme" type="button" title="一键切换明暗外观" aria-label="切换明暗主题">
               <span class="theme-toggle-icon" id="topbarThemeIcon">${isDark ? SUN_SVG : MOON_SVG}</span>
@@ -3062,6 +3589,7 @@ function updateShellChrome(state) {
     setBadge('agent-schedules', ais.schedulesLabel);
   }
   syncAssistantTriggerButton();
+  syncTopbarNotifBadge();
 
   const ov = state.overview;
   if (ov) {
@@ -3249,7 +3777,73 @@ function mountShell(state) {
   // Right Floating Forest Xiaohei Assistant Drawer bindings
   document.getElementById('btnTopbarAssistant')?.addEventListener('click', (e) => {
     e.stopPropagation();
+    closeTopbarNotifPopover();
     toggleAssistantDrawer();
+  });
+
+  // Top-Right Assistant Notification Center bindings (delegated once per shell mount)
+  document.getElementById('btnTopbarNotif')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleTopbarNotifPopover();
+  });
+
+  const notifPopover = document.getElementById('topbarNotifPopover');
+  notifPopover?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+
+    if (target.closest('#btnTopbarNotifRefresh')) {
+      fetchAssistantNotifications({ silent: false, forceRender: true, manual: true });
+      return;
+    }
+    if (target.closest('#btnTopbarNotifReadAll')) {
+      markAssistantNotificationRead({ all: true });
+      return;
+    }
+    if (target.closest('#btnTopbarNotifWatchlist')) {
+      closeTopbarNotifPopover();
+      closeSettings(true);
+      store.navigate('agent-settings', { section: 'proactive' });
+      return;
+    }
+    const tabBtn = target.closest('[data-notif-tab]');
+    if (tabBtn) {
+      const nextTab = tabBtn.getAttribute('data-notif-tab') === 'all' ? 'all' : 'unread';
+      notifTab = nextTab;
+      notifTabUserChosen = true;
+      renderTopbarNotifPopover();
+      return;
+    }
+    if (target.closest('[data-notif-switch-all]')) {
+      notifTab = 'all';
+      notifTabUserChosen = true;
+      renderTopbarNotifPopover();
+      return;
+    }
+    const dismissBtn = target.closest('[data-notif-dismiss]');
+    if (dismissBtn) {
+      const key = dismissBtn.getAttribute('data-notif-dismiss') || '';
+      if (key) markAssistantNotificationRead({ key, dismiss: true });
+      return;
+    }
+    const cardEl = target.closest('[data-notif-open]');
+    if (cardEl) {
+      const key = cardEl.getAttribute('data-notif-open') || '';
+      if (key) openAssistantNotificationSession(key);
+    }
+  });
+  notifPopover?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+    if (target.closest('[data-notif-dismiss]') || target.tagName === 'BUTTON') return;
+    const cardEl = target.closest('[data-notif-open]');
+    if (cardEl) {
+      e.preventDefault();
+      const key = cardEl.getAttribute('data-notif-open') || '';
+      if (key) openAssistantNotificationSession(key);
+    }
   });
 
   document.getElementById('adBtnClose')?.addEventListener('click', () => {
@@ -3359,6 +3953,7 @@ function mountShell(state) {
   const userBtn = document.getElementById('btnUserMenu');
   userBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
+    closeTopbarNotifPopover();
     const isOpen = dropdown.classList.toggle('open');
     userBtn.setAttribute('aria-expanded', String(isOpen));
   });
@@ -3370,6 +3965,7 @@ function mountShell(state) {
   shellDocClickHandler = () => {
     dropdown?.classList.remove('open');
     userBtn?.setAttribute('aria-expanded', 'false');
+    closeTopbarNotifPopover();
   };
   document.addEventListener('click', shellDocClickHandler);
 
@@ -3400,6 +3996,7 @@ function mountShell(state) {
 
   syncThemeToggleButton();
   syncAssistantTriggerButton();
+  syncTopbarNotifBadge();
   renderAssistantDrawerStream();
   updateShellChrome(state);
 }
@@ -3489,6 +4086,7 @@ async function bootstrap() {
   if (!state.authenticated || state.setupRequired) {
     stopAgentChatSse();
     stopUnreadRoomsPoll();
+    stopAssistantNotifPoll();
     shellMounted = false;
     renderedViewKey = null;
     runCleanup(currentCleanup);
@@ -3551,6 +4149,7 @@ async function bootstrap() {
   }
   refreshAiSummaryQuietly();
   startUnreadRoomsPoll();
+  startAssistantNotifPoll();
   startAgentChatSse();
 }
 
@@ -3565,6 +4164,12 @@ const AGENT_CHAT_SSE_DOMAIN_EVENTS = [
   'room_updated',
   'rooms_changed',
   'todos_updated',
+  'notifications_updated',
+  'notification_created',
+  'proactive_updated',
+  'proposal_created',
+  'proposal_updated',
+  'briefing_updated',
 ];
 
 let agentChatSse = null;
@@ -3637,6 +4242,19 @@ function handleAppSseEvent(payload) {
     evType === 'message_updated'
   ) {
     scheduleDebouncedUnreadRefresh();
+  }
+
+  // 1b. Assistant Notification Center refresh on room changes or proactive events
+  if (
+    evType === 'rooms_changed' ||
+    evType === 'notifications_updated' ||
+    evType === 'notification_created' ||
+    evType === 'proactive_updated' ||
+    evType === 'proposal_created' ||
+    evType === 'proposal_updated' ||
+    evType === 'briefing_updated'
+  ) {
+    scheduleDebouncedNotifRefresh();
   }
 
   // 2. Floating Assistant Drawer (`#aiAssistantDrawer` for ASSISTANT_ROOM_ID)
@@ -3873,6 +4491,7 @@ document.addEventListener('visibilitychange', () => {
       startAgentChatSse({ force: true });
     }
     refreshUnreadRoomsSummary();
+    fetchAssistantNotifications({ silent: true });
   }
 });
 
@@ -3967,6 +4586,11 @@ window.addEventListener('keydown', (e) => {
     toggleAssistantDrawer();
     return;
   }
+  if (e.key === 'Escape' && notifOpen) {
+    e.preventDefault();
+    closeTopbarNotifPopover();
+    return;
+  }
   if (e.key === 'Escape' && adOpen) {
     const hasOpenModal = Boolean(document.getElementById('modalHost')?.innerHTML.trim());
     const hasOpenCmd = Boolean(document.getElementById('cmdPaletteHost')?.innerHTML.trim());
@@ -3987,6 +4611,7 @@ window.addEventListener('homenet:unauthorized', (e) => {
   stopAgentChatSse();
   stopUnreadRoomsPoll();
   stopAssistantPolling();
+  resetAssistantNotifState();
   closeAssistantDrawer();
   closeDrawer(true);
   closeModal(true);

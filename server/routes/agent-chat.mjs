@@ -4,6 +4,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { generateId } from '../db.mjs';
 import {
+  buildProactivePromptContext,
+  scheduleChatMemoryExtraction,
+} from '../lib/proactive-assistant.mjs';
+import {
+  ARCHIVE_CATEGORY_PRESETS,
   DEFAULT_ARTIFACT_RULES,
   MAX_MULTIMODAL_IMAGE_BYTES,
   MAX_TEXT_EXCERPT_CHARS,
@@ -24,11 +29,13 @@ import {
   previewArtifactPathTemplate,
   pruneEmptyParentDirs,
   renderArtifactPath,
+  resolveArchivePresetKey,
   resolveSafeLocalPath,
   sanitizeExt,
   sha256Buffer,
   validateImageIfApplicable,
 } from '../lib/artifact-storage.mjs';
+import { buildZipBuffer } from '../lib/mini-zip.mjs';
 import {
   isValidHttpUrl,
   readJsonBody,
@@ -107,6 +114,8 @@ function isRoleAllowedForHubData(db, roleId) {
 export const ASSISTANT_ROOM_ID = 'room-assistant-main';
 export const DEFAULT_ROOM_ID = 'room-homelab-hub';
 export const DEFAULT_STORAGE_TARGET_ID = 'target-local-default';
+const MAX_BATCH_ARTIFACT_IDS = 200;
+const MAX_BATCH_ZIP_RAW_BYTES = 120 * 1024 * 1024; // 120 MB safety cap
 const VALID_TODO_STATUSES = new Set(['todo', 'in_progress', 'done', 'blocked']);
 const ACTIVE_STATUSES = new Set(['queued', 'running', 'approval_required', 'waiting_approval']);
 const APPROVAL_STATUSES = new Set(['approval_required', 'waiting_approval']);
@@ -1549,6 +1558,56 @@ function getDefaultArtifactsRoot(db, ctx = null) {
   return path.join(path.resolve(dataDir), 'artifacts');
 }
 
+function getArtifactsDisplayPath(db, ctx = null) {
+  return String(
+    ctx?.config?.agentArtifactsDisplayPath ||
+      db?.config?.agentArtifactsDisplayPath ||
+      process.env.AGENT_ARTIFACTS_DISPLAY_PATH ||
+      ''
+  ).trim();
+}
+
+function extractArtifactDateFolder(storagePath = '', createdAt = '') {
+  const match = String(storagePath || '').match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+  if (match) return match[1];
+  return String(createdAt || '').trim().slice(0, 10);
+}
+
+function parseBatchArtifactIds(rawIds) {
+  if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > MAX_BATCH_ARTIFACT_IDS) {
+    return { error: `ids 必须为包含 1 至 ${MAX_BATCH_ARTIFACT_IDS} 个产物 ID 的数组` };
+  }
+  const ids = [...new Set(rawIds.map((id) => String(id ?? '').trim()).filter(Boolean))];
+  if (ids.length === 0 || ids.length > MAX_BATCH_ARTIFACT_IDS) {
+    return { error: `ids 必须为包含 1 至 ${MAX_BATCH_ARTIFACT_IDS} 个有效产物 ID 的数组` };
+  }
+  return { ids };
+}
+
+function buildZipContentDisposition(rawArchiveName = '') {
+  let cleanName = String(rawArchiveName || '')
+    .replace(/[\x00-\x1f\x7f"\\/:*?<>|]/g, '_')
+    .trim();
+  if (!cleanName) {
+    cleanName = 'kuro-artifacts.zip';
+  } else if (!/\.zip$/i.test(cleanName)) {
+    cleanName = `${cleanName}.zip`;
+  }
+  const asciiRaw = cleanName
+    .replace(/[^\x20-\x7e]/g, '_')
+    .replace(/['";]/g, '_')
+    .replace(/^_+/, '');
+  const asciiFallback =
+    asciiRaw && asciiRaw !== '.zip' && !/^_+\.zip$/i.test(asciiRaw)
+      ? asciiRaw
+      : 'kuro-artifacts.zip';
+  const encoded = encodeURIComponent(cleanName).replace(
+    /['()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
+}
+
 function buildRoleCatalogMap(db) {
   const map = new Map();
   for (const r of BUILTIN_DSH_ROLES) {
@@ -1698,6 +1757,9 @@ function mapArtifactRow(row, contextOrFallback = '') {
       : liveRoom?.kind === 'dm'
         ? 'dm'
         : 'channel';
+  const scopeType = roomKind === 'channel' ? 'channel' : 'role';
+  const storagePath = row.storage_path || '';
+  const dateFolder = extractArtifactDateFolder(storagePath, row.created_at);
 
   const source = row.source || 'generated';
   const roleId = String(row.role_id || '').trim();
@@ -1730,6 +1792,8 @@ function mapArtifactRow(row, contextOrFallback = '') {
     roomTitle,
     roomName: roomTitle,
     roomKind,
+    scopeType,
+    dateFolder,
     roomDisbanded,
     messageId,
     messageExists,
@@ -1750,7 +1814,7 @@ function mapArtifactRow(row, contextOrFallback = '') {
     sizeBytes: Number(row.size_bytes || 0),
     targetId: row.target_id || DEFAULT_STORAGE_TARGET_ID,
     protocol: row.protocol || 'local',
-    storagePath: row.storage_path || '',
+    storagePath,
     absolutePath: row.absolute_path || '',
     sha256: row.sha256 || '',
     excerpt: row.excerpt || '',
@@ -2891,6 +2955,7 @@ export function assembleRoomContext({
   replyToMessageIds = [],
   pageContext = null,
   pageSnapshotText = '',
+  proactiveBrainText = '',
   nowMs = Date.now(),
 } = {}) {
   const budgetTokens = clampInt(
@@ -3123,6 +3188,19 @@ export function assembleRoomContext({
     if (usedTokens + skillTok <= budgetTokens) {
       roleSkillsText = candidateSkills;
       usedTokens += skillTok;
+    }
+  }
+
+  let brainContextText = '';
+  if (typeof proactiveBrainText === 'string' && proactiveBrainText.trim()) {
+    const candidateBrain = truncateToTokens(
+      proactiveBrainText.trim(),
+      Math.max(120, Math.floor(budgetTokens * 0.16))
+    );
+    const brainTok = estimateTokens(candidateBrain);
+    if (usedTokens + brainTok <= budgetTokens) {
+      brainContextText = candidateBrain;
+      usedTokens += brainTok;
     }
   }
 
@@ -3408,6 +3486,7 @@ export function assembleRoomContext({
   const promptSections = [
     layer1Text,
     roleSkillsText,
+    brainContextText,
     genUiPromptText,
     pageContextText,
     quoteAnchorText,
@@ -4847,6 +4926,16 @@ async function dispatchRoleMessagesInRoom({
     const roleCanAccessHub = isRoleAllowedForHubData(db, targetRoleId);
     const effectivePageContextForRole = roleCanAccessHub ? pageContext : null;
     const effectivePageSnapshotForRole = roleCanAccessHub ? activePageSnapshot : null;
+    let proactiveBrainText = '';
+    if (isAssistantRoom || targetRoleId === 'chief') {
+      try {
+        proactiveBrainText = buildProactivePromptContext(db, {
+          query: cleanedDirectiveText || content,
+        });
+      } catch {
+        proactiveBrainText = '';
+      }
+    }
     const roleContext = assembleRoomContext({
       room: updatedRoom,
       messages: contextMessages,
@@ -4858,6 +4947,7 @@ async function dispatchRoleMessagesInRoom({
       replyToMessageIds,
       pageContext: effectivePageContextForRole,
       pageSnapshotText: effectivePageSnapshotForRole?.summaryText || '',
+      proactiveBrainText,
       nowMs,
     });
     const promptContext = roleContext.promptContext;
@@ -5970,6 +6060,21 @@ function syncRoleSkillBindings(db, roleId, { skillIds = undefined, skills = unde
 // Unified Artifact Storage Targets, Rules & Persistence Helpers
 // =============================================================================
 
+function normalizeMirrorTargetIds(rawIds, defaultTargetId = '') {
+  const list = Array.isArray(rawIds) ? rawIds : [];
+  const primary = String(defaultTargetId || '').trim();
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const id = String(item ?? '').trim();
+    if (!id || id === primary || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 function normalizeStoredArtifactRules(parsed = {}) {
   const modeRaw = String(
     parsed?.retentionDeleteMode || DEFAULT_ARTIFACT_RULES.retentionDeleteMode
@@ -5981,13 +6086,26 @@ function normalizeStoredArtifactRules(parsed = {}) {
     parsed?.retentionLastSummary && typeof parsed.retentionLastSummary === 'object'
       ? parsed.retentionLastSummary
       : null;
+  const defaultTargetId =
+    String(parsed?.defaultTargetId || DEFAULT_ARTIFACT_RULES.defaultTargetId).trim() ||
+    DEFAULT_ARTIFACT_RULES.defaultTargetId;
+  const rawPreset = String(parsed?.archivePreset || '').trim();
+  const hasValidPreset = Boolean(
+    rawPreset && Object.prototype.hasOwnProperty.call(ARCHIVE_CATEGORY_PRESETS, rawPreset)
+  );
+  const rawTemplate = String(parsed?.pathTemplate || '').trim();
+  const archivePreset = hasValidPreset
+    ? rawPreset
+    : resolveArchivePresetKey(rawTemplate || DEFAULT_ARTIFACT_RULES.pathTemplate);
+  const pathTemplate = hasValidPreset
+    ? ARCHIVE_CATEGORY_PRESETS[archivePreset]
+    : rawTemplate || ARCHIVE_CATEGORY_PRESETS[archivePreset];
+  const mirrorTargetIds = normalizeMirrorTargetIds(parsed?.mirrorTargetIds, defaultTargetId);
   return {
-    defaultTargetId:
-      String(parsed?.defaultTargetId || DEFAULT_ARTIFACT_RULES.defaultTargetId).trim() ||
-      DEFAULT_ARTIFACT_RULES.defaultTargetId,
-    pathTemplate:
-      String(parsed?.pathTemplate || DEFAULT_ARTIFACT_RULES.pathTemplate).trim() ||
-      DEFAULT_ARTIFACT_RULES.pathTemplate,
+    defaultTargetId,
+    archivePreset,
+    pathTemplate,
+    mirrorTargetIds,
     autoArchiveGenerated: parseBool(
       parsed?.autoArchiveGenerated,
       DEFAULT_ARTIFACT_RULES.autoArchiveGenerated
@@ -6014,10 +6132,12 @@ function getArtifactRules(db, ctx = null) {
   const parsed = parseJsonSafe(raw, {});
   const rules = normalizeStoredArtifactRules(parsed);
   const defaultLocalRoot = getDefaultArtifactsRoot(db, ctx);
+  const storageDisplayPath = getArtifactsDisplayPath(db, ctx);
   return {
     ...rules,
     defaultLocalRoot,
     dataArtifactsRoot: defaultLocalRoot,
+    storageDisplayPath,
     previewPath: previewArtifactPathTemplate(rules.pathTemplate),
   };
 }
@@ -6039,15 +6159,38 @@ function saveArtifactRules(db, patch = {}, ctx = null) {
       throw makeHttpError(400, 'retentionDeleteMode 必须为 file_and_record 或 file_only');
     }
   }
+  const nextDefaultTargetId =
+    patch.defaultTargetId !== undefined
+      ? String(patch.defaultTargetId || '').trim() || DEFAULT_STORAGE_TARGET_ID
+      : cur.defaultTargetId;
+
+  let nextArchivePreset = cur.archivePreset || resolveArchivePresetKey(cur.pathTemplate);
+  let nextPathTemplate = cur.pathTemplate;
+  if (patch.archivePreset !== undefined && patch.archivePreset !== null && String(patch.archivePreset).trim() !== '') {
+    const reqPreset = String(patch.archivePreset).trim();
+    if (!Object.prototype.hasOwnProperty.call(ARCHIVE_CATEGORY_PRESETS, reqPreset)) {
+      throw makeHttpError(
+        400,
+        `archivePreset 无效，可选值：${Object.keys(ARCHIVE_CATEGORY_PRESETS).join('、')}`
+      );
+    }
+    nextArchivePreset = reqPreset;
+    nextPathTemplate = ARCHIVE_CATEGORY_PRESETS[reqPreset];
+  } else if (patch.pathTemplate !== undefined) {
+    nextPathTemplate = String(patch.pathTemplate || '').trim().slice(0, 200);
+    nextArchivePreset = resolveArchivePresetKey(nextPathTemplate);
+  }
+
+  const nextMirrorTargetIds = normalizeMirrorTargetIds(
+    patch.mirrorTargetIds !== undefined ? patch.mirrorTargetIds : cur.mirrorTargetIds,
+    nextDefaultTargetId
+  );
+
   const next = {
-    defaultTargetId:
-      patch.defaultTargetId !== undefined
-        ? String(patch.defaultTargetId || '').trim() || DEFAULT_STORAGE_TARGET_ID
-        : cur.defaultTargetId,
-    pathTemplate:
-      patch.pathTemplate !== undefined
-        ? String(patch.pathTemplate || '').trim().slice(0, 200)
-        : cur.pathTemplate,
+    defaultTargetId: nextDefaultTargetId,
+    archivePreset: nextArchivePreset,
+    pathTemplate: nextPathTemplate,
+    mirrorTargetIds: nextMirrorTargetIds,
     autoArchiveGenerated:
       patch.autoArchiveGenerated !== undefined
         ? parseBool(patch.autoArchiveGenerated, cur.autoArchiveGenerated)
@@ -6472,6 +6615,43 @@ async function storeArtifactObject({
       if (!absolutePath) absolutePath = mirrorSafe.absolutePath;
     } catch {
       // Best-effort local mirror
+    }
+  }
+
+  // Non-blocking multi-target async mirror replication
+  if (Array.isArray(rules.mirrorTargetIds) && rules.mirrorTargetIds.length > 0) {
+    const mirrorTargets = rules.mirrorTargetIds
+      .filter((mid) => mid && mid !== target.id)
+      .map((mid) => getStorageTargetById(db, mid, { includeSecrets: true }))
+      .filter((mt) => mt && mt.enabled && mt.id !== target.id);
+
+    if (mirrorTargets.length > 0) {
+      void Promise.allSettled(
+        mirrorTargets.map(async (mirrorTarget) => {
+          try {
+            const mirrorAdapter = createStorageAdapter(mirrorTarget, {
+              defaultRootDir: defaultRoot,
+            });
+            await mirrorAdapter.put(storagePath, buf, {
+              id,
+              filename: cleanFilename,
+              mimeType: resolvedMime,
+            });
+          } catch (err) {
+            try {
+              db.addAudit({
+                actor: 'artifact_mirror',
+                module: 'agent_chat',
+                action: 'artifact_mirror_failed',
+                target: `${id}:${mirrorTarget.id}`,
+                detail: `Mirror to "${mirrorTarget.name}" (${mirrorTarget.protocol}) failed for ${storagePath}: ${String(err?.message || err).slice(0, 240)}`,
+              });
+            } catch {
+              // Ignore audit write error if DB is closing
+            }
+          }
+        })
+      );
     }
   }
 
@@ -14028,6 +14208,13 @@ export async function handleAgentChatRoutes(ctx) {
 
       const finalMessages = enrichMessagesWithSpawnedChannels(db, getRoomMessages(db, roomId));
       const latestRoomForPostStats = getRoomById(db, roomId);
+      if (latestRoomForPostStats?.kind === 'assistant' || roomId === ASSISTANT_ROOM_ID) {
+        try {
+          scheduleChatMemoryExtraction(db, { roomId, messageId: userMessage?.id || '' });
+        } catch {
+          // non-blocking proactive memory hook
+        }
+      }
       const { contextStats: basePostContextStats } = assembleRoomContext({
         room: latestRoomForPostStats,
         messages: finalMessages,
@@ -14928,7 +15115,7 @@ export async function handleAgentChatRoutes(ctx) {
       if (!name) return sendError(res, 400, '存储目标名称必填');
       const protocol = String(body.protocol ?? 'local').trim().toLowerCase();
       if (!VALID_PROTOCOLS.has(protocol)) {
-        return sendError(res, 400, 'protocol 必须为 local、webdav、s3 或 http');
+        return sendError(res, 400, 'protocol 必须为 local、smb、webdav、openlist、s3 或 http');
       }
       const config = body.config && typeof body.config === 'object' ? { ...body.config } : {};
       // Validate adapter config up front
@@ -15050,7 +15237,7 @@ export async function handleAgentChatRoutes(ctx) {
           ? String(body.protocol ?? '').trim().toLowerCase()
           : existingTarget.protocol;
       if (!VALID_PROTOCOLS.has(protocol)) {
-        return sendError(res, 400, 'protocol 必须为 local、webdav、s3 或 http');
+        return sendError(res, 400, 'protocol 必须为 local、smb、webdav、openlist、s3 或 http');
       }
       const mergedConfig =
         body.config && typeof body.config === 'object'
@@ -15107,11 +15294,19 @@ export async function handleAgentChatRoutes(ctx) {
       db.db.prepare('DELETE FROM agent_chat_storage_targets WHERE id = ?').run(targetId);
       // Fallback default target to target-local-default if deleted target was default
       const curRules = getArtifactRules(db, ctx);
+      const nextMirrorIds = (curRules.mirrorTargetIds || []).filter((mid) => mid !== targetId);
+      const mirrorChanged = nextMirrorIds.length !== (curRules.mirrorTargetIds || []).length;
       if (curRules.defaultTargetId === targetId || existingTarget.isDefault) {
         db.db
           .prepare('UPDATE agent_chat_storage_targets SET is_default = 1, updated_at = ? WHERE id = ?')
           .run(ts, DEFAULT_STORAGE_TARGET_ID);
-        persistArtifactRulesFields(db, { defaultTargetId: DEFAULT_STORAGE_TARGET_ID }, ctx);
+        persistArtifactRulesFields(
+          db,
+          { defaultTargetId: DEFAULT_STORAGE_TARGET_ID, mirrorTargetIds: nextMirrorIds },
+          ctx
+        );
+      } else if (mirrorChanged) {
+        persistArtifactRulesFields(db, { mirrorTargetIds: nextMirrorIds }, ctx);
       }
 
       db.addAudit({
@@ -15134,6 +15329,7 @@ export async function handleAgentChatRoutes(ctx) {
   // 12d. GET & PUT /api/agent-chat/artifact-rules
   if (pathname === '/api/agent-chat/artifact-rules') {
     const defaultLocalRoot = getDefaultArtifactsRoot(db, ctx);
+    const storageDisplayPath = getArtifactsDisplayPath(db, ctx);
     if (method === 'GET') {
       const rules = getArtifactRules(db, ctx);
       const storageHealth = await getStorageHealth(defaultLocalRoot);
@@ -15142,6 +15338,7 @@ export async function handleAgentChatRoutes(ctx) {
         rules,
         defaultLocalRoot,
         dataArtifactsRoot: defaultLocalRoot,
+        storageDisplayPath,
         storageHealth,
       });
       return true;
@@ -15162,6 +15359,7 @@ export async function handleAgentChatRoutes(ctx) {
         rules: updatedRules,
         defaultLocalRoot,
         dataArtifactsRoot: defaultLocalRoot,
+        storageDisplayPath,
         storageHealth,
       });
       return true;
@@ -15258,6 +15456,158 @@ export async function handleAgentChatRoutes(ctx) {
     });
 
     sendJson(res, 201, { ok: true, artifact });
+    return true;
+  }
+
+  // 12e-2. POST /api/agent-chat/artifacts/batch-download (UTF-8 ZIP bundle)
+  if (pathname === '/api/agent-chat/artifacts/batch-download' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const { ids, error } = parseBatchArtifactIds(body?.ids);
+    if (error) {
+      return sendError(res, 400, error);
+    }
+
+    const placeholders = ids.map(() => '?').join(', ');
+    const fetchedRows = db.db
+      .prepare(`SELECT * FROM agent_chat_artifacts WHERE id IN (${placeholders})`)
+      .all(...ids);
+    const rowById = new Map(fetchedRows.map((r) => [r.id, r]));
+    const orderedRows = ids.map((id) => rowById.get(id)).filter(Boolean);
+    if (orderedRows.length === 0) {
+      return sendError(res, 404, '未找到可打包下载的产物记录');
+    }
+
+    const enrichCtx = buildArtifactEnrichmentContext(db, orderedRows, ctx);
+    const entries = [];
+    let totalRawBytes = 0;
+
+    for (const row of orderedRows) {
+      let buf;
+      try {
+        buf = await readArtifactBuffer(db, row, ctx);
+      } catch {
+        continue;
+      }
+      totalRawBytes += buf.length;
+      if (totalRawBytes > MAX_BATCH_ZIP_RAW_BYTES) {
+        return sendError(res, 413, '批量打包总大小超过 120MB 上限，请分批下载');
+      }
+
+      const mapped = mapArtifactRow(row, enrichCtx);
+      const rawStoragePath = String(row.storage_path || '')
+        .replace(/\\/g, '/')
+        .replace(/^\/+/, '')
+        .trim();
+      const fallbackFile = String(row.filename || row.title || row.id).trim();
+      const entryName =
+        rawStoragePath ||
+        `${mapped.roleName || 'artifacts'}/${mapped.dateFolder || 'unknown'}/${fallbackFile}`;
+      const mtimeMs = Date.parse(String(row.updated_at || row.created_at || ''));
+      const mtime = Number.isFinite(mtimeMs) ? new Date(mtimeMs) : new Date();
+      entries.push({ name: entryName, data: buf, mtime });
+    }
+
+    if (entries.length === 0) {
+      return sendError(res, 404, '所选产物的实体文件均不可读，无法打包下载');
+    }
+
+    const zipBuf = buildZipBuffer(entries);
+    db.addAudit({
+      actor,
+      module: 'agent_chat',
+      action: 'batch_download_artifacts',
+      target: `${entries.length} items`,
+      detail: `Packaged ${entries.length} artifacts into ZIP (${totalRawBytes}B raw -> ${zipBuf.length}B zip)`,
+    });
+
+    res.writeHead(200, {
+      'Content-Type': 'application/zip',
+      'Content-Length': String(zipBuf.length),
+      'Content-Disposition': buildZipContentDisposition(body?.archiveName),
+      'X-Content-Type-Options': 'nosniff',
+      'X-Archive-Count': String(entries.length),
+      'Cache-Control': 'no-store',
+    });
+    res.end(zipBuf);
+    return true;
+  }
+
+  // 12e-3. POST /api/agent-chat/artifacts/batch-delete
+  if (pathname === '/api/agent-chat/artifacts/batch-delete' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const { ids, error } = parseBatchArtifactIds(body?.ids);
+    if (error) {
+      return sendError(res, 400, error);
+    }
+
+    const keepFile = parseBool(body?.keepFile, false);
+    let deletedCount = 0;
+    let freedBytes = 0;
+    const errors = [];
+
+    for (const id of ids) {
+      const artRow = db.db.prepare('SELECT * FROM agent_chat_artifacts WHERE id = ?').get(id);
+      if (!artRow) {
+        errors.push({ id, error: '产物不存在' });
+        continue;
+      }
+      try {
+        if (!keepFile) {
+          await deleteArtifactObject(db, artRow, ctx);
+        }
+        db.db.prepare('DELETE FROM agent_chat_artifacts WHERE id = ?').run(artRow.id);
+        deletedCount += 1;
+        if (!keepFile) {
+          freedBytes += Number(artRow.size_bytes || 0);
+        }
+      } catch (err) {
+        errors.push({
+          id: artRow.id,
+          title: artRow.title || '',
+          error: String(err?.message || err),
+        });
+      }
+    }
+
+    db.addAudit({
+      actor,
+      module: 'agent_chat',
+      action: 'batch_delete_artifacts',
+      target: `${deletedCount}/${ids.length}`,
+      detail: `Batch deleted ${deletedCount} artifacts (keepFile=${keepFile}, freed=${freedBytes}B, errors=${errors.length})`,
+    });
+
+    sendJson(res, 200, { ok: true, deletedCount, freedBytes, errors });
+    return true;
+  }
+
+  // 12e-4. POST /api/agent-chat/artifacts/batch-pin
+  if (pathname === '/api/agent-chat/artifacts/batch-pin' && method === 'POST') {
+    const body = await readJsonBody(req);
+    const { ids, error } = parseBatchArtifactIds(body?.ids);
+    if (error) {
+      return sendError(res, 400, error);
+    }
+    if (body?.pinned === undefined) {
+      return sendError(res, 400, 'pinned 必填');
+    }
+    const pinned = parseBool(body.pinned, false);
+    const ts = nowIso();
+    const placeholders = ids.map(() => '?').join(', ');
+    const info = db.db
+      .prepare(`UPDATE agent_chat_artifacts SET pinned = ?, updated_at = ? WHERE id IN (${placeholders})`)
+      .run(pinned ? 1 : 0, ts, ...ids);
+    const updatedCount = Number(info?.changes || 0);
+
+    db.addAudit({
+      actor,
+      module: 'agent_chat',
+      action: 'batch_pin_artifacts',
+      target: `${updatedCount}/${ids.length}`,
+      detail: `Batch ${pinned ? 'pinned' : 'unpinned'} ${updatedCount} artifacts`,
+    });
+
+    sendJson(res, 200, { ok: true, updatedCount, pinned: Boolean(pinned) });
     return true;
   }
 
@@ -15398,14 +15748,26 @@ export async function handleAgentChatRoutes(ctx) {
     }
     const buf = await readArtifactBuffer(db, artRow, ctx);
     const download = parseBool(url.searchParams.get('download'), false);
-    const mime = String(artRow.mime_type || 'application/octet-stream');
-    res.writeHead(200, {
+    const ext = sanitizeExt(artRow.ext || extractExtFromFilename(artRow.filename || ''), '');
+    const isHtmlArtifact =
+      artRow.category === 'html' ||
+      ext === 'html' ||
+      ext === 'htm' ||
+      String(artRow.mime_type || '').toLowerCase().startsWith('text/html');
+    const mime = isHtmlArtifact
+      ? 'text/html; charset=utf-8'
+      : String(artRow.mime_type || 'application/octet-stream');
+    const headers = {
       'Content-Type': mime,
       'Content-Length': String(buf.length),
       'X-Content-Type-Options': 'nosniff',
       'Content-Disposition': buildSafeContentDisposition(artRow.filename || artRow.title || artRow.id, { download }),
       'Cache-Control': 'private, max-age=60',
-    });
+    };
+    if (!download && isHtmlArtifact) {
+      headers['Content-Security-Policy'] = 'sandbox allow-scripts allow-forms allow-modals allow-popups';
+    }
+    res.writeHead(200, headers);
     res.end(buf);
     return true;
   }

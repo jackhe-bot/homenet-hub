@@ -14,6 +14,7 @@ import {
   pruneEmptyParentDirs,
   renderArtifactPath,
 } from '../server/lib/artifact-storage.mjs';
+import { buildZipBuffer, crc32, parseZipEntries } from '../server/lib/mini-zip.mjs';
 import {
   ASSISTANT_ROOM_ID,
   DEFAULT_ROOM_ID,
@@ -656,5 +657,371 @@ test('agent-artifacts retention cleanup: preview, file_and_record + parent dir p
   } finally {
     await app.stop();
     fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+// =============================================================================
+// 4. Unit tests: mini-zip.mjs UTF-8 ZIP builder & parser (CRC32, STORE, DEFLATE, CJK, dedup)
+// =============================================================================
+
+test('mini-zip unit: IEEE CRC32, CJK UTF-8 flag 0x0800, PNG binary, STORE vs DEFLATE & dedup', () => {
+  // Standard IEEE 802.3 CRC-32 test vector
+  assert.equal(crc32(Buffer.from('123456789', 'ascii')), 0xcbf43926);
+
+  const cjkMdContent = Buffer.from(
+    '# 核心交互特性\n\n支持批量打包下载、UTF-8 中文文件名零乱码、目录树筛选与沙盒 HTML 预览。\n',
+    'utf8'
+  );
+  const smallContent = Buffer.from('tiny<64B', 'utf8');
+  const largeCompressible = Buffer.from('HomeNet-Hub-Artifacts-Batch-Zip-Line-重复内容用于验证DEFLATE压缩率\n'.repeat(80), 'utf8');
+  const fixedMtime = new Date(2026, 11, 6, 14, 30, 20);
+
+  const zipBuf = buildZipBuffer([
+    { name: '开发员/2026-12-06/核心交互特性.md', data: cjkMdContent, mtime: fixedMtime },
+    { name: 'uploads/2026-12-06/拓扑截图.png', data: VALID_PNG_BUFFER, mtime: fixedMtime },
+    { name: '/leading/small.txt', data: smallContent, mtime: fixedMtime },
+    { name: 'logs\\2026-12-06\\large-report.log', data: largeCompressible, mtime: fixedMtime },
+    { name: '../../escape/../dup/report.md', data: 'first', mtime: fixedMtime },
+    { name: 'escape/dup/report.md', data: 'second', mtime: fixedMtime },
+    { name: 'escape/dup/report.md', data: 'third', mtime: fixedMtime },
+  ]);
+
+  // Verify ZIP magic bytes
+  assert.equal(zipBuf.readUInt32LE(0), 0x04034b50);
+
+  const parsed = parseZipEntries(zipBuf);
+  assert.equal(parsed.length, 7);
+
+  // 1) CJK UTF-8 entry
+  assert.equal(parsed[0].name, '开发员/2026-12-06/核心交互特性.md');
+  assert.equal((parsed[0].flags & 0x0800) !== 0, true);
+  assert.equal(parsed[0].data.equals(cjkMdContent), true);
+
+  // 2) Binary PNG entry
+  assert.equal(parsed[1].name, 'uploads/2026-12-06/拓扑截图.png');
+  assert.equal(parsed[1].data.equals(VALID_PNG_BUFFER), true);
+  assert.equal(parsed[1].crc32, crc32(VALID_PNG_BUFFER));
+
+  // 3) Small (< 64B) uses STORE (method 0) and stripped leading slash
+  assert.equal(parsed[2].name, 'leading/small.txt');
+  assert.equal(parsed[2].method, 0);
+  assert.equal(parsed[2].data.equals(smallContent), true);
+
+  // 4) Large compressible uses DEFLATE (method 8) and shrinks size
+  assert.equal(parsed[3].name, 'logs/2026-12-06/large-report.log');
+  assert.equal(parsed[3].method, 8);
+  assert.ok(parsed[3].compressedSize < parsed[3].uncompressedSize);
+  assert.equal(parsed[3].data.equals(largeCompressible), true);
+
+  // 5-7) Path traversal stripped + duplicate names deduplicated cleanly before extension
+  assert.equal(parsed[4].name, 'escape/dup/report.md');
+  assert.equal(parsed[4].data.toString('utf8'), 'first');
+  assert.equal(parsed[5].name, 'escape/dup/report-2.md');
+  assert.equal(parsed[5].data.toString('utf8'), 'second');
+  assert.equal(parsed[6].name, 'escape/dup/report-3.md');
+  assert.equal(parsed[6].data.toString('utf8'), 'third');
+});
+
+// =============================================================================
+// 5. Batch Explorer APIs: batch-download (ZIP), batch-pin, batch-delete,
+//    scopeType, dateFolder, storageDisplayPath & inline sandboxed HTML serving
+// =============================================================================
+
+test('agent-artifacts batch APIs: batch-download ZIP, batch-pin, batch-delete, scopeType/dateFolder/displayPath & inline HTML', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kuro-batch-data-'));
+  const mountedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'kuro-batch-root-'));
+  const displayPath = '\\\\fnOS\\vol1\\kuro-artifacts';
+
+  const cfgCheck = loadConfig({
+    skipDotEnv: true,
+    AGENT_ARTIFACTS_ROOT: mountedRoot,
+    AGENT_ARTIFACTS_DISPLAY_PATH: displayPath,
+  });
+  assert.equal(cfgCheck.agentArtifactsDisplayPath, displayPath);
+
+  const app = createTestApp(dataDir, {
+    AGENT_ARTIFACTS_ROOT: mountedRoot,
+    AGENT_ARTIFACTS_DISPLAY_PATH: displayPath,
+  });
+  const { port } = await app.start();
+
+  try {
+    const cookie = await loginSession(port);
+    const authHeaders = { Cookie: cookie };
+
+    // 1) storageDisplayPath exposed on GET/PUT /artifact-rules
+    const rulesGet = await sendHttp(port, {
+      path: '/api/agent-chat/artifact-rules',
+      headers: authHeaders,
+    });
+    assert.equal(rulesGet.status, 200);
+    assert.equal(rulesGet.json.storageDisplayPath, displayPath);
+    assert.equal(rulesGet.json.rules.storageDisplayPath, displayPath);
+
+    const rulesPut = await sendHttp(port, {
+      method: 'PUT',
+      path: '/api/agent-chat/artifact-rules',
+      headers: authHeaders,
+      body: { retentionDays: 30 },
+    });
+    assert.equal(rulesPut.status, 200);
+    assert.equal(rulesPut.json.storageDisplayPath, displayPath);
+    assert.equal(rulesPut.json.rules.storageDisplayPath, displayPath);
+
+    // 2) Create diverse artifacts:
+    //    - HTML artifact in channel room (DEFAULT_ROOM_ID -> scopeType='channel')
+    //    - Markdown report in assistant room (ASSISTANT_ROOM_ID -> scopeType='role')
+    //    - Uploaded PNG image in channel room
+    //    - DB-content fallback artifact (disk file removed, storage_path cleared -> tests fallback path & DB content)
+    const htmlBody = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>沙盒预览测试</title></head><body><h1>Kuro HTML</h1></body></html>';
+    const resHtml = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/artifacts',
+      headers: authHeaders,
+      body: {
+        roomId: DEFAULT_ROOM_ID,
+        roleId: 'developer',
+        category: 'html',
+        title: '核心交互特性页面',
+        filename: '核心交互特性页面.html',
+        content: htmlBody,
+      },
+    });
+    assert.equal(resHtml.status, 201);
+    const artHtml = resHtml.json.artifact;
+    assert.equal(artHtml.scopeType, 'channel');
+    assert.match(artHtml.dateFolder, /^20\d{2}-\d{2}-\d{2}$/);
+
+    const mdBody = '# 小黑巡检总结\n\n所有节点均在线，网络延迟正常。'.repeat(6);
+    const resMd = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/artifacts',
+      headers: authHeaders,
+      body: {
+        roomId: ASSISTANT_ROOM_ID,
+        roleId: 'operator',
+        category: 'report',
+        title: '运维巡检总结',
+        filename: '运维巡检总结.md',
+        content: mdBody,
+      },
+    });
+    assert.equal(resMd.status, 201);
+    const artMd = resMd.json.artifact;
+    assert.equal(artMd.scopeType, 'role');
+    assert.match(artMd.dateFolder, /^20\d{2}-\d{2}-\d{2}$/);
+
+    const resImg = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/artifacts/upload',
+      headers: authHeaders,
+      body: {
+        roomId: ASSISTANT_ROOM_ID,
+        filename: '节点截图.png',
+        mimeType: 'image/png',
+        dataBase64: VALID_PNG_BUFFER.toString('base64'),
+      },
+    });
+    assert.equal(resImg.status, 201);
+    const artImg = resImg.json.artifact;
+    assert.equal(artImg.scopeType, 'role');
+
+    const fallbackContent = '# 数据库回退内容\n磁盘文件已清除但正文仍可打包下载。';
+    const resFallback = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/artifacts',
+      headers: authHeaders,
+      body: {
+        roomId: DEFAULT_ROOM_ID,
+        roleId: 'reviewer',
+        category: 'report',
+        title: '回退测试报告',
+        filename: '回退测试报告.md',
+        content: fallbackContent,
+      },
+    });
+    assert.equal(resFallback.status, 201);
+    const artFallback = resFallback.json.artifact;
+    // Remove physical file & clear storage_path so batch-download exercises fallback path + DB content
+    fs.unlinkSync(artFallback.absolutePath);
+    app.db.db
+      .prepare("UPDATE agent_chat_artifacts SET storage_path = '', absolute_path = '', created_at = '2026-11-20T10:00:00.000Z' WHERE id = ?")
+      .run(artFallback.id);
+
+    // Verify GET /artifacts & GET /artifacts/:id expose scopeType, dateFolder, rules.storageDisplayPath
+    const listRes = await sendHttp(port, {
+      path: '/api/agent-chat/artifacts',
+      headers: authHeaders,
+    });
+    assert.equal(listRes.status, 200);
+    assert.equal(listRes.json.rules.storageDisplayPath, displayPath);
+    const listedFallback = listRes.json.artifacts.find((a) => a.id === artFallback.id);
+    assert.equal(listedFallback.dateFolder, '2026-11-20');
+    assert.equal(listedFallback.scopeType, 'channel');
+
+    const detailHtml = await sendHttp(port, {
+      path: `/api/agent-chat/artifacts/${artHtml.id}`,
+      headers: authHeaders,
+    });
+    assert.equal(detailHtml.status, 200);
+    assert.equal(detailHtml.json.artifact.scopeType, 'channel');
+    assert.match(detailHtml.json.artifact.dateFolder, /^20\d{2}-\d{2}-\d{2}$/);
+
+    // 3) Inline HTML serving vs ?download=1
+    const inlineHtmlRes = await sendHttp(port, {
+      path: `/api/agent-chat/artifacts/${artHtml.id}/content`,
+      headers: authHeaders,
+    });
+    assert.equal(inlineHtmlRes.status, 200);
+    assert.equal(inlineHtmlRes.headers['content-type'], 'text/html; charset=utf-8');
+    assert.match(inlineHtmlRes.headers['content-disposition'], /^inline;/);
+    assert.equal(
+      inlineHtmlRes.headers['content-security-policy'],
+      'sandbox allow-scripts allow-forms allow-modals allow-popups'
+    );
+    assert.equal(inlineHtmlRes.text, htmlBody);
+
+    const dlHtmlRes = await sendHttp(port, {
+      path: `/api/agent-chat/artifacts/${artHtml.id}/content?download=1`,
+      headers: authHeaders,
+    });
+    assert.equal(dlHtmlRes.status, 200);
+    assert.match(dlHtmlRes.headers['content-disposition'], /^attachment;/);
+    assert.equal(dlHtmlRes.headers['content-security-policy'], undefined);
+    assert.equal(dlHtmlRes.text, htmlBody);
+
+    // 4) POST /api/agent-chat/artifacts/batch-download validation & ZIP verification
+    const badDlEmpty = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/artifacts/batch-download',
+      headers: authHeaders,
+      body: { ids: [] },
+    });
+    assert.equal(badDlEmpty.status, 400);
+
+    const badDlTooMany = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/artifacts/batch-download',
+      headers: authHeaders,
+      body: { ids: Array.from({ length: 201 }, (_, i) => `id-${i}`) },
+    });
+    assert.equal(badDlTooMany.status, 400);
+
+    const batchDl = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/artifacts/batch-download',
+      headers: authHeaders,
+      body: {
+        ids: [artHtml.id, artMd.id, artImg.id, artFallback.id],
+        archiveName: '开发员批量产物',
+      },
+    });
+    assert.equal(batchDl.status, 200);
+    assert.equal(batchDl.headers['content-type'], 'application/zip');
+    assert.equal(batchDl.headers['x-content-type-options'], 'nosniff');
+    assert.equal(batchDl.headers['x-archive-count'], '4');
+    assert.match(batchDl.headers['content-disposition'], /^attachment; filename="kuro-artifacts\.zip"; filename\*=UTF-8''/);
+
+    const zipEntries = parseZipEntries(batchDl.buffer);
+    assert.equal(zipEntries.length, 4);
+    assert.equal(zipEntries[0].name, artHtml.storagePath);
+    assert.equal(zipEntries[0].data.toString('utf8'), htmlBody);
+    assert.equal((zipEntries[0].flags & 0x0800) !== 0, true);
+
+    assert.equal(zipEntries[1].name, artMd.storagePath);
+    assert.equal(zipEntries[1].data.toString('utf8'), mdBody);
+
+    assert.equal(zipEntries[2].name, artImg.storagePath);
+    assert.equal(zipEntries[2].data.equals(VALID_PNG_BUFFER), true);
+
+    // Fallback entry used `${roleName}/${dateFolder}/${filename}` and DB content
+    assert.equal(zipEntries[3].name, '自动审核员/2026-11-20/回退测试报告.md');
+    assert.equal(zipEntries[3].data.toString('utf8'), fallbackContent);
+
+    // 5) POST /api/agent-chat/artifacts/batch-pin
+    const badPin = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/artifacts/batch-pin',
+      headers: authHeaders,
+      body: { ids: [artHtml.id] },
+    });
+    assert.equal(badPin.status, 400);
+
+    const pinRes = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/artifacts/batch-pin',
+      headers: authHeaders,
+      body: { ids: [artHtml.id, artMd.id], pinned: true },
+    });
+    assert.equal(pinRes.status, 200);
+    assert.equal(pinRes.json.ok, true);
+    assert.equal(pinRes.json.updatedCount, 2);
+    assert.equal(pinRes.json.pinned, true);
+
+    const afterPinList = await sendHttp(port, {
+      path: '/api/agent-chat/artifacts?pinned=true',
+      headers: authHeaders,
+    });
+    assert.equal(afterPinList.status, 200);
+    assert.equal(afterPinList.json.artifacts.length, 2);
+
+    const unpinRes = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/artifacts/batch-pin',
+      headers: authHeaders,
+      body: { ids: [artHtml.id, artMd.id], pinned: false },
+    });
+    assert.equal(unpinRes.status, 200);
+    assert.equal(unpinRes.json.updatedCount, 2);
+    assert.equal(unpinRes.json.pinned, false);
+
+    // 6) POST /api/agent-chat/artifacts/batch-delete (removes files & prunes empty dirs; keepFile keeps disk file)
+    const htmlParentDir = path.dirname(artHtml.absolutePath);
+    const mdParentDir = path.dirname(artMd.absolutePath);
+    assert.equal(fs.existsSync(artHtml.absolutePath), true);
+    assert.equal(fs.existsSync(artMd.absolutePath), true);
+    assert.equal(fs.existsSync(artImg.absolutePath), true);
+
+    const delRes = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/artifacts/batch-delete',
+      headers: authHeaders,
+      body: { ids: [artHtml.id, artMd.id] },
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(delRes.json.ok, true);
+    assert.equal(delRes.json.deletedCount, 2);
+    assert.equal(delRes.json.freedBytes, artHtml.sizeBytes + artMd.sizeBytes);
+    assert.deepEqual(delRes.json.errors, []);
+
+    assert.equal(fs.existsSync(artHtml.absolutePath), false);
+    assert.equal(fs.existsSync(htmlParentDir), false);
+    assert.equal(fs.existsSync(artMd.absolutePath), false);
+    assert.equal(fs.existsSync(mdParentDir), false);
+    assert.equal(fs.existsSync(mountedRoot), true);
+
+    // Batch delete with keepFile=true preserves physical file on disk
+    const delKeepRes = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/artifacts/batch-delete',
+      headers: authHeaders,
+      body: { ids: [artImg.id], keepFile: true },
+    });
+    assert.equal(delKeepRes.status, 200);
+    assert.equal(delKeepRes.json.deletedCount, 1);
+    assert.equal(delKeepRes.json.freedBytes, 0);
+    assert.equal(fs.existsSync(artImg.absolutePath), true);
+
+    const remainingList = await sendHttp(port, {
+      path: '/api/agent-chat/artifacts',
+      headers: authHeaders,
+    });
+    assert.equal(remainingList.status, 200);
+    assert.equal(remainingList.json.artifacts.length, 1);
+    assert.equal(remainingList.json.artifacts[0].id, artFallback.id);
+  } finally {
+    await app.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(mountedRoot, { recursive: true, force: true });
   }
 });
