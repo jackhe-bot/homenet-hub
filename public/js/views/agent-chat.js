@@ -1023,6 +1023,221 @@ export function classifyReplyStyle(m, content, role = null) {
   return { kind: 'casual', tone: 'chat', label: '对话' };
 }
 
+const htmlPreviewRegistry = new Map();
+const htmlPreviewCollapsedKeys = new Set();
+const htmlPreviewViewportMode = new Map(); // key -> 'desktop' | 'mobile'
+
+function extractPreviewableHtmlBlocks(rawMarkdown) {
+  const src = String(rawMarkdown || '').replace(/\r\n?/g, '\n');
+  if (!src.includes('```')) return [];
+  const results = [];
+  const fenceRe = /```([a-zA-Z0-9_-]*)\s*\n([\s\S]*?)```/g;
+  let m;
+  while ((m = fenceRe.exec(src)) !== null) {
+    const lang = String(m[1] || '').trim().toLowerCase();
+    const body = String(m[2] || '').trim();
+    if (body.length < 60) continue;
+    const isHtmlFence = lang === 'html' || lang === 'htm';
+    const isSvgFence = lang === 'svg' && /<svg[\s>]/i.test(body);
+    const looksLikeHtmlDoc =
+      isHtmlFence &&
+      /(?:<!doctype\s+html|<html[\s>]|<body[\s>]|<style[\s>]|<script[\s>]|<(?:div|section|main|header|nav|canvas|form|table)[\s>])/i.test(
+        body
+      );
+    if (!looksLikeHtmlDoc && !isSvgFence) continue;
+
+    let title = isSvgFence ? 'SVG 图形预览' : 'HTML 页面预览';
+    const titleMatch = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    if (titleMatch && titleMatch[1]) {
+      const cleanTitle = titleMatch[1].replace(/\s+/g, ' ').trim().slice(0, 64);
+      if (cleanTitle) title = cleanTitle;
+    }
+
+    const isFullDoc = /<!doctype\s+html|<html[\s>]/i.test(body);
+    const htmlDoc = isFullDoc
+      ? body
+      : `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;box-sizing:border-box;background:#fff;color:#0f172a;}</style></head><body>${body}</body></html>`;
+
+    const preferMobile =
+      !isSvgFence &&
+      /(?:移动端|手机端|mobile|max-width:\s*(?:3\d\d|4[0-8]\d)px|iphone|app\s*前端)/i.test(
+        `${title}\n${body.slice(0, 1800)}`
+      );
+
+    results.push({
+      lang: isSvgFence ? 'svg' : 'html',
+      title,
+      htmlDoc,
+      preferMobile,
+    });
+    if (results.length >= 2) break;
+  }
+  return results;
+}
+
+function renderHtmlPreviewCardsHtml(msgId, rawMarkdown) {
+  const blocks = extractPreviewableHtmlBlocks(rawMarkdown);
+  if (!blocks.length) return '';
+  return blocks
+    .map((blk, idx) => {
+      const key = `${msgId || 'msg'}:${idx}`;
+      htmlPreviewRegistry.set(key, { htmlDoc: blk.htmlDoc, title: blk.title });
+      const mode = htmlPreviewViewportMode.get(key) || (blk.preferMobile ? 'mobile' : 'desktop');
+      const collapsed = htmlPreviewCollapsedKeys.has(key);
+      return `
+        <div class="ac-html-preview-card ${collapsed ? 'is-collapsed' : ''}" data-html-preview-card="${esc(key)}">
+          <div class="ac-html-preview-bar">
+            <div class="ac-html-preview-left">
+              <span class="ac-code-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="ac-html-preview-badge">实时预览</span>
+              <span class="ac-html-preview-title" title="${esc(blk.title)}">${esc(blk.title)}</span>
+            </div>
+            <div class="ac-html-preview-actions">
+              <div class="ac-html-vp-seg" role="group" aria-label="预览视口">
+                <button type="button" class="ac-html-vp-btn ${mode === 'desktop' ? 'active' : ''}" data-html-vp="${esc(key)}" data-vp-mode="desktop" title="桌面宽屏预览">桌面</button>
+                <button type="button" class="ac-html-vp-btn ${mode === 'mobile' ? 'active' : ''}" data-html-vp="${esc(key)}" data-vp-mode="mobile" title="手机端 390px 预览">手机</button>
+              </div>
+              <button type="button" class="ac-html-act-btn" data-html-fullscreen="${esc(key)}" title="全屏交互预览">⤢ 全屏</button>
+              <button type="button" class="ac-html-act-btn" data-html-newtab="${esc(key)}" title="在新标签页打开">↗ 新标签</button>
+              <button type="button" class="ac-html-act-btn" data-html-collapse="${esc(key)}">${collapsed ? '展开' : '收起'}</button>
+            </div>
+          </div>
+          <div class="ac-html-preview-stage is-${mode}" data-html-stage="${esc(key)}">
+            <iframe
+              class="ac-html-preview-frame"
+              data-html-frame="${esc(key)}"
+              title="${esc(blk.title)}"
+              sandbox="allow-scripts allow-forms allow-modals allow-popups"
+              referrerpolicy="no-referrer"
+            ></iframe>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function openHtmlPreviewFullscreen(key) {
+  const entry = htmlPreviewRegistry.get(key);
+  if (!entry) return;
+  document.getElementById('acHtmlPreviewModal')?.remove();
+  const modal = document.createElement('div');
+  modal.id = 'acHtmlPreviewModal';
+  modal.className = 'ac-html-fs-backdrop';
+  modal.innerHTML = `
+    <div class="ac-html-fs-shell" role="dialog" aria-modal="true" aria-label="${esc(entry.title)}">
+      <div class="ac-html-fs-head">
+        <div class="ac-html-preview-left">
+          <span class="ac-code-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="ac-html-preview-badge">全屏预览</span>
+          <span class="ac-html-preview-title">${esc(entry.title)}</span>
+        </div>
+        <div class="ac-html-preview-actions">
+          <button type="button" class="ac-html-act-btn" id="acHtmlFsNewTab">↗ 新标签打开</button>
+          <button type="button" class="ac-html-act-btn is-close" id="acHtmlFsClose">✕ 关闭</button>
+        </div>
+      </div>
+      <div class="ac-html-fs-body">
+        <iframe
+          class="ac-html-fs-frame"
+          sandbox="allow-scripts allow-forms allow-modals allow-popups"
+          referrerpolicy="no-referrer"
+          title="${esc(entry.title)}"
+        ></iframe>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  const frame = modal.querySelector('.ac-html-fs-frame');
+  if (frame) frame.srcdoc = entry.htmlDoc;
+  const close = () => {
+    document.removeEventListener('keydown', onKey, true);
+    modal.remove();
+  };
+  const onKey = (ev) => {
+    if (ev.key === 'Escape') close();
+  };
+  document.addEventListener('keydown', onKey, true);
+  modal.addEventListener('click', (ev) => {
+    if (ev.target === modal) close();
+  });
+  modal.querySelector('#acHtmlFsClose')?.addEventListener('click', close);
+  modal.querySelector('#acHtmlFsNewTab')?.addEventListener('click', () => {
+    const blob = new Blob([entry.htmlDoc], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    window.open(url, '_blank', 'noopener,noreferrer');
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  });
+}
+
+function hydrateHtmlPreviewCards(scopeEl) {
+  if (!scopeEl) return;
+  scopeEl.querySelectorAll('iframe[data-html-frame]').forEach((frame) => {
+    const key = frame.getAttribute('data-html-frame') || '';
+    const entry = htmlPreviewRegistry.get(key);
+    if (!entry) return;
+    if (frame.dataset.hydratedKey !== key) {
+      frame.dataset.hydratedKey = key;
+      frame.srcdoc = entry.htmlDoc;
+    }
+  });
+
+  scopeEl.querySelectorAll('[data-html-vp]').forEach((btn) => {
+    if (btn.dataset.htmlBound) return;
+    btn.dataset.htmlBound = '1';
+    btn.addEventListener('click', () => {
+      const key = btn.getAttribute('data-html-vp') || '';
+      const mode = btn.getAttribute('data-vp-mode') === 'mobile' ? 'mobile' : 'desktop';
+      htmlPreviewViewportMode.set(key, mode);
+      const card = btn.closest('[data-html-preview-card]');
+      const stage = card?.querySelector('[data-html-stage]');
+      if (stage) {
+        stage.classList.toggle('is-mobile', mode === 'mobile');
+        stage.classList.toggle('is-desktop', mode === 'desktop');
+      }
+      card?.querySelectorAll('[data-html-vp]').forEach((b) => {
+        b.classList.toggle('active', b.getAttribute('data-vp-mode') === mode);
+      });
+    });
+  });
+
+  scopeEl.querySelectorAll('[data-html-fullscreen]').forEach((btn) => {
+    if (btn.dataset.htmlBound) return;
+    btn.dataset.htmlBound = '1';
+    btn.addEventListener('click', () => {
+      openHtmlPreviewFullscreen(btn.getAttribute('data-html-fullscreen') || '');
+    });
+  });
+
+  scopeEl.querySelectorAll('[data-html-newtab]').forEach((btn) => {
+    if (btn.dataset.htmlBound) return;
+    btn.dataset.htmlBound = '1';
+    btn.addEventListener('click', () => {
+      const entry = htmlPreviewRegistry.get(btn.getAttribute('data-html-newtab') || '');
+      if (!entry) return;
+      const blob = new Blob([entry.htmlDoc], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      window.open(url, '_blank', 'noopener,noreferrer');
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    });
+  });
+
+  scopeEl.querySelectorAll('[data-html-collapse]').forEach((btn) => {
+    if (btn.dataset.htmlBound) return;
+    btn.dataset.htmlBound = '1';
+    btn.addEventListener('click', () => {
+      const key = btn.getAttribute('data-html-collapse') || '';
+      const card = btn.closest('[data-html-preview-card]');
+      if (!card) return;
+      const willCollapse = !card.classList.contains('is-collapsed');
+      card.classList.toggle('is-collapsed', willCollapse);
+      if (willCollapse) htmlPreviewCollapsedKeys.add(key);
+      else htmlPreviewCollapsedKeys.delete(key);
+      btn.textContent = willCollapse ? '展开' : '收起';
+    });
+  });
+}
+
 export function renderMarkdownLite(raw, { roles: mdRoles = [] } = {}) {
   const text = String(raw || '').replace(/\r\n?/g, '\n');
   const roleLookup = Array.isArray(mdRoles) && mdRoles.length ? mdRoles : [];
@@ -7050,6 +7265,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   </div>
                 `;
               })()
+            }
+            ${
+              !isUser && !isStreamingStatus && !streamRevealMap.get(m.id)?.isServerStreaming && displayContent
+                ? renderHtmlPreviewCardsHtml(m.id, displayContent)
+                : ''
             }
             ${msgAttachmentsHtml}
             ${genUiHtml}
@@ -13479,6 +13699,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     streamEl.querySelectorAll('[data-ac-copy]').forEach((btn) => {
       btn.addEventListener('click', () => copyTextSafe(btn.getAttribute('data-ac-copy') || ''));
     });
+    hydrateHtmlPreviewCards(streamEl);
 
     streamEl.querySelectorAll('[data-chat-lightbox-url]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -15194,6 +15415,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         copyTextSafe(btn.getAttribute('data-ac-copy') || '', msg);
       });
     });
+    hydrateHtmlPreviewCards(hostEl);
 
     hostEl.querySelectorAll('[data-export-art]').forEach((btn) => {
       btn.addEventListener('click', () => handleExportNote(btn.getAttribute('data-export-art')));

@@ -4335,8 +4335,11 @@ async function dispatchRoleMessagesInRoom({
     const reviewMode = useTeam ? routing.reviewMode : '';
     const displaySenderName = resolveDisplaySenderName(roleObj, updatedRoom);
 
+    const isLiveChiefSmartTier = Boolean(liveReady && gatewayAvailable && !isDemoMode && targetRoleId === 'chief' && !useTeam);
     // Dynamic model & thought level decision via selectAcpTier (assistant-driven)
-    const tierPlan = selectAcpTier(effectiveUserContent, { roleId: targetRoleId });
+    const tierPlan = selectAcpTier(effectiveUserContent, {
+      roleId: isLiveChiefSmartTier ? '' : targetRoleId,
+    });
 
     // Hybrid 4-tier execution dispatch priority (incorporating WSL Hermes fast-path pattern):
     // 1) Fast Streaming Model Gateway -> when gatewayAvailable & query does not require DSH host/tool execution
@@ -4357,7 +4360,6 @@ async function dispatchRoleMessagesInRoom({
     const isUnconfigured = !liveReady && !useModelGateway && !useLocalAcp && !isDemoMode;
 
     const dynamicGeminiModel = `antigravity/${tierPlan.model}`;
-    const isLiveChiefSmartTier = Boolean(liveReady && !isDemoMode && targetRoleId === 'chief' && !useTeam);
     const tierReason =
       useModelGateway && liveReady
         ? tierPlan.tier === 'fast'
@@ -4371,10 +4373,11 @@ async function dispatchRoleMessagesInRoom({
               ? '轻量短指令 → 助理动态选用快速档位 (low)'
               : '常规协作任务 → 助理动态选用均衡档位 (medium)';
     const isAutoTierEligible =
-      roleObj.autoModel !== false &&
-      (!roleObj.defaultModel ||
-        roleObj.defaultModel.startsWith('antigravity/gemini-4-') ||
-        roleObj.defaultModel === DEFAULT_ACP_MODEL);
+      roleObj.autoModel === true ||
+      (roleObj.autoModel !== false &&
+        (!roleObj.defaultModel ||
+          roleObj.defaultModel.startsWith('antigravity/gemini-4-') ||
+          roleObj.defaultModel === DEFAULT_ACP_MODEL));
 
     const roleManualThoughtRaw = String(roleObj?.thoughtLevel || '').trim().toLowerCase();
     const roleManualThought = VALID_THOUGHT_LEVELS.has(roleManualThoughtRaw) ? roleManualThoughtRaw : '';
@@ -7675,7 +7678,7 @@ async function resolveGatewayChatModel(
           if (sameFam) return sameFam.modelName;
         }
         // Subscription-first streaming selection:
-        // Prefer 12-node warm ACP Gemini subscription models first, then Codex subscription models (never auto-pick paid API)
+        // Strictly match tier: fast -> hydrogen, default -> neon, deep -> carbon (never auto-pick paid API)
         const preferPatterns =
           tier === 'fast'
             ? [
@@ -7695,8 +7698,8 @@ async function resolveGatewayChatModel(
                   /^codex\//i,
                 ]
               : [
-                  /^antigravity\/gemini-4-hydrogen$/i,
                   /^antigravity\/gemini-4-neon$/i,
+                  /^antigravity\/gemini-4-hydrogen$/i,
                   /^codex\/gpt-6-luna$/i,
                   /^codex\/gpt-5\.6-luna$/i,
                   /^antigravity\//i,
@@ -7868,12 +7871,15 @@ function scheduleModelGatewayExecution(
         disabledGwSet,
         { tier, avoidPaidApi: true }
       );
-      const gwReasoningEffort =
-        isChitchat || tier === 'fast' || thoughtLevel === 'low'
-          ? 'low'
-          : tier === 'deep' || thoughtLevel === 'high'
-            ? 'medium'
-            : 'low';
+      const gwReasoningEffort = isChitchat
+        ? 'low'
+        : VALID_THOUGHT_LEVELS.has(String(thoughtLevel || '').toLowerCase())
+          ? String(thoughtLevel).toLowerCase()
+          : tier === 'fast'
+            ? 'low'
+            : tier === 'deep'
+              ? 'high'
+              : 'medium';
       const gwDeltaEmitter = createDeltaEmitter({ roomId, messageId, minIntervalMs: 90 });
       let gwRes;
       try {

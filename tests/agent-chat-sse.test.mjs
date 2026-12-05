@@ -8,6 +8,7 @@ import path from 'node:path';
 import { loadConfig } from '../server/config.mjs';
 import { createApp } from '../server/index.mjs';
 import { DshAdapter, parseAgyUsageOutput } from '../server/adapters/dsh.mjs';
+import { selectAcpTier } from '../server/adapters/acp-client.mjs';
 import {
   ASSISTANT_ROOM_ID,
   extractDshAnswerText,
@@ -159,6 +160,24 @@ function openSseClient(port, cookieHeader) {
     req.end();
   });
 }
+
+test('selectAcpTier switches cleanly across fast (hydrogen/low), default (neon/medium) for concise coding/UI prompts, and deep (carbon/high)', () => {
+  const simple = selectAcpTier('你好，你可以帮我设置定时任务么', { roleId: 'developer' });
+  assert.equal(simple.tier, 'fast');
+  assert.equal(simple.model, 'gemini-4-hydrogen');
+  assert.equal(simple.thoughtLevel, 'low');
+
+  // Short coding / HTML design prompt (<= 35 chars) must NOT downgrade to hydrogen/low!
+  const uiBuild = selectAcpTier('帮我设计一个内容收集App前端页面', { roleId: 'developer' });
+  assert.equal(uiBuild.tier, 'default');
+  assert.equal(uiBuild.model, 'gemini-4-neon');
+  assert.equal(uiBuild.thoughtLevel, 'medium');
+
+  const deep = selectAcpTier('请做一次完整的分布式架构设计与死锁根因分析', { roleId: 'developer' });
+  assert.equal(deep.tier, 'deep');
+  assert.equal(deep.model, 'gemini-4-carbon');
+  assert.equal(deep.thoughtLevel, 'high');
+});
 
 test('parseAgyUsageOutput supports official agy >= 1.5.22 usage --json multi-pool buckets and isPaidApiGatewayModel filters paid APIs', () => {
   const nowMs = Date.parse('2026-12-05T15:00:00Z');
