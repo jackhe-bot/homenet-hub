@@ -4578,7 +4578,7 @@ async function dispatchRoleMessagesInRoom({
       });
     }
 
-    if (liveReady) {
+    if (liveReady && !useModelGateway) {
       try {
         let spec;
         if (effectiveExecMode === 'dsh_acp') {
@@ -7626,12 +7626,18 @@ function scheduleDemoExecution(
   activeDemoTimers.set(messageId, timer);
 }
 
+const PAID_API_GATEWAY_MODEL_RE = /(?:^|\/)deepseek|^(?:openai-api|anthropic-api|google-api)\//i;
+
+export function isPaidApiGatewayModel(modelId = '') {
+  return PAID_API_GATEWAY_MODEL_RE.test(String(modelId || '').trim());
+}
+
 async function resolveGatewayChatModel(
   dsh,
   preferredModel = '',
   roleDefaultModel = '',
   disabledSet = new Set(),
-  { tier = 'default' } = {}
+  { tier = 'default', avoidPaidApi = true } = {}
 ) {
   const isDisabled = (id) => Boolean(id && disabledSet && disabledSet.has(id));
   const cleanPref = isDisabled(String(preferredModel || '').trim()) ? '' : String(preferredModel || '').trim();
@@ -7645,32 +7651,38 @@ async function resolveGatewayChatModel(
         (m) => m && !m.blocked && m.modelName && !isDisabled(m.modelName) && !isDisabled(m.providerModel)
       );
       if (active.length > 0) {
-        const findMatch = (cand) =>
-          cand ? active.find((m) => m.modelName === cand || m.providerModel === cand) : null;
-        const matched = findMatch(cleanPref) || findMatch(cleanRole) || findMatch(cfgDefault);
+        const nonPaidActive = active.filter(
+          (m) => !isPaidApiGatewayModel(m.modelName) && !isPaidApiGatewayModel(m.providerModel)
+        );
+        const pool = avoidPaidApi && nonPaidActive.length > 0 ? nonPaidActive : active;
+        const findMatch = (list, cand) =>
+          cand ? list.find((m) => m.modelName === cand || m.providerModel === cand) : null;
+        // Respect explicit user/role match first (only allow paid API if user explicitly selected that exact model)
+        const matched =
+          findMatch(active, cleanPref) ||
+          findMatch(pool, cleanRole) ||
+          findMatch(pool, cfgDefault);
         if (matched) return matched.modelName;
         const prefFam =
           extractModelSubfamily(cleanPref) ||
           extractModelSubfamily(cleanRole) ||
           extractModelSubfamily(cfgDefault);
         if (prefFam) {
-          const sameFam = active.find(
+          const sameFam = pool.find(
             (m) => extractModelSubfamily(m.modelName) === prefFam || extractModelSubfamily(m.providerModel) === prefFam
           );
           if (sameFam) return sameFam.modelName;
         }
-        // Tier-aware fast streaming selection on Model Gateway (prioritizes low-latency streaming models like deepseek-flash)
+        // Subscription-first streaming selection (prioritizes zero-API-cost Codex / Antigravity OAuth channels)
         const preferPatterns =
-          tier === 'fast'
-            ? [/^deepseek-flash$/i, /deepseek.*(?:flash|chat)/i, /flash|mini|nano/i, /^deepseek-v4-pro$/i]
-            : tier === 'deep'
-              ? [/^deepseek-v4-pro$/i, /deepseek.*pro/i, /^deepseek-flash$/i, /^codex\//i]
-              : [/^deepseek-flash$/i, /^deepseek-v4-pro$/i, /deepseek/i];
+          tier === 'deep'
+            ? [/^codex\/gpt-6-luna$/i, /^codex\//i, /^antigravity\//i]
+            : [/^codex\/gpt-6-luna$/i, /^codex\/gpt-5\.6-luna$/i, /^codex\//i, /^antigravity\//i];
         for (const pat of preferPatterns) {
-          const hit = active.find((m) => pat.test(String(m.modelName || '')));
+          const hit = pool.find((m) => pat.test(String(m.modelName || '')));
           if (hit) return hit.modelName;
         }
-        return active[0].modelName;
+        return pool[0].modelName;
       }
     }
   } catch {
@@ -7830,8 +7842,14 @@ function scheduleModelGatewayExecution(
         selectedModel,
         role.defaultModel,
         disabledGwSet,
-        { tier }
+        { tier, avoidPaidApi: true }
       );
+      const gwReasoningEffort =
+        isChitchat || tier === 'fast' || thoughtLevel === 'low'
+          ? 'low'
+          : tier === 'deep' || thoughtLevel === 'high'
+            ? 'medium'
+            : 'low';
       const gwDeltaEmitter = createDeltaEmitter({ roomId, messageId, minIntervalMs: 90 });
       let gwRes;
       try {
@@ -7839,6 +7857,7 @@ function scheduleModelGatewayExecution(
           model: targetModel,
           messages: llmMessages,
           temperature: 0.4,
+          reasoningEffort: gwReasoningEffort,
           maxTokens: 2048,
           timeoutMs: 45000,
           onDelta: ({ content: partialContent, reasoning }) => {
@@ -7940,8 +7959,9 @@ function scheduleModelGatewayExecution(
         mode: 'model_gateway',
         executionMode: 'model_gateway',
         modelUsed: gwRes.model,
-        thoughtLevel,
+        thoughtLevel: gwReasoningEffort || thoughtLevel,
         latencyMs: gwRes.latencyMs,
+        elapsedMs: gwRes.latencyMs,
         ...(panelCards.length > 0 ? { panelCards } : {}),
         ...(gwUiBlocks.length > 0 ? { uiBlocks: gwUiBlocks } : {}),
         ...(syncedTodos.length > 0 ? { todos: syncedTodos } : {}),

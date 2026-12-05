@@ -1984,6 +1984,7 @@ export class DshAdapter {
     model = '',
     messages = [],
     temperature = 0.4,
+    reasoningEffort = '',
     maxTokens = 2048,
     timeoutMs = 45000,
     override = null,
@@ -2041,6 +2042,11 @@ export class DshAdapter {
     const endpoint = /\/v1$/i.test(gwUrl)
       ? `${gwUrl}/chat/completions`
       : `${gwUrl}/v1/chat/completions`;
+    const isReasoningModel =
+      /^codex\//i.test(requestedModel) ||
+      /(?:^|\/)(?:o1|o3|o4|gpt-5|gpt-6)/i.test(requestedModel);
+    const cleanEffort = String(reasoningEffort || '').trim().toLowerCase();
+    const validEffort = ['none', 'low', 'medium', 'high'].includes(cleanEffort) ? cleanEffort : '';
     const safeTemp = Number.isFinite(Number(temperature))
       ? Math.min(2, Math.max(0, Number(temperature)))
       : 0.4;
@@ -2048,30 +2054,39 @@ export class DshAdapter {
     const reqTimeout = parseIntClamped(timeoutMs, 45000, 1000, 120000);
     const wantStream = typeof onDelta === 'function';
 
+    const buildBody = (streamFlag) => {
+      const payload = {
+        model: requestedModel,
+        messages: normalizedMessages,
+        max_tokens: safeMaxTokens,
+        stream: streamFlag,
+      };
+      if (isReasoningModel) {
+        if (validEffort) {
+          payload.reasoning_effort = validEffort;
+        }
+        // Reasoning/Codex models reject temperature != 1 unless reasoning_effort === 'none'
+        if (validEffort === 'none' || safeTemp === 1) {
+          payload.temperature = safeTemp;
+        }
+      } else {
+        payload.temperature = safeTemp;
+      }
+      return payload;
+    };
+
     const res = wantStream
       ? await this._rawHttpStreamChatCompletion(endpoint, {
           tlsInsecure: cfg.tlsInsecure,
           apiKey,
-          body: {
-            model: requestedModel,
-            messages: normalizedMessages,
-            temperature: safeTemp,
-            max_tokens: safeMaxTokens,
-            stream: true,
-          },
+          body: buildBody(true),
           timeoutMs: reqTimeout,
           onDelta,
         })
       : await this._rawHttpRequest('POST', endpoint, {
           tlsInsecure: cfg.tlsInsecure,
           apiKey,
-          body: {
-            model: requestedModel,
-            messages: normalizedMessages,
-            temperature: safeTemp,
-            max_tokens: safeMaxTokens,
-            stream: false,
-          },
+          body: buildBody(false),
           timeoutMs: reqTimeout,
         });
 
