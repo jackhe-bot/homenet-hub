@@ -2161,24 +2161,25 @@ select.ac-input option {
 
 /* Role Breakdown Interactive Donut + List */
 .ac-donut-layout {
-  display: grid;
-  grid-template-columns: 152px minmax(0, 1fr);
-  gap: 14px;
+  display: flex;
   align-items: center;
+  gap: 18px;
 }
 
-.ac-donut-box {
+.ac-donut-box,
+.ac-donut-wrap {
   position: relative;
   width: 148px;
   height: 148px;
-  margin: 0 auto;
-  display: grid;
-  place-items: center;
+  flex-shrink: 0;
+  margin: 0;
+  display: block;
 }
 
 .ac-donut-svg {
-  width: 148px;
-  height: 148px;
+  width: 100%;
+  height: 100%;
+  display: block;
   transform: rotate(-90deg);
   overflow: visible;
 }
@@ -2236,6 +2237,7 @@ select.ac-input option {
 }
 
 .ac-role-usage-list {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -2255,7 +2257,13 @@ select.ac-input option {
 }
 
 @media (max-width: 640px) {
-  .ac-donut-layout { grid-template-columns: 1fr; }
+  .ac-donut-layout {
+    flex-direction: column;
+    align-items: center;
+  }
+  .ac-role-usage-list {
+    width: 100%;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -6133,20 +6141,31 @@ select.ac-input option {
 .ac-donut-layout.is-compact {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 18px;
 }
 
-.ac-donut-box.is-compact {
+.ac-donut-box.is-compact,
+.ac-donut-wrap.is-compact {
   width: 112px;
   height: 112px;
   flex-shrink: 0;
+  margin: 0;
+}
+
+.ac-donut-box.is-compact .ac-donut-center {
+  padding: 8px;
+  gap: 1px;
 }
 
 .ac-donut-box.is-compact .ac-donut-center-val {
   font-size: 13.5px;
 }
 
-.ac-donut-box.is-compact .ac-donut-center-name,
+.ac-donut-box.is-compact .ac-donut-center-name {
+  max-width: 74px;
+  font-size: 9.5px;
+}
+
 .ac-donut-box.is-compact .ac-donut-center-sub {
   font-size: 9.5px;
 }
@@ -8343,36 +8362,40 @@ select.ac-input option {
     -18px 14px 48px -16px rgba(0, 0, 0, 0.6) !important;
 }
 
-/* P1-3 + v7: Strict Single-Viewport Heights (1440x900 scrollHeight <= 900px, reclaimed chat headbar) */
+/* P1-3 + v8: Full-Viewport Adaptive Heights (fills 900p / 1080p / 1440p cleanly with zero bottom gap) */
+.view-host:has(.ac-root-chat) {
+  padding-bottom: 12px !important;
+}
+
 .ac-root.ac-root-chat {
-  height: calc(100vh - 122px);
-  max-height: 774px;
+  height: calc(100dvh - var(--topbar-h, 64px) - 26px);
+  max-height: none;
   min-height: 480px;
   gap: 0;
 }
 
 .ac-workbench {
-  height: calc(100vh - 122px) !important;
+  height: calc(100dvh - var(--topbar-h, 64px) - 26px) !important;
   min-height: 480px;
-  max-height: 774px;
+  max-height: none;
 }
 
 .ac-roles-md {
-  height: calc(100vh - 178px) !important;
+  height: calc(100dvh - var(--topbar-h, 64px) - 118px) !important;
   min-height: 460px;
-  max-height: 690px;
+  max-height: none;
 }
 
 .ac-art-md {
-  height: calc(100vh - 216px) !important;
+  height: calc(100dvh - var(--topbar-h, 64px) - 148px) !important;
   min-height: 430px;
-  max-height: 650px;
+  max-height: none;
 }
 
 .ac-storage-grid {
-  height: calc(100vh - 178px) !important;
+  height: calc(100dvh - var(--topbar-h, 64px) - 118px) !important;
   min-height: 460px;
-  max-height: 690px;
+  max-height: none;
 }
 
 .ac-engine-page {
@@ -8870,7 +8893,8 @@ select.ac-input option {
   width: 100%;
 }
 
-.chat-sb-footer-dock.is-hidden {
+.chat-sb-footer-dock.is-hidden,
+.sidebar-foot.is-hidden {
   display: none !important;
 }
 
@@ -9513,7 +9537,7 @@ select.ac-input option {
 @keyframes acPaneIn {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(3px);
   }
   to {
     opacity: 1;
@@ -9521,10 +9545,13 @@ select.ac-input option {
   }
 }
 
-.ac-right-body.is-pane-enter,
+.ac-right-body.is-pane-enter {
+  animation: acPaneIn 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 .ac-tab-panel-anim,
 .ac-right-role-detail {
-  animation: acPaneIn 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: acPaneIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes acMsgIn {
@@ -9580,4 +9607,1858 @@ select.ac-input option {
   .ac-modal {
     animation: none !important;
   }
+}
+
+/* ============================================================================
+ * Visual Upgrade v8:
+ * - Provider Balance / Quota Explicit Banner
+ * - Minimalist MCP Installed Services Card Grid & Universal Connect Drawer
+ * - Category Card Pool for Skill Center + Right Editor Drawer
+ * - Role Editor Skills Mini-Cards + Skill Pool Picker Modal + Linked MCP Box
+ * ============================================================================ */
+
+/* Provider Quota / Balance Banner */
+.ac-family-quota-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--ios-surface-low);
+  border: 1px solid var(--ios-divider);
+}
+
+.ac-family-quota-banner.is-balance {
+  background: color-mix(in srgb, var(--ok-dim) 55%, var(--ios-surface-low));
+  border-color: color-mix(in srgb, var(--ok-border) 65%, var(--ios-divider));
+}
+
+.ac-family-quota-banner-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ac-family-quota-k {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--text-secondary);
+}
+
+.ac-family-balance-big {
+  font-size: 15.5px;
+  font-weight: 760;
+  color: var(--ok-text);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.ac-family-balance-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.ac-compact-quota-bars.is-single {
+  grid-template-columns: 1fr;
+}
+
+/* Minimalist MCP Installed Services Grid */
+.ac-mcp-clean-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ac-mcp-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 2px 2px 0;
+}
+
+.ac-mcp-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ac-mcp-topbar-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 730;
+  color: var(--text-primary);
+}
+
+.ac-mcp-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.ac-mcp-server-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ac-mcp-server-card {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  transition: border-color 160ms var(--ios-ease), box-shadow 160ms var(--ios-ease);
+}
+
+.ac-mcp-server-card:hover {
+  border-color: color-mix(in srgb, var(--accent-border) 65%, var(--ios-divider));
+}
+
+.ac-mcp-server-card.is-saving {
+  opacity: 0.78;
+}
+
+.ac-mcp-server-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ac-mcp-server-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ac-mcp-server-ico {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent-dim) 75%, var(--ios-surface-low));
+  border: 1px solid var(--accent-border);
+  color: var(--accent-text);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.ac-mcp-server-titles {
+  min-width: 0;
+  flex: 1;
+}
+
+.ac-mcp-server-name-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.ac-mcp-server-name {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 720;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.ac-mcp-source-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 620;
+  color: var(--text-secondary);
+  background: var(--ios-surface-low);
+  border: 1px solid var(--ios-divider);
+}
+
+.ac-mcp-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  flex-shrink: 0;
+  border: 1px solid var(--ios-divider);
+  background: var(--ios-surface-low);
+  color: var(--text-secondary);
+}
+
+.ac-mcp-status-pill.is-online {
+  background: var(--ok-dim);
+  border-color: var(--ok-border);
+  color: var(--ok-text);
+}
+
+.ac-mcp-status-pill.is-warn {
+  background: var(--warn-dim);
+  border-color: var(--warn-border);
+  color: var(--warn-text);
+}
+
+.ac-mcp-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  display: inline-block;
+  flex-shrink: 0;
+  background: var(--text-muted);
+}
+
+.ac-mcp-dot.is-online {
+  background: #22c55e;
+  box-shadow: 0 0 0 2px color-mix(in srgb, #22c55e 22%, transparent);
+}
+
+.ac-mcp-dot.is-warn {
+  background: #f59e0b;
+}
+
+.ac-mcp-dot.is-offline {
+  background: var(--text-muted);
+  opacity: 0.65;
+}
+
+.ac-mcp-server-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ac-mcp-server-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ac-mcp-tools-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ac-mcp-tool-pill {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--ios-surface-low);
+  border: 1px solid var(--ios-divider);
+  color: var(--text-secondary);
+}
+
+.ac-mcp-tool-more {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  padding: 0 3px;
+}
+
+.ac-mcp-policy-note {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--warn-dim) 45%, var(--ios-surface-low));
+  border: 1px solid color-mix(in srgb, var(--warn-border) 55%, var(--ios-divider));
+}
+
+.ac-mcp-roles-box {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--ios-divider);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ac-mcp-roles-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ac-mcp-roles-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 680;
+  color: var(--text-primary);
+}
+
+.ac-mcp-roles-cnt {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.ac-mcp-quick-ops {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.ac-mcp-qbtn {
+  border: 1px solid var(--ios-divider);
+  background: var(--ios-surface-low);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 620;
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 140ms var(--ios-ease);
+}
+
+.ac-mcp-qbtn:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+  background: var(--accent-dim);
+}
+
+.ac-mcp-qbtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ac-mcp-managed-note {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.ac-mcp-role-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ac-mcp-role-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--ios-divider);
+  background: var(--ios-surface-low);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 620;
+  cursor: pointer;
+  transition: all 140ms var(--ios-ease);
+}
+
+.ac-mcp-role-chip:hover:not(:disabled):not(.is-readonly) {
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+}
+
+.ac-mcp-role-chip.is-checked {
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+
+.ac-mcp-role-chip.is-readonly {
+  cursor: default;
+  opacity: 0.88;
+}
+
+.ac-mcp-role-chip:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.ac-mcp-role-chk {
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+/* MCP Universal Connect & Token Drawer */
+.ac-mcp-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ac-mcp-drw-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.ac-mcp-drw-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.ac-mcp-endpoint-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--ios-surface-low);
+  border: 1px solid var(--ios-divider);
+}
+
+.ac-mcp-endpoint-url {
+  font-size: 11.5px;
+  color: var(--accent-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.ac-mcp-drw-tokens {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Role Editor: Mounted Skills Cards & Linked MCP Box */
+.ac-role-skill-empty {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px dashed var(--ios-divider);
+  text-align: center;
+}
+
+.ac-role-skill-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.ac-role-skill-card {
+  padding: 7px 9px;
+  border-radius: 10px;
+  border: 1px solid var(--ios-divider);
+  background: var(--ios-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  transition: border-color 140ms var(--ios-ease);
+}
+
+.ac-role-skill-card:hover {
+  border-color: var(--accent-border);
+}
+
+.ac-role-skill-card-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ac-role-skill-card-name {
+  font-size: 12px;
+  font-weight: 680;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.ac-role-skill-card-x {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 120ms var(--ios-ease);
+}
+
+.ac-role-skill-card-x:hover {
+  background: var(--danger-dim);
+  color: var(--danger-text);
+}
+
+.ac-role-skill-card-desc {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ac-re-mcp-box {
+  padding: 8px 10px;
+  border-radius: 11px;
+  border: 1px solid var(--ios-divider);
+  background: var(--ios-surface-low);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ac-role-mcp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ac-role-mcp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--ios-divider);
+  background: var(--ios-surface);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 620;
+  cursor: pointer;
+  transition: all 140ms var(--ios-ease);
+}
+
+.ac-role-mcp-pill:hover:not(:disabled):not(.is-readonly) {
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+}
+
+.ac-role-mcp-pill.is-allowed {
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+
+.ac-role-mcp-pill.is-readonly {
+  cursor: default;
+  opacity: 0.85;
+}
+
+.ac-role-mcp-pill-mark,
+.ac-role-mcp-pill-lock {
+  font-size: 10.5px;
+  font-weight: 700;
+  opacity: 0.9;
+}
+
+/* Skill Center: Category Card Pool View */
+.ac-sk-pool {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ac-sk-pool-toolbar {
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.ac-sk-pool-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ac-sk-search-wrap {
+  flex: 1;
+  min-width: 200px;
+}
+
+.ac-sk-search-input {
+  width: 100%;
+  height: 32px;
+  font-size: 12.5px;
+}
+
+.ac-sk-pool-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.ac-sk-cat-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ac-sk-cat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--ios-divider);
+  background: var(--ios-surface-low);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 620;
+  cursor: pointer;
+  transition: all 140ms var(--ios-ease);
+}
+
+.ac-sk-cat-pill:hover {
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+}
+
+.ac-sk-cat-pill.active {
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+
+.ac-sk-cat-pill .mono {
+  font-size: 10.5px;
+  opacity: 0.78;
+}
+
+.ac-sk-cat-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 680;
+  flex-shrink: 0;
+  background: var(--accent-dim);
+  color: var(--accent-text);
+  border: 1px solid color-mix(in srgb, var(--accent-border) 55%, transparent);
+}
+
+.ac-sk-cat-tag.is-xs {
+  padding: 1px 6px;
+  font-size: 10px;
+}
+
+.ac-sk-cat-tag.is-teal {
+  background: color-mix(in srgb, #14b8a6 13%, transparent);
+  color: var(--teal-text, #0d9488);
+  border-color: color-mix(in srgb, #14b8a6 28%, transparent);
+}
+
+.ac-sk-cat-tag.is-green {
+  background: var(--ok-dim);
+  color: var(--ok-text);
+  border-color: var(--ok-border);
+}
+
+.ac-sk-cat-tag.is-indigo {
+  background: color-mix(in srgb, #6366f1 13%, transparent);
+  color: #6366f1;
+  border-color: color-mix(in srgb, #6366f1 28%, transparent);
+}
+
+.ac-sk-cat-tag.is-amber {
+  background: var(--warn-dim);
+  color: var(--warn-text);
+  border-color: var(--warn-border);
+}
+
+.ac-sk-cat-tag.is-rose {
+  background: var(--danger-dim);
+  color: var(--danger-text);
+  border-color: var(--danger-border);
+}
+
+.ac-skill-card-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 11px;
+}
+
+.ac-skill-card {
+  padding: 13px 14px;
+  border-radius: 15px;
+  border: 1px solid var(--ios-divider);
+  background: var(--ios-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  cursor: pointer;
+  transition: transform 150ms var(--ios-ease), border-color 150ms var(--ios-ease), box-shadow 150ms var(--ios-ease);
+}
+
+.ac-skill-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--accent-border);
+  box-shadow: 0 8px 22px -14px rgba(15, 23, 42, 0.22);
+}
+
+.ac-skill-card.is-disabled {
+  opacity: 0.68;
+}
+
+.ac-skill-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+}
+
+.ac-skill-card-head-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ac-skill-card-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 710;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ac-skill-card-head-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ac-skill-cmd-pill {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--ios-surface-low);
+  border: 1px solid var(--ios-divider);
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+
+.ac-skill-card-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 36px;
+}
+
+.ac-skill-card-foot {
+  margin-top: auto;
+  padding-top: 9px;
+  border-top: 1px solid var(--ios-divider);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ac-skill-card-roles {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.ac-skill-role-avatars {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ac-skill-av-wrap {
+  display: inline-flex;
+  margin-left: -4px;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1.5px var(--ios-surface);
+}
+
+.ac-skill-av-wrap:first-child {
+  margin-left: 0;
+}
+
+.ac-skill-av-more {
+  font-size: 10px;
+  color: var(--text-muted);
+  padding: 0 3px;
+}
+
+.ac-skill-av-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-left: 2px;
+}
+
+.ac-skill-unbound-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ac-skill-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* Skill Editor Right Drawer */
+.ac-sk-drawer-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ac-sk-drawer-import-box {
+  padding: 9px 11px;
+  border-radius: 11px;
+  border: 1px solid var(--ios-divider);
+  background: var(--ios-surface-low);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ac-sk-drawer-import-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ac-sk-drawer-import-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ac-sk-drw-import-ta {
+  height: auto !important;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.ac-sk-drawer-form {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.ac-sk-drawer-cat-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ac-sk-cat-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ac-sk-role-chk {
+  font-size: 10.5px;
+  font-weight: 800;
+}
+
+.ac-sk-drawer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ios-divider);
+}
+
+/* Role Skill Pool Picker Modal */
+.ac-sk-pool-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.ac-sk-pool-modal-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ac-skill-pool-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  max-height: 370px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.ac-skill-pool-card {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--ios-divider);
+  background: var(--ios-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  transition: all 140ms var(--ios-ease);
+}
+
+.ac-skill-pool-card:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  background: color-mix(in srgb, var(--accent-dim) 28%, var(--ios-surface));
+}
+
+.ac-skill-pool-card.is-bound {
+  border-color: var(--accent-border);
+  background: color-mix(in srgb, var(--accent-dim) 52%, var(--ios-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-border) 60%, transparent);
+}
+
+.ac-skill-pool-card.is-disabled {
+  opacity: 0.65;
+}
+
+.ac-skill-pool-card-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ac-skill-pool-check {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--ios-surface-low);
+  border: 1px solid var(--ios-divider);
+}
+
+.ac-skill-pool-check.on {
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+
+.ac-skill-pool-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ac-skill-pool-card-desc {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ac-sk-pool-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ios-divider);
+}
+
+@media (max-width: 1160px) {
+  .ac-skill-card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 920px) {
+  .ac-mcp-server-grid,
+  .ac-skill-card-grid,
+  .ac-role-skill-cards,
+  .ac-skill-pool-modal-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ============================================================================
+ * Visual Upgrade v8: Sidebar & Topbar Unread Pills, Provider-Grouped Models,
+ * iOS Toggle Switch, Quiet Fallback Ghost Button, Floating Liquid Glass Role
+ * Assign Popover & Clean Subscription Limits Board
+ * ============================================================================ */
+
+/* 1. Chat Left Sidebar & Topbar Unread Badges */
+@keyframes acUnreadPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.76);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.chat-sb-unread {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5.5px;
+  margin-left: auto;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #ff5e62 0%, #ef4444 100%);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 720;
+  line-height: 1;
+  flex-shrink: 0;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 2px 8px -2px rgba(239, 68, 68, 0.52);
+  animation: acUnreadPop 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition:
+    opacity 150ms var(--ios-ease),
+    transform 150ms var(--ios-ease),
+    max-width 150ms var(--ios-ease),
+    padding 150ms var(--ios-ease);
+}
+
+/* Smoothly yield to hover action icons on #channel / extra-DM rows so they never overlap */
+.sidebar-channel-row:not(.sidebar-dm-role-row):hover .chat-sb-unread,
+.sidebar-channel-row:not(.sidebar-dm-role-row):focus-within .chat-sb-unread {
+  opacity: 0;
+  max-width: 0;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.topbar-chat-unread-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 3px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #ff5e62 0%, #ef4444 100%);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 750;
+  line-height: 1;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    0 2px 7px -2px rgba(239, 68, 68, 0.56);
+  animation: acUnreadPop 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 2. Provider-Grouped Models, iOS Toggle Switch & Quiet Ghost Fallback Button */
+.ac-prov-filter-seg {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.ac-prov-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--prov-c, var(--accent));
+  flex-shrink: 0;
+}
+
+.ac-prov-dot.is-lg {
+  width: 8.5px;
+  height: 8.5px;
+}
+
+.ac-prov-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--prov-c, var(--accent)) 28%, var(--ios-divider));
+  background: color-mix(in srgb, var(--prov-c, var(--accent)) 10%, var(--ios-surface));
+  color: var(--text-primary);
+  font-size: 10.5px;
+  font-weight: 660;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ac-model-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+
+.ac-model-group-left,
+.ac-model-group-right {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.ac-model-group-cnt {
+  font-size: 11px;
+  font-weight: 680;
+  color: var(--text-muted);
+}
+
+.ac-prov-batch-btn {
+  height: 23px !important;
+  padding: 0 8px !important;
+  font-size: 11px !important;
+  border-radius: 8px !important;
+}
+
+.ac-model-status-cell {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.ac-model-table tr.is-disabled-row {
+  opacity: 0.52;
+  transition: opacity 180ms var(--ios-ease);
+}
+
+.ac-model-table tr.is-disabled-row:hover {
+  opacity: 0.78;
+}
+
+/* Authentic Apple iOS Toggle Switch */
+.ac-ios-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 36px;
+  height: 21px;
+  padding: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-muted) 30%, var(--ios-seg-track));
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease;
+}
+
+.ac-ios-switch.is-on {
+  background: linear-gradient(135deg, #34c759 0%, #10b981 100%);
+  box-shadow: inset 0 0 0 1px rgba(16, 185, 129, 0.25);
+}
+
+.ac-ios-switch:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.ac-ios-switch-thumb {
+  width: 17px;
+  height: 17px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1.5px 4px rgba(15, 23, 42, 0.26);
+  transform: translateX(0);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ac-ios-switch.is-on .ac-ios-switch-thumb {
+  transform: translateX(15px);
+}
+
+/* Quiet Ghost Fallback Button (Zero Loud Blue Button Spam) */
+.ac-fallback-ghost-btn {
+  background: transparent !important;
+  border: 1px dashed var(--ios-divider) !important;
+  color: var(--text-muted) !important;
+  font-weight: 560 !important;
+}
+
+.ac-fallback-ghost-btn:hover {
+  border-style: solid !important;
+  border-color: color-mix(in srgb, var(--indigo) 42%, var(--ios-divider)) !important;
+  background: color-mix(in srgb, var(--indigo) 8%, var(--ios-surface)) !important;
+  color: var(--indigo-text) !important;
+}
+
+.ac-fallback-active-pill {
+  font-weight: 680;
+}
+
+.ac-role-assign-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 9px !important;
+}
+
+.ac-role-assign-btn .ac-caret {
+  font-size: 10px;
+  opacity: 0.72;
+  transition: transform 160ms var(--ios-ease);
+}
+
+.ac-role-assign-btn[aria-expanded='true'] .ac-caret {
+  transform: rotate(180deg);
+}
+
+/* 3. Floating Liquid Glass Role Assign Menu (Attached to document.body) */
+@keyframes acRolePopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ac-role-assign-pop {
+  position: fixed;
+  z-index: 1200;
+  min-width: 228px;
+  max-width: 288px;
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--ios-surface-glass-strong);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--ios-outline-variant);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, #ffffff 68%, transparent),
+    0 18px 42px -12px rgba(15, 23, 42, 0.28);
+  animation: acRolePopIn 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+[data-theme='dark'] .ac-role-assign-pop {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 22px 48px -12px rgba(0, 0, 0, 0.65);
+}
+
+.ac-rap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px 6px;
+  margin-bottom: 3px;
+  border-bottom: 1px solid var(--ios-divider);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.ac-rap-model {
+  font-size: 10.5px;
+  color: var(--accent-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 148px;
+}
+
+.ac-rap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 268px;
+  overflow-y: auto;
+}
+
+.ac-rap-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 130ms var(--ios-ease), color 130ms var(--ios-ease);
+}
+
+.ac-rap-item:hover {
+  background: color-mix(in srgb, var(--accent) 10%, var(--ios-surface));
+}
+
+.ac-rap-item.is-bound {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.ac-rap-av {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ac-rap-av .ac-sq,
+.ac-rap-av .ac-sq.xs {
+  width: 22px !important;
+  height: 22px !important;
+  border-radius: 7px !important;
+}
+
+.ac-rap-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ac-rap-name {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ac-rap-cur {
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ac-rap-check {
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.ac-rap-empty {
+  padding: 14px 8px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* 4. Clean Human-Readable Subscription Limits Board (额度与用量 Default Tab) */
+.ac-limits-board {
+  display: grid;
+  grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.ac-limit-side-col {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ac-limit-card {
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: var(--ios-surface-glass);
+  backdrop-filter: var(--glass-blur-sm);
+  -webkit-backdrop-filter: var(--glass-blur-sm);
+  border: 1px solid var(--ios-divider);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ac-limit-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ac-limit-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.ac-limit-brand-ic {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: var(--ios-surface-low);
+  border: 1px solid var(--ios-divider);
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.ac-limit-brand-ic svg {
+  width: 16px;
+  height: 16px;
+}
+
+.ac-limit-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.ac-limit-rows.is-grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+.ac-limit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ac-limit-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ac-limit-row-lbl {
+  font-size: 12px;
+  font-weight: 620;
+  color: var(--text-secondary);
+}
+
+.ac-limit-row-right {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.ac-limit-row-pct {
+  font-size: 14.5px;
+  font-weight: 760;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+
+.ac-limit-row-pct.is-ok { color: var(--ok-text); }
+.ac-limit-row-pct.is-warn { color: var(--warn-text); }
+.ac-limit-row-pct.is-danger { color: var(--danger-text); }
+
+.ac-limit-row-reset {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.ac-limit-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--ios-seg-track);
+  overflow: hidden;
+}
+
+.ac-limit-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ac-limit-fill.is-ok {
+  background: linear-gradient(90deg, #10b981 0%, #0ea5e9 100%);
+}
+
+.ac-limit-fill.is-warn {
+  background: linear-gradient(90deg, #f59e0b 0%, #fb923c 100%);
+}
+
+.ac-limit-fill.is-danger {
+  background: linear-gradient(90deg, #f43f5e 0%, #ef4444 100%);
+}
+
+.ac-limit-empty {
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--ios-surface-low);
+  border: 1px dashed var(--ios-divider);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.ac-balance-hero {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.ac-balance-val {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  line-height: 1.1;
+}
+
+.ac-balance-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 1080px) {
+  .ac-limits-board,
+  .ac-limit-rows.is-grid2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ============================================================================
+ * Visual Upgrade v8.1: Zero-Flicker Stage Slots, Clickable Role Model Pill &
+ * Liquid Glass Model Picker, Graceful Error Callout, Multi-Quote Reply &
+ * 16px Avatar Inside @Mention Chips/Labels
+ * ============================================================================ */
+
+/* 1. Stage Header Center Context Slot */
+.ac-stage-ctx-slot {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+@media (max-width: 1180px) {
+  .ac-stage-ctx-slot {
+    display: none;
+  }
+}
+
+/* 2. Clickable Role Model Pill (Stage Header & Right Member Cards) */
+.ac-stage-model-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--ios-divider));
+  background: color-mix(in srgb, var(--ios-surface) 82%, transparent);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 620;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 210px;
+  transition:
+    border-color 140ms var(--ios-ease),
+    background-color 140ms var(--ios-ease),
+    color 140ms var(--ios-ease),
+    box-shadow 150ms var(--ios-ease);
+}
+
+.ac-stage-model-pill.is-sm {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 10.5px;
+  max-width: 168px;
+}
+
+.ac-stage-model-pill:hover,
+.ac-stage-model-pill[aria-expanded='true'] {
+  border-color: var(--accent-border);
+  background: var(--accent-dim);
+  color: var(--accent-text);
+  box-shadow: 0 3px 10px -6px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.ac-stage-model-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ac-stage-model-pill .ac-caret {
+  font-size: 9.5px;
+  opacity: 0.72;
+  flex-shrink: 0;
+  transition: transform 160ms var(--ios-ease);
+}
+
+.ac-stage-model-pill[aria-expanded='true'] .ac-caret {
+  transform: rotate(180deg);
+}
+
+.ac-auto-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 4.5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--indigo) 14%, transparent);
+  color: var(--indigo-text);
+  font-size: 9.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+/* Liquid Glass Model Switcher Popover */
+.ac-model-picker-pop {
+  min-width: 248px;
+  max-width: 310px;
+}
+
+.ac-mp-list {
+  max-height: 320px;
+}
+
+.ac-mp-auto-item {
+  margin-bottom: 4px;
+  border: 1px solid color-mix(in srgb, var(--indigo) 18%, transparent);
+  background: color-mix(in srgb, var(--indigo) 5%, transparent);
+}
+
+.ac-mp-auto-ic {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--indigo) 14%, var(--ios-surface));
+  color: var(--indigo-text);
+  display: inline-grid;
+  place-items: center;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.ac-mp-group-lbl {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 3px;
+  margin-top: 2px;
+  font-size: 10.5px;
+  font-weight: 720;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
+/* 3. Graceful Error Message Callout */
+.ac-msg-error-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--danger) 8%, var(--ios-surface));
+  border: 1px solid color-mix(in srgb, var(--danger) 24%, var(--ios-divider));
+  color: var(--danger-text);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.ac-msg-error-callout .ac-ico {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+/* 4. Multi-Quote Reply Bar & Message Quote Stack */
+.ac-multi-quote-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--ios-surface-low) 90%, transparent);
+  border: 1px solid var(--ios-divider);
+  margin-bottom: 6px;
+}
+
+.ac-quote-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ac-quote-bar-count {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent-text);
+}
+
+.ac-quote-clear-btn {
+  height: 21px !important;
+  padding: 0 8px !important;
+  font-size: 10.5px !important;
+}
+
+.ac-quote-chips-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 112px;
+  overflow-y: auto;
+}
+
+.ac-quote-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 7px 4px 9px;
+  border-radius: 9px;
+  background: var(--ios-surface);
+  border: 1px solid var(--ios-divider);
+  border-left: 2.5px solid var(--accent);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  min-width: 0;
+}
+
+.ac-quote-chip-body {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ac-quote-chip-body strong {
+  color: var(--text-primary);
+  font-weight: 660;
+}
+
+.ac-quote-chip-rm {
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 130ms, color 130ms;
+}
+
+.ac-quote-chip-rm:hover {
+  background: var(--danger-dim);
+  color: var(--danger-text);
+}
+
+.ac-quote-refs-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+
+/* 5. 16px Circular Xiaohei Avatar Inside @Mention Chips & Message Labels */
+.ac-inline-chip.is-mention.has-av,
+.ac-inline-label.is-mention.has-av {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 3px;
+  vertical-align: middle;
+}
+
+.ac-mention-av {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ac-mention-av .ac-sq,
+.ac-mention-av .ac-sq.xs {
+  width: 16px !important;
+  height: 16px !important;
+  border-radius: 999px !important;
+  box-shadow: none !important;
 }

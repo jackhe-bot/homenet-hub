@@ -23,7 +23,7 @@
   --ios-ring-track: #E6ECF5;
   --ios-ring-missing: #CBD5E1;
   --ios-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --ios-wallpaper: url('/assets/bg-xiaohei-day.jpg?v=20261205v7');
+  --ios-wallpaper: url('/assets/bg-xiaohei-day.jpg?v=20261205v8');
   --ios-wallpaper-veil: linear-gradient(
     180deg,
     rgba(244, 249, 255, 0.36) 0%,
@@ -63,7 +63,7 @@
   --ios-ring-track: #263247;
   --ios-ring-missing: #475569;
   --ios-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --ios-wallpaper: url('/assets/bg-xiaohei-night.jpg?v=20261205v7');
+  --ios-wallpaper: url('/assets/bg-xiaohei-night.jpg?v=20261205v8');
   --ios-wallpaper-veil: linear-gradient(
     180deg,
     rgba(7, 13, 24, 0.34) 0%,
@@ -372,7 +372,7 @@ body {
   transform: rotate(-90deg);
 }
 
-/* Level-2 Child Sublist with Indented Guide Rail (Smooth Accordion Motion) */
+/* Level-2 Child Sublist (Clean Indent without Vertical Tree Line) */
 .nav-sublist,
 .nav-group-items {
   display: flex;
@@ -381,9 +381,9 @@ body {
   max-height: 520px;
   opacity: 1;
   transform: translateY(0);
-  margin: 4px 2px 2px 17px;
-  padding: 2px 0 2px 10px;
-  border-left: 1.5px solid var(--ios-outline-variant);
+  margin: 4px 2px 2px 12px;
+  padding: 2px 0 2px 6px;
+  border-left: none;
   overflow: hidden;
   will-change: max-height, opacity, transform;
   transition:
@@ -391,13 +391,12 @@ body {
     opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
     transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
     margin 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    padding 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 200ms ease;
+    padding 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nav-group.has-active .nav-sublist,
 .nav-group.has-active .nav-group-items {
-  border-left-color: color-mix(in srgb, var(--accent) 36%, var(--ios-outline-variant));
+  border-left: none;
 }
 
 .nav-group.collapsed .nav-sublist,
@@ -915,6 +914,28 @@ body {
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--ios-outline-variant) !important;
+  overflow: hidden;
+}
+
+.cmd-input-row {
+  background: transparent !important;
+  border-bottom: 1px solid var(--ios-divider) !important;
+  padding: 13px 16px !important;
+}
+
+.cmd-input-row:focus-within {
+  background: transparent !important;
+  border-bottom-color: var(--ios-outline-variant) !important;
+}
+
+.cmd-input-row input,
+.cmd-input-row input:hover,
+.cmd-input-row input:focus,
+.cmd-input-row input:focus-visible {
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
 }
 
 /* iOS Toggle Switch (Apple Green) */
@@ -1148,19 +1169,64 @@ body {
 
 /* ============================================================================
  * 4. Upgraded iOS Pill Pagination (.list-pagination)
+ *    Standalone below card grids: full 4-corner Liquid Glass capsule bar
+ *    Flush inside table/stream cards: seamlessly docked bottom edge
  * ============================================================================ */
+.list-pagination-host:empty,
+[data-rules-pager]:empty,
+#logsPagerHost:empty,
+#csAuditPager:empty,
+.ps-timeline-pager:empty,
+.ps-ledger-pager:empty {
+  display: none !important;
+}
+
 .list-pagination {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  min-height: 54px !important;
+  min-height: 52px !important;
+  margin-top: 12px;
   padding: 10px 16px;
-  border-top: 1px solid var(--ios-divider);
-  background: var(--ios-surface-low);
-  border-radius: 0 0 22px 22px;
+  border: 1px solid var(--ios-outline-variant);
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  border-radius: 16px;
+  box-shadow: var(--ios-card-elev-shadow);
   font-size: 12px;
+}
+
+[data-theme="dark"] .list-pagination {
+  background: var(--ios-surface-glass-strong);
+  border-color: var(--ios-outline-variant);
+}
+
+/* Flush-docked inside zero-padding table / stream cards */
+.ol-table-card .list-pagination,
+.pve-table-band .list-pagination,
+.table-card .list-pagination,
+#logsPagerHost .list-pagination,
+.bento-card[style*="padding:0"] .list-pagination,
+.bento-card[style*="padding: 0"] .list-pagination {
+  margin-top: 0;
+  border: 0;
+  border-top: 1px solid var(--ios-divider);
+  border-radius: 0 0 20px 20px;
+  background: var(--ios-surface-low);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+/* Inside ledger/notes padded containers: keep crisp 4-corner glass without double top gap */
+.ps-ledger-pager .list-pagination,
+.ps-timeline-pager .list-pagination {
+  margin-top: 0;
+  border-radius: 14px;
+  box-shadow: none;
 }
 
 .list-pagination-controls {
@@ -2925,6 +2991,53 @@ body,
   min-height: auto;
 }
 
+/* Headscale Mesh Main Tab Segmented Control */
+.mesh-main-tabs {
+  height: 36px;
+  padding: 3px;
+  border-radius: 12px;
+}
+
+.mesh-main-tabs .ios-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mesh-main-tabs .ios-seg-btn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.mesh-tab-cnt {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ios-surface-container) 80%, transparent);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.mesh-main-tabs .ios-seg-btn.active .mesh-tab-cnt {
+  background: var(--accent-dim);
+  color: var(--accent-text);
+}
+
+.mesh-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
 /* ============================================================================
  * 12. Unified Apple macOS Motion System & Native Desktop Caret/Selection Polish
  * ============================================================================ */
@@ -3047,37 +3160,26 @@ body,
   }
 }
 
-/* 12.2 Sidebar Expand Label Reveal (Zero Jump When Expanding From 74px Rail) */
-.app-shell:not(.sidebar-collapsed) .brand-title-col,
-.app-shell:not(.sidebar-collapsed) .nav-group-trigger,
-.app-shell:not(.sidebar-collapsed) .nav-label,
-.app-shell:not(.sidebar-collapsed) .nav-badge,
-.app-shell:not(.sidebar-collapsed) .native-link-text {
-  animation: hnSidebarLabelReveal 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+/* 12.2 Sidebar Expand Label Transition (No Polling Flicker) */
+.sidebar .brand-title-col,
+.sidebar .nav-group-trigger,
+.sidebar .nav-label,
+.sidebar .nav-badge,
+.sidebar .native-link-text {
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* 12.3 Cross-Page Route Entrance Motion */
+/* 12.3 Cross-Page Route Entrance Motion (Explicit Route-Change Class ONLY — Never on In-Page Polling!) */
 .view-enter,
-.view-root,
-#viewHost > *,
-.view-host > * {
-  animation: hnPageEnter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+.hn-view-enter {
+  animation: hnPageEnter 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* 12.4 Sub-Tabs, Segmented Filters, Pagination & Collapsible Panel Swap Motion */
-[role="tabpanel"],
-.home-svc-grid,
-.home-pve-grid,
-.ol-table-card:not(.is-collapsed) .ol-table-body,
-.ol-group-card:not(.is-collapsed) .ol-group-body,
-.ol-subsec:not(.is-collapsed) .ol-subsec-rows,
-.sidebar-archived-list,
-.pve-tab-panel,
-.pve-drawer-body > *,
-.codex-settings-section,
-.tab-panel,
-.subtab-panel {
-  animation: hnPanelSwap 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+/* 12.4 Explicit Panel Swap Motion (Only when triggered by user interaction, never polling grids) */
+.is-panel-swap,
+.tab-panel.is-entering,
+.subtab-panel.is-entering {
+  animation: hnPanelSwap 170ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .ol-chevron {
@@ -3308,4 +3410,127 @@ td {
   .pill:active {
     transform: none !important;
   }
+}
+
+/* ============================================================================
+ * 12.9 OpenLucky Single-Line Security Column, Strict Avatar Clip & Modal Inputs
+ * ============================================================================ */
+.ol-table-card[data-table-side] .ol-rule-grid-wan,
+.ol-table-card[data-table-side] .ol-rule-grid-lan {
+  grid-template-columns: 20px minmax(112px, 1.05fr) minmax(126px, 1.1fr) minmax(112px, 0.92fr) minmax(156px, 1fr) 56px minmax(58px, 0.48fr) minmax(82px, 0.62fr) 62px 38px 66px;
+}
+
+.ol-row .ol-cell-sec,
+.ol-sec-inline {
+  display: inline-flex !important;
+  align-items: center;
+  flex-wrap: nowrap !important;
+  white-space: nowrap !important;
+  gap: 5px !important;
+  min-width: 0;
+  overflow: visible;
+}
+
+.ol-waf-pill.ol-waf-chip {
+  width: auto !important;
+  height: 22px !important;
+  padding: 0 7.5px !important;
+  gap: 4.5px !important;
+  border-radius: 999px !important;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.ol-waf-pill.ol-waf-chip:hover:not(:disabled) {
+  border-color: currentColor !important;
+  transform: translateY(-0.5px);
+}
+
+.ol-auth-chip,
+.ol-sanitize-chip {
+  height: 22px;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ol-svc-avatar {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.ol-svc-avatar-clip {
+  width: 22px;
+  height: 22px;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: hidden;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.ol-svc-img[hidden] {
+  display: none !important;
+}
+
+/* Polished Apple Rounded Search / Form Inputs inside Modals (.input / #ihLinkPickSearch / #hpIconPickSearch) */
+input.input,
+.modal input.input,
+#ihLinkPickSearch,
+#hpIconPickSearch {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid var(--ios-outline, rgba(15, 23, 42, 0.14));
+  background: var(--ios-surface-container-low, rgba(15, 23, 42, 0.04));
+  color: var(--text-primary, #0F172A);
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.4;
+  outline: none;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
+}
+
+input.input::placeholder,
+#ihLinkPickSearch::placeholder,
+#hpIconPickSearch::placeholder {
+  color: var(--text-muted, #94A3B8);
+}
+
+input.input:hover,
+#ihLinkPickSearch:hover,
+#hpIconPickSearch:hover {
+  border-color: var(--ios-outline-strong, rgba(15, 23, 42, 0.24));
+}
+
+input.input:focus,
+#ihLinkPickSearch:focus,
+#hpIconPickSearch:focus {
+  border-color: var(--accent, #007AFF);
+  background: var(--ios-surface-elevated, #FFFFFF);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #007AFF) 16%, transparent);
+}
+
+:root[data-theme="dark"] input.input,
+:root[data-theme="dark"] .modal input.input,
+:root[data-theme="dark"] #ihLinkPickSearch,
+:root[data-theme="dark"] #hpIconPickSearch {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #F8FAFC;
+}
+
+:root[data-theme="dark"] input.input:focus,
+:root[data-theme="dark"] #ihLinkPickSearch:focus,
+:root[data-theme="dark"] #hpIconPickSearch:focus {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: var(--accent, #0A84FF);
 }

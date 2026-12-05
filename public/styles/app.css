@@ -1012,7 +1012,6 @@ textarea:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 18px;
-  animation: viewFadeIn 280ms var(--spring-spatial);
 }
 
 @keyframes viewFadeIn {

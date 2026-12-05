@@ -39,8 +39,10 @@ import {
   buildAcpTaskSpec,
   classifyModelFamily,
   decoratePlanModels,
+  extractModelSubfamily,
   isAcpModelId,
   makeIdempotencyKey,
+  pickPreferredAcpModel,
 } from '../adapters/dsh.mjs';
 import {
   AcpDispatchUncertainError,
@@ -79,7 +81,7 @@ const VALID_EXECUTION_MODES = new Set(['dsh_acp', 'dsh_role', 'local_acp']);
 const VALID_USAGE_DAYS = new Set([7, 30, 90]);
 const VALID_THOUGHT_LEVELS = new Set(['low', 'medium', 'high']);
 const ACP_MODEL_ID_RE = /^[a-zA-Z0-9._:@/+-]{1,128}$/;
-const TERMINAL_STATUSES = new Set(['completed', 'failed', 'denied', 'cancelled', 'expired']);
+const TERMINAL_STATUSES = new Set(['completed', 'failed', 'error', 'denied', 'cancelled', 'expired']);
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,65}$/;
 const SAFE_TASK_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
 
@@ -167,11 +169,209 @@ function getEffectiveExecutionMode(db, dsh) {
   return VALID_EXECUTION_MODES.has(eff) ? eff : 'dsh_acp';
 }
 
+function getDisabledModelIds(db) {
+  const raw = readAgentChatConfigValue(db, 'disabled_model_ids');
+  const parsed = parseJsonSafe(raw, []);
+  if (!Array.isArray(parsed)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of parsed) {
+    const id = String(item ?? '').trim();
+    if (id && ACP_MODEL_ID_RE.test(id) && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+function saveDisabledModelIds(db, ids = []) {
+  const seen = new Set();
+  const clean = [];
+  for (const item of Array.isArray(ids) ? ids : []) {
+    const id = String(item ?? '').trim();
+    if (id && ACP_MODEL_ID_RE.test(id) && !seen.has(id)) {
+      seen.add(id);
+      clean.push(id);
+    }
+  }
+  upsertConfigKey(db, 'disabled_model_ids', JSON.stringify(clean));
+  return clean;
+}
+
+function annotateModelsWithUserToggle(models = [], disabledSet = new Set()) {
+  const list = Array.isArray(models) ? models : [];
+  return list.map((m) => {
+    if (!m || typeof m !== 'object') return m;
+    const id = String(m.id || m.modelName || '').trim();
+    const userDisabled = Boolean(id && disabledSet.has(id));
+    return {
+      ...m,
+      enabled: !userDisabled,
+      userDisabled,
+    };
+  });
+}
+
+async function pickEnabledFallbackModel(db, dsh, disabledSet, preferredCandidates = []) {
+  for (const cand of preferredCandidates) {
+    const clean = String(cand || '').trim();
+    if (clean && !disabledSet.has(clean)) {
+      return clean;
+    }
+  }
+  try {
+    const catalog = await dsh.fetchModels({ forceRefresh: false });
+    const enabledAvail = (Array.isArray(catalog) ? catalog : []).find(
+      (m) => m && m.id && m.available !== false && !disabledSet.has(m.id)
+    );
+    if (enabledAvail?.id) return enabledAvail.id;
+    const anyEnabled = (Array.isArray(catalog) ? catalog : []).find(
+      (m) => m && m.id && !disabledSet.has(m.id)
+    );
+    if (anyEnabled?.id) return anyEnabled.id;
+  } catch {
+    // Fallback below
+  }
+  return DEFAULT_ACP_MODEL;
+}
+
+const PLACEHOLDER_AGENT_CONTENT_RE =
+  /^\s*$|正在思考与执行|正在通过模型网关思考回复|正在处理中|并发子代理已启动|正在调度中|已中止旧思考/u;
+
+function isPlaceholderAgentContent(text) {
+  return PLACEHOLDER_AGENT_CONTENT_RE.test(String(text || '').trim());
+}
+
+function extractDshErrorText(taskObj, traces = []) {
+  const candidates = [
+    taskObj?.error,
+    taskObj?.error_message,
+    taskObj?.failure_reason,
+    taskObj?.reason,
+    taskObj?.detail,
+    taskObj?.result?.error,
+    taskObj?.result?.error_message,
+    taskObj?.result?.stderr,
+    taskObj?.result?.reason,
+    taskObj?.result?.result?.error,
+    taskObj?.result?.result?.stderr,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) {
+      return c.trim().slice(0, 600);
+    }
+    if (c && typeof c === 'object') {
+      const msg = String(c.message || c.detail || c.error || '').trim();
+      if (msg) return msg.slice(0, 600);
+    }
+  }
+  if (Array.isArray(traces)) {
+    for (let i = traces.length - 1; i >= 0; i--) {
+      const tr = traces[i];
+      if (!tr || tr.tool === 'dispatch') continue;
+      const toolStr = String(tr.tool || '').toLowerCase();
+      const outStr = String(tr.output || '').trim();
+      if (
+        outStr &&
+        (/(?:fail|error|expired|timeout|denied|abort|exception)/i.test(toolStr) ||
+          /(?:failed|error|异常|失败|超时|拒绝|不可用)/i.test(outStr))
+      ) {
+        return outStr.slice(0, 600);
+      }
+    }
+  }
+  return '';
+}
+
+function formatMultiQuoteBlock(snapshots = []) {
+  if (!Array.isArray(snapshots) || snapshots.length === 0) return '';
+  return snapshots
+    .map((snap, idx) => {
+      const who = String(
+        snap?.senderName || (snap?.senderType === 'user' ? '用户' : snap?.roleId || 'Agent')
+      ).trim();
+      const body = String(snap?.snippet || '').trim();
+      return `【用户引用的第 ${idx + 1} 条消息（${who}）】${body}`;
+    })
+    .join('\n');
+}
+
+function resolveRoleEffectiveModelSync(role, models = [], { disabledSet = new Set(), defaultAcpModel = DEFAULT_ACP_MODEL } = {}) {
+  const decorated = decoratePlanModels(models);
+  const enabledAvailable = decorated.filter((m) => m.available && !disabledSet.has(m.id));
+  const rawDefault = String(role?.defaultModel || '').trim();
+  const cfgDefault = String(defaultAcpModel || DEFAULT_ACP_MODEL).trim();
+
+  // 1) Role's own defaultModel is directly available & enabled -> 100% match
+  if (rawDefault && !disabledSet.has(rawDefault) && enabledAvailable.some((m) => m.id === rawDefault)) {
+    return rawDefault;
+  }
+
+  // 2) Global defaultAcpModel is available & enabled (when role uses default or auto)
+  if (
+    cfgDefault &&
+    !disabledSet.has(cfgDefault) &&
+    enabledAvailable.some((m) => m.id === cfgDefault) &&
+    (!rawDefault || rawDefault === cfgDefault || role?.autoModel !== false)
+  ) {
+    return cfgDefault;
+  }
+
+  // 3) Same-family available ACP model first (matches dsh.resolveAcpModel -> pickPreferredAcpModel)
+  const preferredFamily = extractModelSubfamily(rawDefault) || extractModelSubfamily(cfgDefault);
+  const pickedAcp = pickPreferredAcpModel(decorated, { preferredFamily, disabledSet });
+  if (pickedAcp) {
+    return pickedAcp;
+  }
+
+  // 4) Non-ACP same-family available & enabled model (e.g. Model Gateway only setups)
+  if (preferredFamily) {
+    const sameFamAny = enabledAvailable.find((m) => extractModelSubfamily(m.id) === preferredFamily);
+    if (sameFamAny) return sameFamAny.id;
+  }
+  if (enabledAvailable.length > 0) {
+    return enabledAvailable[0].id;
+  }
+
+  // 5) Ultimate fallback when catalog is empty
+  if (rawDefault && !disabledSet.has(rawDefault)) return rawDefault;
+  if (cfgDefault && !disabledSet.has(cfgDefault)) return cfgDefault;
+  return DEFAULT_ACP_MODEL;
+}
+
+async function enrichRolesWithEffectiveModel(db, dsh, roles = [], preloadedModels = null) {
+  if (!Array.isArray(roles) || roles.length === 0) return [];
+  const disabledSet = new Set(getDisabledModelIds(db));
+  const cfgDefault = String(dsh?.getEffectiveConfig?.()?.defaultAcpModel || DEFAULT_ACP_MODEL).trim();
+  let models = Array.isArray(preloadedModels) ? preloadedModels : null;
+  if (!models && dsh && typeof dsh.fetchModels === 'function') {
+    try {
+      models = await dsh.fetchModels({ forceRefresh: false });
+    } catch {
+      models = [];
+    }
+  }
+  const safeModels = Array.isArray(models) ? models : [];
+  return roles.map((role) => {
+    const effectiveModel = resolveRoleEffectiveModelSync(role, safeModels, {
+      disabledSet,
+      defaultAcpModel: cfgDefault,
+    });
+    return {
+      ...role,
+      effectiveModel,
+      resolvedModel: effectiveModel,
+    };
+  });
+}
+
 function getEnrichedPublicConfig(db, dsh) {
   const pub = dsh.getPublicConfig();
   return {
     ...pub,
     executionMode: getEffectiveExecutionMode(db, dsh),
+    disabledModelIds: getDisabledModelIds(db),
   };
 }
 
@@ -295,6 +495,7 @@ export function ensureAgentChatSchema(db) {
       color TEXT NOT NULL DEFAULT '',
       keywords_json TEXT NOT NULL DEFAULT '[]',
       default_model TEXT NOT NULL DEFAULT '',
+      auto_model INTEGER,
       enabled INTEGER NOT NULL DEFAULT 1,
       is_custom INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
@@ -321,6 +522,7 @@ export function ensureAgentChatSchema(db) {
       parent_room_id TEXT NOT NULL DEFAULT '',
       spawned_by_msg_id TEXT NOT NULL DEFAULT '',
       archived INTEGER NOT NULL DEFAULT 0,
+      last_read_at TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -597,6 +799,25 @@ export function ensureAgentChatSchema(db) {
       db.db.exec(ddl);
     }
   }
+  if (!existingRoomCols.has('last_read_at')) {
+    db.db.exec("ALTER TABLE agent_chat_rooms ADD COLUMN last_read_at TEXT NOT NULL DEFAULT ''");
+    db.db.exec(`
+      UPDATE agent_chat_rooms
+      SET last_read_at = COALESCE(NULLIF(updated_at, ''), created_at, datetime('now'))
+      WHERE last_read_at = ''
+    `);
+  }
+
+  // Smooth online ALTER TABLE migration for agent_chat_role_prefs.auto_model
+  const existingRolePrefCols = new Set(
+    db.db
+      .prepare('PRAGMA table_info(agent_chat_role_prefs)')
+      .all()
+      .map((col) => String(col?.name || '').toLowerCase())
+  );
+  if (!existingRolePrefCols.has('auto_model')) {
+    db.db.exec('ALTER TABLE agent_chat_role_prefs ADD COLUMN auto_model INTEGER');
+  }
 
   const ts = nowIso();
   // Always ensure singleton resident main assistant session exists
@@ -607,8 +828,8 @@ export function ensureAgentChatSchema(db) {
         auto_egm_review, team_mode, context_budget_tokens, continuous_window_sec,
         idle_split_minutes, last_active_role_id, last_user_msg_at, divider_msg_id,
         dsh_conversation_id, pinned, kind, origin, parent_room_id, spawned_by_msg_id,
-        archived, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        archived, last_read_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     .run(
       ASSISTANT_ROOM_ID,
@@ -631,6 +852,7 @@ export function ensureAgentChatSchema(db) {
       '',
       '',
       0,
+      ts,
       ts,
       ts
     );
@@ -670,8 +892,8 @@ export function ensureAgentChatSchema(db) {
           auto_egm_review, team_mode, context_budget_tokens, continuous_window_sec,
           idle_split_minutes, last_active_role_id, last_user_msg_at, divider_msg_id,
           dsh_conversation_id, pinned, kind, origin, parent_room_id, spawned_by_msg_id,
-          archived, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          archived, last_read_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         DEFAULT_ROOM_ID,
@@ -694,6 +916,7 @@ export function ensureAgentChatSchema(db) {
         '',
         '',
         0,
+        ts,
         ts,
         ts
       );
@@ -736,6 +959,7 @@ function mapRoomRow(row) {
     parentRoomId: row.parent_room_id || '',
     spawnedByMsgId: row.spawned_by_msg_id || '',
     archived: Boolean(row.archived),
+    lastReadAt: row.last_read_at || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -758,6 +982,35 @@ function mapMessageRow(row) {
   const tokenEst = meta?.aiNotConfigured
     ? 0
     : Number(usage?.totalTokens || 0) || (row.sender_type === 'agent' ? estimateTokens(row.content) : 0);
+  const parsedReplyQuote = parseJsonSafe(row.reply_quote_json, null);
+  const primaryReplyId = row.reply_to_msg_id || '';
+  const replyToMessageIds =
+    Array.isArray(meta?.replyToMessageIds) && meta.replyToMessageIds.length > 0
+      ? meta.replyToMessageIds.map((x) => String(x || '').trim()).filter(Boolean)
+      : primaryReplyId
+        ? [primaryReplyId]
+        : [];
+  const replyToSnapshots =
+    Array.isArray(meta?.replyToSnapshots) && meta.replyToSnapshots.length > 0
+      ? meta.replyToSnapshots
+      : meta?.replyToSnapshot && typeof meta.replyToSnapshot === 'object'
+        ? [meta.replyToSnapshot]
+        : parsedReplyQuote && primaryReplyId
+          ? [
+              {
+                id: primaryReplyId,
+                senderType: parsedReplyQuote.roleId ? 'agent' : 'user',
+                roleId: String(parsedReplyQuote.roleId || ''),
+                senderName: String(parsedReplyQuote.sender || ''),
+                snippet: String(parsedReplyQuote.excerpt || ''),
+              },
+            ]
+          : [];
+  const replyToSnapshot =
+    meta?.replyToSnapshot && typeof meta.replyToSnapshot === 'object'
+      ? meta.replyToSnapshot
+      : replyToSnapshots[0] || null;
+  const errorMessage = String(meta?.error || meta?.gatewayError || meta?.localAcpError || '').trim();
   return {
     id: row.id,
     roomId: row.room_id,
@@ -768,8 +1021,13 @@ function mapMessageRow(row) {
     subagentSeq: Number(row.subagent_seq || 1),
     content: row.content || '',
     status: row.status || 'completed',
-    replyToMsgId: row.reply_to_msg_id || '',
-    replyQuote: parseJsonSafe(row.reply_quote_json, null),
+    replyToMsgId: primaryReplyId,
+    replyToMessageId: primaryReplyId,
+    replyToMessageIds,
+    replyToSnapshots,
+    replyToSnapshot,
+    replyQuote: parsedReplyQuote,
+    error: errorMessage,
     routeMode: row.route_mode || '',
     routeReason: row.route_reason || '',
     dshTaskId: row.dsh_task_id || '',
@@ -1871,6 +2129,7 @@ export function assembleRoomContext({
   roleContextRow = null,
   currentQuery = '',
   replyToMsgId = '',
+  replyToMessageIds = [],
   pageContext = null,
   pageSnapshotText = '',
   nowMs = Date.now(),
@@ -1914,12 +2173,40 @@ export function assembleRoomContext({
     }
   }
 
-  const effectiveReplyToId = String(
-    replyToMsgId ||
-      (segment.at(-1) === latestUserInSegment
-        ? latestUserInSegment?.replyToMsgId ?? latestUserInSegment?.reply_to_msg_id ?? ''
-        : '')
-  ).trim();
+  const effectiveReplyToIds = (() => {
+    const out = [];
+    const seen = new Set();
+    const pushId = (val) => {
+      const s = String(val || '').trim();
+      if (!s || seen.has(s)) return;
+      seen.add(s);
+      out.push(s);
+    };
+    if (Array.isArray(replyToMessageIds) && replyToMessageIds.length > 0) {
+      for (const id of replyToMessageIds) pushId(id);
+    }
+    if (out.length === 0 && replyToMsgId) {
+      pushId(replyToMsgId);
+    }
+    if (out.length === 0 && segment.at(-1) === latestUserInSegment && latestUserInSegment) {
+      const latestMeta =
+        latestUserInSegment.meta && typeof latestUserInSegment.meta === 'object'
+          ? latestUserInSegment.meta
+          : parseJsonSafe(latestUserInSegment.meta_json, {});
+      const latestIds = Array.isArray(latestUserInSegment.replyToMessageIds)
+        ? latestUserInSegment.replyToMessageIds
+        : Array.isArray(latestMeta?.replyToMessageIds)
+          ? latestMeta.replyToMessageIds
+          : [];
+      for (const id of latestIds) pushId(id);
+      if (out.length === 0) {
+        pushId(latestUserInSegment?.replyToMsgId ?? latestUserInSegment?.reply_to_msg_id ?? '');
+      }
+    }
+    return out.slice(0, 10);
+  })();
+
+  const effectiveReplyToId = effectiveReplyToIds[0] || '';
 
   const distinctSpecialistRoles = new Set(
     segment
@@ -2095,24 +2382,47 @@ export function assembleRoomContext({
     }
   }
 
-  // Layer 1b: High-priority Quote Anchor Context (retrieves across dividers from full room history!)
-  const anchorPair = retrieveQuoteAnchorPair(messages, effectiveReplyToId);
-  const quoteChainIds = new Set(anchorPair.map((m) => m.id));
-  const crossDividerQuoteLoaded = anchorPair.some((m) => !segmentIdSet.has(m.id));
+  // Layer 1b: High-priority Quote Anchor Context (supports single & multi-quote, retrieves across dividers!)
+  const allMsgById = new Map(messages.map((m) => [m.id, m]));
+  const explicitQuotedMsgs = effectiveReplyToIds.map((id) => allMsgById.get(id)).filter(Boolean);
+  const anchorPair =
+    effectiveReplyToIds.length === 1
+      ? retrieveQuoteAnchorPair(messages, effectiveReplyToId)
+      : explicitQuotedMsgs;
+  const quoteChainIds = new Set([...explicitQuotedMsgs.map((m) => m.id), ...anchorPair.map((m) => m.id)]);
+  const crossDividerQuoteLoaded = [...quoteChainIds].some((id) => !segmentIdSet.has(id));
+  const hasExplicitQuote =
+    Boolean(replyToMsgId) ||
+    (Array.isArray(replyToMessageIds) && replyToMessageIds.length > 0) ||
+    effectiveReplyToIds.length > 1;
   let quoteAnchorText = '';
-  if (anchorPair.length > 0 && (crossDividerQuoteLoaded || Boolean(replyToMsgId))) {
-    const anchorLines = anchorPair.map((m) => {
+  if ((explicitQuotedMsgs.length > 0 || anchorPair.length > 0) && (crossDividerQuoteLoaded || hasExplicitQuote)) {
+    const getSpeakerLabel = (m) => {
       const mType = m.senderType ?? m.sender_type;
       const mRole = m.roleId ?? m.role_id ?? '';
-      const speaker =
-        mType === 'user'
-          ? '用户'
-          : m.senderName ?? m.sender_name ?? roleById.get(mRole)?.name ?? (mRole || 'Agent');
-      return `- [${speaker}]: ${String(m.content || '').trim()}`;
-    });
+      return mType === 'user'
+        ? String(m.senderName || m.sender_name || '用户').trim() || '用户'
+        : String(m.senderName ?? m.sender_name ?? roleById.get(mRole)?.name ?? (mRole || 'Agent')).trim();
+    };
+    const anchorLines = [];
+    if (explicitQuotedMsgs.length > 0) {
+      explicitQuotedMsgs.forEach((m, idx) => {
+        anchorLines.push(`【用户引用的第 ${idx + 1} 条消息（${getSpeakerLabel(m)}）】${String(m.content || '').trim()}`);
+      });
+      const explicitSet = new Set(explicitQuotedMsgs.map((m) => m.id));
+      for (const m of anchorPair) {
+        if (!explicitSet.has(m.id)) {
+          anchorLines.push(`- [${getSpeakerLabel(m)}]: ${String(m.content || '').trim()}`);
+        }
+      }
+    } else {
+      for (const m of anchorPair) {
+        anchorLines.push(`- [${getSpeakerLabel(m)}]: ${String(m.content || '').trim()}`);
+      }
+    }
     const candidateAnchor = truncateToTokens(
       `[引用锚点上下文]${crossDividerQuoteLoaded ? '（已跨分割线精准回捞历史消息）' : ''}\n${anchorLines.join('\n')}`,
-      Math.max(50, Math.floor(budgetTokens * 0.25))
+      Math.max(80, Math.floor(budgetTokens * 0.28))
     );
     const anchorTok = estimateTokens(candidateAnchor);
     if (usedTokens + anchorTok <= budgetTokens) {
@@ -3518,6 +3828,8 @@ async function dispatchRoleMessagesInRoom({
   rawInFlightPolicy = 'auto',
   forceNewSubagent = false,
   replyToMsgId = '',
+  replyToMessageIds = [],
+  replyToSnapshots = [],
   currentDividerId = '',
   pageContext = null,
   activePageSnapshot = null,
@@ -3534,6 +3846,12 @@ async function dispatchRoleMessagesInRoom({
   const isDemoMode = demoMode !== undefined ? Boolean(demoMode) : Boolean(dsh?.config?.demoMode);
   const isAssistantRoom = updatedRoom?.kind === 'assistant' || roomId === ASSISTANT_ROOM_ID;
   const isChitchat = isCasualGreetingOrChitchat(content);
+  let catalogModels = [];
+  try {
+    catalogModels = await dsh.fetchModels({ forceRefresh: false });
+  } catch {
+    catalogModels = [];
+  }
   let overallInFlightAction = 'normal';
   let overallAffectedMsgId = '';
 
@@ -3711,6 +4029,7 @@ async function dispatchRoleMessagesInRoom({
       roleContextRow: getRoleContextRow(db, roomId, targetRoleId),
       currentQuery: content,
       replyToMsgId,
+      replyToMessageIds,
       pageContext,
       pageSnapshotText: activePageSnapshot?.summaryText || '',
       nowMs,
@@ -3765,24 +4084,58 @@ async function dispatchRoleMessagesInRoom({
         roleObj.defaultModel.startsWith('antigravity/gemini-4-') ||
         roleObj.defaultModel === DEFAULT_ACP_MODEL);
 
+    const disabledModelSet = new Set(getDisabledModelIds(db));
+    const effectiveRoleDefaultModel =
+      roleObj.defaultModel && !disabledModelSet.has(roleObj.defaultModel)
+        ? roleObj.defaultModel
+        : '';
+    const effectiveDynamicModel = !disabledModelSet.has(dynamicGeminiModel)
+      ? dynamicGeminiModel
+      : '';
+
     const shouldUseDshAcp =
       !isUnconfigured &&
       !useModelGateway &&
       !useTeam &&
       !useLocalAcp &&
-      (configuredExecMode === 'dsh_acp' || isAcpModelId(roleObj.defaultModel));
+      (configuredExecMode === 'dsh_acp' || isAcpModelId(effectiveRoleDefaultModel || roleObj.defaultModel));
     let selectedAcpModel = '';
     let autoModelSelected = false;
     if (!isUnconfigured && (useLocalAcp || shouldUseDshAcp || useModelGateway)) {
       if (isAutoTierEligible) {
         selectedAcpModel = await dsh.resolveAcpModel({
-          dynamicModel: dynamicGeminiModel,
-          roleDefaultModel: roleObj.defaultModel,
+          dynamicModel: effectiveDynamicModel,
+          roleDefaultModel: effectiveRoleDefaultModel,
+          disabledModelIds: disabledModelSet,
+          models: catalogModels,
         });
         autoModelSelected = true;
+      } else if (
+        useModelGateway &&
+        effectiveRoleDefaultModel &&
+        !disabledModelSet.has(effectiveRoleDefaultModel)
+      ) {
+        selectedAcpModel = effectiveRoleDefaultModel;
+        autoModelSelected = false;
       } else {
-        selectedAcpModel = await dsh.resolveAcpModel({ roleDefaultModel: roleObj.defaultModel });
+        selectedAcpModel = await dsh.resolveAcpModel({
+          overrideModel: effectiveRoleDefaultModel,
+          roleDefaultModel: effectiveRoleDefaultModel,
+          disabledModelIds: disabledModelSet,
+          models: catalogModels,
+        });
+        autoModelSelected = false;
       }
+    }
+    if (!isUnconfigured && selectedAcpModel && disabledModelSet.has(selectedAcpModel)) {
+      selectedAcpModel = await pickEnabledFallbackModel(db, dsh, disabledModelSet, [
+        dsh.getEffectiveConfig()?.defaultAcpModel,
+        effectiveRoleDefaultModel,
+        DEFAULT_ACP_MODEL,
+        'antigravity/gemini-4-carbon',
+        'antigravity/gemini-4-hydrogen',
+        'deepseek/deepseek-chat',
+      ]);
     }
     const effectiveExecMode = isUnconfigured
       ? 'unconfigured'
@@ -3795,11 +4148,21 @@ async function dispatchRoleMessagesInRoom({
             : 'dsh_role';
     let effectiveModelUsed = isUnconfigured
       ? ''
-      : selectedAcpModel || roleObj.defaultModel || DEFAULT_ACP_MODEL;
+      : selectedAcpModel || effectiveRoleDefaultModel || DEFAULT_ACP_MODEL;
+    if (!isUnconfigured && effectiveModelUsed && disabledModelSet.has(effectiveModelUsed)) {
+      effectiveModelUsed = await pickEnabledFallbackModel(db, dsh, disabledModelSet, [
+        dsh.getEffectiveConfig()?.defaultAcpModel,
+        DEFAULT_ACP_MODEL,
+        'antigravity/gemini-4-carbon',
+        'antigravity/gemini-4-hydrogen',
+        'deepseek/deepseek-chat',
+      ]);
+    }
     if (
       !isUnconfigured &&
       targetRoleId === 'chief' &&
       isAutoTierEligible &&
+      !disabledModelSet.has(DEFAULT_ACP_MODEL) &&
       (!effectiveModelUsed || effectiveModelUsed === 'antigravity/gemini-4-hydrogen')
     ) {
       effectiveModelUsed = DEFAULT_ACP_MODEL;
@@ -3807,11 +4170,22 @@ async function dispatchRoleMessagesInRoom({
         selectedAcpModel = DEFAULT_ACP_MODEL;
       }
     }
-    const effectiveThoughtLevel = isUnconfigured
+    let effectiveThoughtLevel = isUnconfigured
       ? ''
       : targetRoleId === 'chief'
         ? 'high'
         : tierPlan.thoughtLevel || 'medium';
+    if (!isUnconfigured && effectiveThoughtLevel && effectiveModelUsed) {
+      const matchedCatalogModel = catalogModels.find((m) => m && m.id === effectiveModelUsed);
+      const supportedEfforts = Array.isArray(matchedCatalogModel?.efforts)
+        ? matchedCatalogModel.efforts.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean)
+        : [];
+      if (supportedEfforts.length > 0 && !supportedEfforts.includes(effectiveThoughtLevel)) {
+        effectiveThoughtLevel = supportedEfforts.includes('medium')
+          ? 'medium'
+          : supportedEfforts[0];
+      }
+    }
     const acpRunId = useLocalAcp ? `acp-${agentMsgId}` : '';
     const acpSessionKey = useLocalAcp
       ? buildAcpSessionKey({
@@ -3824,6 +4198,7 @@ async function dispatchRoleMessagesInRoom({
       : '';
 
     let dshTaskId = '';
+    let initialError = '';
     let initialStatus = isUnconfigured ? 'completed' : 'running';
     let initialContent = isUnconfigured
       ? UNCONFIGURED_AI_GUIDANCE
@@ -3911,7 +4286,8 @@ async function dispatchRoleMessagesInRoom({
         initialStatus = 'queued';
       } catch (err) {
         initialStatus = 'failed';
-        initialContent = `提交 DSH 任务失败：${err?.message || 'unknown error'}`;
+        initialError = String(err?.message || 'unknown error');
+        initialContent = `提交 DSH 任务失败：${initialError}`;
       }
     }
 
@@ -3931,6 +4307,7 @@ async function dispatchRoleMessagesInRoom({
           modelUsed: effectiveModelUsed,
           ...(selectedAcpModel && !useModelGateway ? { acpModel: selectedAcpModel } : {}),
           ...(acpRunId ? { acpRunId, acpSessionKey } : {}),
+          ...(initialError ? { error: initialError } : {}),
           thoughtLevel: effectiveThoughtLevel,
           autoModelSelected,
           tier: tierPlan.tier,
@@ -4000,6 +4377,7 @@ async function dispatchRoleMessagesInRoom({
         existingMessages: [...existingMessages],
         promptContext,
         userContent: effectiveUserContent,
+        replyToSnapshots,
         imageDataUrls,
         selectedModel: effectiveModelUsed,
         thoughtLevel: effectiveThoughtLevel,
@@ -4055,7 +4433,50 @@ async function dispatchRoleMessagesInRoom({
   return { agentMessages, overallInFlightAction, overallAffectedMsgId };
 }
 
-function enrichRoomCounts(db, room) {
+function getRoomUnreadCountMap(db) {
+  const map = new Map();
+  if (!db?.db) return map;
+  const rows = db.db
+    .prepare(`
+      SELECT r.id AS room_id, COUNT(m.id) AS unread_count
+      FROM agent_chat_rooms r
+      LEFT JOIN agent_chat_messages m
+        ON m.room_id = r.id
+        AND m.sender_type = 'agent'
+        AND m.status IN ('completed', 'failed')
+        AND (
+          r.last_read_at = ''
+          OR m.created_at > r.last_read_at
+          OR COALESCE(NULLIF(m.updated_at, ''), m.created_at) > r.last_read_at
+        )
+      GROUP BY r.id
+    `)
+    .all();
+  for (const row of rows) {
+    map.set(row.room_id, Number(row.unread_count || 0));
+  }
+  return map;
+}
+
+function markRoomAsRead(db, roomId) {
+  let lastReadAt = nowIso();
+  const latestMsg = db.db
+    .prepare(`
+      SELECT MAX(COALESCE(NULLIF(updated_at, ''), created_at)) AS max_ts
+      FROM agent_chat_messages
+      WHERE room_id = ? AND sender_type = 'agent' AND status IN ('completed', 'failed')
+    `)
+    .get(roomId);
+  if (latestMsg?.max_ts && String(latestMsg.max_ts) > lastReadAt) {
+    lastReadAt = String(latestMsg.max_ts);
+  }
+  db.db
+    .prepare('UPDATE agent_chat_rooms SET last_read_at = ? WHERE id = ?')
+    .run(lastReadAt, roomId);
+  return lastReadAt;
+}
+
+function enrichRoomCounts(db, room, precomputedUnreadCount = undefined) {
   if (!room || !db?.db) return room;
   const msgCount =
     db.db
@@ -4073,12 +4494,28 @@ function enrichRoomCounts(db, room) {
         "SELECT COUNT(*) AS cnt FROM agent_chat_messages WHERE room_id = ? AND sender_type = 'agent' AND status IN ('approval_required', 'waiting_approval')"
       )
       .get(room.id)?.cnt || 0;
+  let unreadCount = precomputedUnreadCount;
+  if (unreadCount === undefined) {
+    const lastRead = String(room.lastReadAt || '');
+    unreadCount =
+      db.db
+        .prepare(`
+          SELECT COUNT(*) AS cnt
+          FROM agent_chat_messages
+          WHERE room_id = ?
+            AND sender_type = 'agent'
+            AND status IN ('completed', 'failed')
+            AND (? = '' OR created_at > ? OR COALESCE(NULLIF(updated_at, ''), created_at) > ?)
+        `)
+        .get(room.id, lastRead, lastRead, lastRead)?.cnt || 0;
+  }
   return {
     ...room,
     messageCount: msgCount,
     runningCount,
     pendingApprovalCount,
     activeSubagentCount: runningCount + pendingApprovalCount,
+    unreadCount: Number(unreadCount || 0),
   };
 }
 
@@ -6092,15 +6529,18 @@ function extractDshAnswerText(taskObj) {
     if (typeof res.answer === 'string' && res.answer.trim()) return res.answer;
     if (typeof res.summary === 'string' && res.summary.trim()) return res.summary;
     if (typeof res.text === 'string' && res.text.trim()) return res.text;
+    if (typeof res.output === 'string' && res.output.trim()) return res.output;
     if (typeof res.message === 'string' && res.message.trim()) return res.message;
     if (res.result && typeof res.result === 'object') {
-      if (typeof res.result.answer === 'string') return res.result.answer;
-      if (typeof res.result.summary === 'string') return res.result.summary;
-      if (typeof res.result.final_report === 'string') return res.result.final_report;
-      if (typeof res.result.text === 'string') return res.result.text;
+      if (typeof res.result.answer === 'string' && res.result.answer.trim()) return res.result.answer;
+      if (typeof res.result.summary === 'string' && res.result.summary.trim()) return res.result.summary;
+      if (typeof res.result.final_report === 'string' && res.result.final_report.trim()) return res.result.final_report;
+      if (typeof res.result.text === 'string' && res.result.text.trim()) return res.result.text;
+      if (typeof res.result.output === 'string' && res.result.output.trim()) return res.result.output;
     }
-    if (typeof res.error === 'string' && res.error.trim()) return `任务执行异常：${res.error}`;
+    if (typeof res.error === 'string' && res.error.trim()) return `执行失败：${res.error.trim()}`;
   }
+  if (typeof taskObj.output === 'string' && taskObj.output.trim()) return taskObj.output;
   return '';
 }
 
@@ -6120,7 +6560,8 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages) {
         const taskData = await dsh.getTask(msg.dshTaskId);
         if (!taskData || typeof taskData !== 'object') return;
         const nextStatus = String(taskData.status || msg.status || 'running');
-        let nextContent = extractDshAnswerText(taskData) || msg.content;
+        const extractedAnswer = extractDshAnswerText(taskData);
+        let nextContent = extractedAnswer || msg.content;
         let nextTraces = Array.isArray(msg.traces) ? msg.traces : [];
         let nextApproval = msg.approval;
         let nextReviewCard = msg.reviewCard;
@@ -6218,12 +6659,29 @@ async function syncLiveRoomTasks(db, dsh, roomId, messages) {
           }
         }
 
+        const isFailureStatus =
+          nextStatus === 'failed' || nextStatus === 'error' || nextStatus === 'expired';
+        let failureErrDetail = '';
+        if (isFailureStatus) {
+          failureErrDetail = extractDshErrorText(taskData, nextTraces);
+          if (!extractedAnswer || isPlaceholderAgentContent(nextContent)) {
+            nextContent = failureErrDetail
+              ? `执行失败：${failureErrDetail}`
+              : nextStatus === 'expired'
+                ? '执行超时：任务已过期，请切换模型或稍后重试。'
+                : '执行失败：上游模型或执行器返回异常，请检查模型可用性或切换模型后重试。';
+          }
+        }
+
         const extractedLiveUi = extractGenUiFromText(nextContent);
         const liveContent = extractedLiveUi.cleanedContent || nextContent;
         const liveUiBlocks = extractedLiveUi.uiBlocks;
         const curLiveMeta = msg.meta && typeof msg.meta === 'object' ? { ...msg.meta } : {};
         if (liveUiBlocks.length > 0) {
           curLiveMeta.uiBlocks = liveUiBlocks;
+        }
+        if (isFailureStatus) {
+          curLiveMeta.error = failureErrDetail || liveContent;
         }
 
         const ts = nowIso();
@@ -6757,25 +7215,40 @@ function scheduleDemoExecution(
   activeDemoTimers.set(messageId, timer);
 }
 
-async function resolveGatewayChatModel(dsh, preferredModel = '', roleDefaultModel = '') {
-  const cleanPref = String(preferredModel || '').trim();
-  const cleanRole = String(roleDefaultModel || '').trim();
-  const cfgDefault = String(dsh?.getEffectiveConfig?.()?.defaultAcpModel || '').trim();
+async function resolveGatewayChatModel(dsh, preferredModel = '', roleDefaultModel = '', disabledSet = new Set()) {
+  const isDisabled = (id) => Boolean(id && disabledSet && disabledSet.has(id));
+  const cleanPref = isDisabled(String(preferredModel || '').trim()) ? '' : String(preferredModel || '').trim();
+  const cleanRole = isDisabled(String(roleDefaultModel || '').trim()) ? '' : String(roleDefaultModel || '').trim();
+  const rawCfgDefault = String(dsh?.getEffectiveConfig?.()?.defaultAcpModel || '').trim();
+  const cfgDefault = isDisabled(rawCfgDefault) ? '' : rawCfgDefault;
   try {
     const gwInfo = await dsh.listGatewayModels({ forceRefresh: false });
     if (gwInfo?.synced && Array.isArray(gwInfo.models)) {
-      const active = gwInfo.models.filter((m) => m && !m.blocked && m.modelName);
+      const active = gwInfo.models.filter(
+        (m) => m && !m.blocked && m.modelName && !isDisabled(m.modelName) && !isDisabled(m.providerModel)
+      );
       if (active.length > 0) {
         const findMatch = (cand) =>
           cand ? active.find((m) => m.modelName === cand || m.providerModel === cand) : null;
         const matched = findMatch(cleanPref) || findMatch(cleanRole) || findMatch(cfgDefault);
-        return matched ? matched.modelName : active[0].modelName;
+        if (matched) return matched.modelName;
+        const prefFam =
+          extractModelSubfamily(cleanPref) ||
+          extractModelSubfamily(cleanRole) ||
+          extractModelSubfamily(cfgDefault);
+        if (prefFam) {
+          const sameFam = active.find(
+            (m) => extractModelSubfamily(m.modelName) === prefFam || extractModelSubfamily(m.providerModel) === prefFam
+          );
+          if (sameFam) return sameFam.modelName;
+        }
+        return active[0].modelName;
       }
     }
   } catch {
     // Fallback to direct requested model if gateway does not expose /model/info
   }
-  return cleanPref || cleanRole || cfgDefault || DEFAULT_ACP_MODEL;
+  return cleanPref || cleanRole || cfgDefault || (!isDisabled(DEFAULT_ACP_MODEL) ? DEFAULT_ACP_MODEL : rawCfgDefault || DEFAULT_ACP_MODEL);
 }
 
 function scheduleModelGatewayExecution(
@@ -6790,6 +7263,7 @@ function scheduleModelGatewayExecution(
     existingMessages = [],
     promptContext = '',
     userContent = '',
+    replyToSnapshots = [],
     imageDataUrls = [],
     selectedModel = DEFAULT_ACP_MODEL,
     thoughtLevel = 'medium',
@@ -6812,10 +7286,12 @@ function scheduleModelGatewayExecution(
 
       const currentMeta = parseJsonSafe(current.meta_json, {});
       const guidedNotes = Array.isArray(currentMeta?.guided_notes) ? currentMeta.guided_notes : [];
+      const multiQuotePrefix = formatMultiQuoteBlock(replyToSnapshots);
+      const baseUserText = multiQuotePrefix ? `${multiQuotePrefix}\n\n${userContent}` : userContent;
       const effectiveContent =
         guidedNotes.length > 0
-          ? `${userContent}\n（补充上下文：${guidedNotes.map((g) => g.text).join('；')}）`
-          : userContent;
+          ? `${baseUserText}\n（补充上下文：${guidedNotes.map((g) => g.text).join('；')}）`
+          : baseUserText;
 
       // Gather real panel snapshots on demand (skip for casual greetings/chitchat)
       const snapshots = [];
@@ -6915,7 +7391,8 @@ function scheduleModelGatewayExecution(
         finalUserMessage,
       ];
 
-      const targetModel = await resolveGatewayChatModel(dsh, selectedModel, role.defaultModel);
+      const disabledGwSet = new Set(getDisabledModelIds(db));
+      const targetModel = await resolveGatewayChatModel(dsh, selectedModel, role.defaultModel, disabledGwSet);
       const gwRes = await dsh.chatCompletionViaGateway({
         model: targetModel,
         messages: llmMessages,
@@ -7067,6 +7544,7 @@ function scheduleModelGatewayExecution(
               ...latestMeta,
               mode: 'model_gateway',
               executionMode: 'model_gateway',
+              error: String(err?.message || err),
               gatewayError: String(err?.message || err),
             }),
             ts,
@@ -7256,7 +7734,11 @@ function scheduleLocalAcpExecution(
             .run(
               errMsg,
               JSON.stringify(traces),
-              JSON.stringify({ ...currentMeta, localAcpError: String(err?.message || err) }),
+              JSON.stringify({
+                ...currentMeta,
+                error: String(err?.message || err),
+                localAcpError: String(err?.message || err),
+              }),
               ts,
               messageId
             );
@@ -7967,7 +8449,7 @@ const DEMO_USAGE_EXTRA_MODELS = Object.freeze([
     available: false,
     isAcp: false,
     efforts: ['low', 'medium', 'high'],
-    reason: 'Codex 订阅已到期',
+    reason: '订阅已到期（仅保留免费额度）',
   }),
   Object.freeze({
     id: 'deepseek/deepseek-chat',
@@ -8216,11 +8698,12 @@ export function buildProviderQuotas({
   quotaLimitedTasks = [],
   roles = [],
   geminiQuota = null,
+  gptQuota = null,
   deepseekBalance = null,
 } = {}) {
   const familySpecs = [
     { family: 'gemini', name: 'Google Gemini / Antigravity', channel: 'ACP 通道' },
-    { family: 'codex', name: 'OpenAI Codex / GPT', channel: 'LiteLLM 网关' },
+    { family: 'codex', name: 'OpenAI / GPT', channel: 'LiteLLM 网关' },
     { family: 'deepseek', name: 'DeepSeek', channel: 'LiteLLM 网关' },
   ];
 
@@ -8234,7 +8717,7 @@ export function buildProviderQuotas({
     const matchedCatalog = catList.filter((m) => classifyModelFamily(m) === spec.family);
     const availModels = matchedCatalog.filter((m) => m.available !== false);
     const unsyncedModels = matchedCatalog
-      .filter((m) => m.gatewaySynced === false)
+      .filter((m) => m.available !== false && m.gatewaySynced === false)
       .map((m) => m.id);
     const matchedGw = gwModels.filter((m) => classifyModelFamily(m) === spec.family);
     const matchedLocal = localModels.filter((m) => classifyModelFamily(m.model) === spec.family);
@@ -8270,9 +8753,27 @@ export function buildProviderQuotas({
     const cacheHitRate = computeCacheHitRate(cacheReadTokens, cacheEligibleInputTokens, null);
     const failRate = requests > 0 ? failedRequests / requests : 0;
 
+    const hasLiveGptQuota =
+      spec.family === 'codex' &&
+      gptQuota &&
+      (gptQuota.status === 'ready' || gptQuota.status === 'stale') &&
+      ((Array.isArray(gptQuota.windows) && gptQuota.windows.length > 0) ||
+        (Number.isFinite(Number(gptQuota.credits)) && Number(gptQuota.credits) > 0));
+
     let healthStatus = 'disabled';
     let healthLabel = '已停用';
-    if (matchedCatalog.length > 0 && availModels.length === 0) {
+    if (hasLiveGptQuota) {
+      if (matchedQl.length > 0) {
+        healthStatus = 'degraded';
+        healthLabel = '额度受限';
+      } else if (availModels.length > 0) {
+        healthStatus = 'healthy';
+        healthLabel = gptQuota.plan === 'free' ? '运行正常 · 免费额度' : '运行正常';
+      } else {
+        healthStatus = 'healthy';
+        healthLabel = gptQuota.plan === 'free' ? '免费额度可用' : '额度可用';
+      }
+    } else if (matchedCatalog.length > 0 && availModels.length === 0) {
       healthStatus = 'disabled';
       healthLabel = '已停用';
     } else if (matchedQl.length > 0 || (requests > 0 && failRate >= 0.5)) {
@@ -8343,6 +8844,22 @@ export function buildProviderQuotas({
       };
     }
 
+    if (spec.family === 'codex') {
+      return {
+        ...base,
+        gptQuota: gptQuota || {
+          status: 'unavailable',
+          source: 'host12-quota',
+          plan: '',
+          credits: null,
+          unlimited: false,
+          windows: [],
+          fetchedAt: '',
+          error: '',
+        },
+      };
+    }
+
     if (spec.family === 'deepseek') {
       return {
         ...base,
@@ -8382,11 +8899,12 @@ export async function handleAgentChatRoutes(ctx) {
   // 1. GET /api/agent-chat/bootstrap
   if (pathname === '/api/agent-chat/bootstrap' && method === 'GET') {
     const roles = await dsh.fetchRoles({ includeRemote: true });
+    const unreadMap = getRoomUnreadCountMap(db);
     const rooms = db.db
       .prepare(`SELECT * FROM agent_chat_rooms ORDER BY ${ROOMS_ORDER_BY_SQL}`)
       .all()
       .map((row) => {
-        const room = enrichRoomCounts(db, mapRoomRow(row));
+        const room = enrichRoomCounts(db, mapRoomRow(row), unreadMap.get(row.id) || 0);
         const lastMsg = db.db
           .prepare(
             "SELECT content, created_at, sender_name FROM agent_chat_messages WHERE room_id = ? AND sender_type != 'divider' ORDER BY created_at DESC, rowid DESC LIMIT 1"
@@ -8398,6 +8916,10 @@ export async function handleAgentChatRoutes(ctx) {
           lastMessageAt: lastMsg?.created_at || '',
         };
       });
+    const totalUnreadCount = rooms.reduce(
+      (sum, r) => sum + (r.archived ? 0 : Number(r.unreadCount || 0)),
+      0
+    );
 
     let planModels = null;
     let models = [];
@@ -8442,17 +8964,25 @@ export async function handleAgentChatRoutes(ctx) {
       models = await dsh.fetchModels();
     }
 
+    const bootDisabledSet = new Set(publicConfig.disabledModelIds || []);
+    const annotatedBootModels = annotateModelsWithUserToggle(models, bootDisabledSet);
+    const availableBootModels = annotatedBootModels.filter((m) => m && m.available !== false && m.enabled !== false);
+    const enrichedRoles = await enrichRolesWithEffectiveModel(db, dsh, roles, models);
+
     sendJson(res, 200, {
       ok: true,
       config: publicConfig,
       connection,
       aiEngineStatus,
       mode: publicConfig.mode,
-      roles,
+      roles: enrichedRoles,
       rooms,
+      totalUnreadCount,
       assistantRoomId: ASSISTANT_ROOM_ID,
       defaultRoomId: DEFAULT_ROOM_ID,
-      models,
+      models: annotatedBootModels,
+      managedModels: annotatedBootModels,
+      availableModels: availableBootModels,
       planModels,
     });
     return true;
@@ -8630,11 +9160,16 @@ export async function handleAgentChatRoutes(ctx) {
     let gatewayStatus = { status: 'demo', source: 'demo', error: '' };
     let catalog = [];
 
-    const [geminiQuotaRes, deepseekBalRes, gwModelsRes] = await Promise.allSettled([
+    const [geminiQuotaRes, gptQuotaRes, deepseekBalRes, gwModelsRes] = await Promise.allSettled([
       dsh.fetchGeminiOfficialQuota({ force: false }),
+      typeof dsh.fetchGptQuota === 'function' ? dsh.fetchGptQuota({ force: false }) : Promise.resolve(null),
       dsh.fetchDeepSeekBalance({ force: false }),
       dsh.listGatewayModels({ forceRefresh: false }),
     ]);
+    const gptQuota =
+      gptQuotaRes.status === 'fulfilled' && gptQuotaRes.value
+        ? gptQuotaRes.value
+        : { status: 'unavailable', source: 'host12-quota', plan: '', credits: null, unlimited: false, windows: [], fetchedAt: '', error: '' };
     const geminiQuota =
       geminiQuotaRes.status === 'fulfilled'
         ? geminiQuotaRes.value
@@ -8725,7 +9260,9 @@ export async function handleAgentChatRoutes(ctx) {
       }
       gatewayModelIds = [...new Set([...(gatewayModelIds || []), ...fromSynced])];
     }
-    catalog = annotateGatewaySync(catalog, gatewayModelIds);
+    const usageDisabledSet = new Set(publicConfig.disabledModelIds || []);
+    catalog = annotateModelsWithUserToggle(annotateGatewaySync(catalog, gatewayModelIds), usageDisabledSet);
+    const availableUsageModels = catalog.filter((m) => m && m.available !== false && m.enabled !== false);
 
     const { localUsage, quotaLimitedTasks } = aggregateLocalUsage(db, roles, days);
     const providerQuotas = buildProviderQuotas({
@@ -8735,6 +9272,7 @@ export async function handleAgentChatRoutes(ctx) {
       quotaLimitedTasks,
       roles,
       geminiQuota,
+      gptQuota,
       deepseekBalance,
     });
 
@@ -8750,6 +9288,8 @@ export async function handleAgentChatRoutes(ctx) {
       gatewayModels,
       gatewayUsage,
       catalog,
+      managedModels: catalog,
+      availableModels: availableUsageModels,
       localUsage,
       quotaLimitedTasks,
       providerQuotas,
@@ -8763,8 +9303,114 @@ export async function handleAgentChatRoutes(ctx) {
   if (pathname === '/api/agent-chat/models' && method === 'GET') {
     const reqUrl = url || new URL(req.url || pathname, 'http://localhost');
     const forceRefresh = reqUrl.searchParams.get('refresh') === '1';
-    const models = await dsh.fetchModels({ forceRefresh });
-    sendJson(res, 200, { ok: true, models });
+    const rawModels = await dsh.fetchModels({ forceRefresh });
+    const publicConfig = getEnrichedPublicConfig(db, dsh);
+    const disabledSet = new Set(publicConfig.disabledModelIds || []);
+    const models = annotateModelsWithUserToggle(rawModels, disabledSet);
+    const availableModels = models.filter((m) => m && m.available !== false && m.enabled !== false);
+    sendJson(res, 200, {
+      ok: true,
+      models,
+      managedModels: models,
+      availableModels,
+      config: publicConfig,
+    });
+    return true;
+  }
+
+  // 3b-2b. POST /api/agent-chat/models/toggle (enable/disable single or batch models across ACP & Gateway)
+  if (pathname === '/api/agent-chat/models/toggle' && method === 'POST') {
+    const body = await readJsonBody(req);
+    if (typeof body.enabled !== 'boolean') {
+      return sendError(res, 400, 'enabled 必须为布尔值 true 或 false');
+    }
+    const rawTargets = Array.isArray(body.modelIds)
+      ? body.modelIds
+      : body.modelId !== undefined
+        ? [body.modelId]
+        : [];
+    const targets = [...new Set(rawTargets.map((id) => String(id ?? '').trim()).filter(Boolean))];
+    if (targets.length === 0) {
+      return sendError(res, 400, '必须提供 modelId 或非空 modelIds 数组');
+    }
+    const invalidTarget = targets.find((id) => !ACP_MODEL_ID_RE.test(id));
+    if (invalidTarget) {
+      return sendError(res, 400, `无效的模型 ID：${invalidTarget}`);
+    }
+
+    const baseCatalog = await dsh.fetchModels({ forceRefresh: false });
+    const seenIds = new Set(baseCatalog.map((m) => m.id));
+    const catalog = dsh.isLiveReady()
+      ? baseCatalog
+      : [
+          ...baseCatalog,
+          ...DEMO_USAGE_EXTRA_MODELS.filter((m) => !seenIds.has(m.id)).map((m) => ({ ...m })),
+        ];
+
+    const prevIds = getDisabledModelIds(db);
+    const prevSet = new Set(prevIds);
+    const nextSet = new Set(prevIds);
+
+    if (body.enabled === false) {
+      for (const id of targets) nextSet.add(id);
+      const availCatalogIds = catalog
+        .filter((m) => m && m.id && m.available !== false)
+        .map((m) => m.id);
+      if (availCatalogIds.length > 0 && availCatalogIds.every((id) => nextSet.has(id))) {
+        return sendError(res, 409, '至少需要保留 1 个已启用的可用模型');
+      }
+    } else {
+      for (const id of targets) nextSet.delete(id);
+    }
+
+    let changedCount = 0;
+    for (const id of targets) {
+      if (prevSet.has(id) !== nextSet.has(id)) {
+        changedCount += 1;
+      }
+    }
+
+    const disabledModelIds = saveDisabledModelIds(db, [...nextSet]);
+
+    // Auto-fallback defaultAcpModel if it was just disabled
+    let defaultModelFallback = '';
+    if (body.enabled === false) {
+      const currentDefault = String(dsh.getEffectiveConfig()?.defaultAcpModel || '').trim();
+      if (currentDefault && nextSet.has(currentDefault)) {
+        const fallback = catalog.find(
+          (m) => m && m.id && m.available !== false && !nextSet.has(m.id)
+        );
+        if (fallback?.id) {
+          upsertConfigKey(db, 'default_acp_model', fallback.id);
+          defaultModelFallback = fallback.id;
+        }
+      }
+    }
+
+    db.addAudit({
+      actor,
+      module: 'agent_chat',
+      action: 'toggle_models',
+      target: targets.slice(0, 6).join(','),
+      detail: `Set enabled=${body.enabled} for ${targets.length} model(s), changed=${changedCount}${defaultModelFallback ? `, defaultFallback=${defaultModelFallback}` : ''}`,
+    });
+
+    const updatedConfig = getEnrichedPublicConfig(db, dsh);
+    const managedModels = annotateModelsWithUserToggle(catalog, nextSet);
+    const availableModels = managedModels.filter((m) => m && m.available !== false && m.enabled !== false);
+
+    sendJson(res, 200, {
+      ok: true,
+      enabled: body.enabled,
+      disabledModelIds,
+      changedCount,
+      ...(defaultModelFallback
+        ? { defaultModelFallback, message: `原默认模型已停用，已自动切换为 ${defaultModelFallback}` }
+        : {}),
+      managedModels,
+      availableModels,
+      config: updatedConfig,
+    });
     return true;
   }
 
@@ -8821,7 +9467,8 @@ export async function handleAgentChatRoutes(ctx) {
       const unavailableNames = [modelId, affectedModelName, postMatched?.modelName].filter(Boolean);
       fallbackUnavailableModelBindings(db, catalog, unavailableNames);
     }
-    const roles = await dsh.fetchRoles({ includeRemote: true });
+    const rawRolesAfterBlock = await dsh.fetchRoles({ includeRemote: true });
+    const roles = await enrichRolesWithEffectiveModel(db, dsh, rawRolesAfterBlock, catalog);
     db.addAudit({
       actor,
       module: 'agent_chat',
@@ -8864,7 +9511,8 @@ export async function handleAgentChatRoutes(ctx) {
       const result = await dsh.deleteGatewayModel(modelId);
       const catalog = await dsh.fetchModels({ forceRefresh: true });
       fallbackUnavailableModelBindings(db, catalog, [modelId, deletedModelName].filter(Boolean));
-      const roles = await dsh.fetchRoles({ includeRemote: true });
+      const rawRolesAfterDel = await dsh.fetchRoles({ includeRemote: true });
+      const roles = await enrichRolesWithEffectiveModel(db, dsh, rawRolesAfterDel, catalog);
       db.addAudit({
         actor,
         module: 'agent_chat',
@@ -8953,14 +9601,23 @@ export async function handleAgentChatRoutes(ctx) {
         return sendError(res, 404, `角色 ${roleId} 不存在`);
       }
       const ts = nowIso();
+      const boundAutoModelInt =
+        body.autoModel !== undefined
+          ? parseBool(body.autoModel, true)
+            ? 1
+            : 0
+          : cleanModel
+            ? 0
+            : 1;
       db.db
         .prepare(`
           INSERT INTO agent_chat_role_prefs (
             role_id, name, desc, definition, avatar, color, keywords_json,
-            default_model, enabled, is_custom, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            default_model, auto_model, enabled, is_custom, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(role_id) DO UPDATE SET
             default_model = excluded.default_model,
+            auto_model = excluded.auto_model,
             updated_at = excluded.updated_at
         `)
         .run(
@@ -8972,6 +9629,7 @@ export async function handleAgentChatRoutes(ctx) {
           existing.color || '#64748b',
           JSON.stringify(Array.isArray(existing.keywords) ? existing.keywords : []),
           cleanModel,
+          boundAutoModelInt,
           existing.enabled !== false ? 1 : 0,
           existing.builtin ? 0 : 1,
           ts
@@ -8994,7 +9652,8 @@ export async function handleAgentChatRoutes(ctx) {
       });
     }
 
-    const updatedRoles = await dsh.fetchRoles({ includeRemote: true });
+    const rawUpdatedRoles = await dsh.fetchRoles({ includeRemote: true });
+    const updatedRoles = await enrichRolesWithEffectiveModel(db, dsh, rawUpdatedRoles);
     sendJson(res, 200, {
       ok: true,
       model: cleanModel,
@@ -9041,7 +9700,8 @@ export async function handleAgentChatRoutes(ctx) {
   // 4. GET /api/agent-chat/roles & POST /api/agent-chat/roles
   if (pathname === '/api/agent-chat/roles') {
     if (method === 'GET') {
-      const roles = await dsh.fetchRoles({ includeRemote: true });
+      const rawRoles = await dsh.fetchRoles({ includeRemote: true });
+      const roles = await enrichRolesWithEffectiveModel(db, dsh, rawRoles);
       sendJson(res, 200, { ok: true, roles });
       return true;
     }
@@ -9084,12 +9744,20 @@ export async function handleAgentChatRoutes(ctx) {
       }
 
       const ts = nowIso();
+      const createAutoModelInt =
+        body.autoModel !== undefined
+          ? parseBool(body.autoModel, true)
+            ? 1
+            : 0
+          : defaultModel
+            ? 0
+            : 1;
       db.db
         .prepare(`
           INSERT INTO agent_chat_role_prefs (
             role_id, name, desc, definition, avatar, color, keywords_json,
-            default_model, enabled, is_custom, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+            default_model, auto_model, enabled, is_custom, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
           ON CONFLICT(role_id) DO UPDATE SET
             name = excluded.name,
             desc = excluded.desc,
@@ -9098,6 +9766,7 @@ export async function handleAgentChatRoutes(ctx) {
             color = excluded.color,
             keywords_json = excluded.keywords_json,
             default_model = excluded.default_model,
+            auto_model = excluded.auto_model,
             enabled = excluded.enabled,
             updated_at = excluded.updated_at
         `)
@@ -9110,6 +9779,7 @@ export async function handleAgentChatRoutes(ctx) {
           color,
           JSON.stringify(keywords),
           defaultModel,
+          createAutoModelInt,
           enabled ? 1 : 0,
           ts
         );
@@ -9142,16 +9812,17 @@ export async function handleAgentChatRoutes(ctx) {
         detail: `Created role ${name} (remoteSynced=${remoteSynced})`,
       });
 
-      const roles = await dsh.fetchRoles({ includeRemote: true });
+      const rawCreatedRoles = await dsh.fetchRoles({ includeRemote: true });
+      const roles = await enrichRolesWithEffectiveModel(db, dsh, rawCreatedRoles);
       const role = roles.find((r) => r.id === roleId);
       sendJson(res, 201, { ok: true, role, remoteSynced });
       return true;
     }
   }
 
-  // 5. PUT /api/agent-chat/roles/:id
+  // 5. PUT / PATCH /api/agent-chat/roles/:id
   const roleMatch = pathname.match(/^\/api\/agent-chat\/roles\/([^/]+)$/);
-  if (roleMatch && method === 'PUT') {
+  if (roleMatch && (method === 'PUT' || method === 'PATCH')) {
     const roleId = safeDecodeURIComponent(roleMatch[1]).trim();
     if (!SAFE_ID_RE.test(roleId)) {
       return sendError(res, 400, '无效的角色 ID');
@@ -9191,14 +9862,28 @@ export async function handleAgentChatRoutes(ctx) {
         ? (String(rawModelInput).trim() === 'dsh-auto' ? '' : String(rawModelInput).trim().slice(0, 80))
         : existing.defaultModel || '';
     const enabled = body.enabled !== undefined ? parseBool(body.enabled, true) : existing.enabled !== false;
+    const nextAutoModelInt =
+      body.autoModel !== undefined
+        ? parseBool(body.autoModel, true)
+          ? 1
+          : 0
+        : rawModelInput !== undefined
+          ? defaultModel
+            ? 0
+            : 1
+          : existing.autoModel === false
+            ? 0
+            : existing.autoModel === true
+              ? 1
+              : null;
 
     const ts = nowIso();
     db.db
       .prepare(`
         INSERT INTO agent_chat_role_prefs (
           role_id, name, desc, definition, avatar, color, keywords_json,
-          default_model, enabled, is_custom, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          default_model, auto_model, enabled, is_custom, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(role_id) DO UPDATE SET
           name = excluded.name,
           desc = excluded.desc,
@@ -9207,6 +9892,7 @@ export async function handleAgentChatRoutes(ctx) {
           color = excluded.color,
           keywords_json = excluded.keywords_json,
           default_model = excluded.default_model,
+          auto_model = excluded.auto_model,
           enabled = excluded.enabled,
           updated_at = excluded.updated_at
       `)
@@ -9219,6 +9905,7 @@ export async function handleAgentChatRoutes(ctx) {
         color,
         JSON.stringify(keywords),
         defaultModel,
+        nextAutoModelInt,
         enabled ? 1 : 0,
         existing.builtin ? 0 : 1,
         ts
@@ -9252,7 +9939,8 @@ export async function handleAgentChatRoutes(ctx) {
       detail: `Updated role ${name} (enabled=${enabled}, keywords=${keywords.length})`,
     });
 
-    const roles = await dsh.fetchRoles({ includeRemote: true });
+    const rawUpdatedRolesById = await dsh.fetchRoles({ includeRemote: true });
+    const roles = await enrichRolesWithEffectiveModel(db, dsh, rawUpdatedRolesById);
     const role = roles.find((r) => r.id === roleId);
     sendJson(res, 200, { ok: true, role, remoteSynced });
     return true;
@@ -9409,11 +10097,12 @@ export async function handleAgentChatRoutes(ctx) {
   // 6. GET /api/agent-chat/rooms & POST /api/agent-chat/rooms
   if (pathname === '/api/agent-chat/rooms') {
     if (method === 'GET') {
+      const unreadMap = getRoomUnreadCountMap(db);
       const rooms = db.db
         .prepare(`SELECT * FROM agent_chat_rooms ORDER BY ${ROOMS_ORDER_BY_SQL}`)
         .all()
         .map((row) => {
-          const room = enrichRoomCounts(db, mapRoomRow(row));
+          const room = enrichRoomCounts(db, mapRoomRow(row), unreadMap.get(row.id) || 0);
           const lastMsg = db.db
             .prepare("SELECT content, created_at, sender_name FROM agent_chat_messages WHERE room_id = ? AND sender_type != 'divider' ORDER BY created_at DESC, rowid DESC LIMIT 1")
             .get(room.id);
@@ -9423,7 +10112,11 @@ export async function handleAgentChatRoutes(ctx) {
             lastMessageAt: lastMsg?.created_at || '',
           };
         });
-      sendJson(res, 200, { ok: true, rooms });
+      const totalUnreadCount = rooms.reduce(
+        (sum, r) => sum + (r.archived ? 0 : Number(r.unreadCount || 0)),
+        0
+      );
+      sendJson(res, 200, { ok: true, rooms, totalUnreadCount });
       return true;
     }
 
@@ -9471,8 +10164,8 @@ export async function handleAgentChatRoutes(ctx) {
             auto_egm_review, team_mode, context_budget_tokens, continuous_window_sec,
             idle_split_minutes, last_active_role_id, last_user_msg_at, divider_msg_id,
             dsh_conversation_id, pinned, kind, origin, parent_room_id, spawned_by_msg_id,
-            archived, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, 'channel', 'manual', '', '', 0, ?, ?)
+            archived, last_read_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, 'channel', 'manual', '', '', 0, ?, ?, ?)
         `)
         .run(
           id,
@@ -9488,6 +10181,7 @@ export async function handleAgentChatRoutes(ctx) {
           defaultRoleId,
           `conv-${id}`,
           pinned ? 1 : 0,
+          ts,
           ts,
           ts
         );
@@ -9545,8 +10239,8 @@ export async function handleAgentChatRoutes(ctx) {
           auto_egm_review, team_mode, context_budget_tokens, continuous_window_sec,
           idle_split_minutes, last_active_role_id, last_user_msg_at, divider_msg_id,
           dsh_conversation_id, pinned, kind, origin, parent_room_id, spawned_by_msg_id,
-          archived, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, '', '', ?, 0, 'dm', 'direct', '', '', 0, ?, ?)
+          archived, last_read_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, '', '', ?, 0, 'dm', 'direct', '', '', 0, ?, ?, ?)
       `)
       .run(
         dmId,
@@ -9559,6 +10253,7 @@ export async function handleAgentChatRoutes(ctx) {
         clampInt(eff.idleSplitMinutes, 30, 1, 1440),
         roleId,
         `conv-${dmId}`,
+        ts,
         ts,
         ts
       );
@@ -9758,6 +10453,19 @@ export async function handleAgentChatRoutes(ctx) {
     }
   }
 
+  // 7b. POST /api/agent-chat/rooms/:id/read (mark room read)
+  const roomReadMatch = pathname.match(/^\/api\/agent-chat\/rooms\/([^/]+)\/read$/);
+  if (roomReadMatch && method === 'POST') {
+    const roomId = safeDecodeURIComponent(roomReadMatch[1]).trim();
+    const room = getRoomById(db, roomId);
+    if (!room) {
+      return sendError(res, 404, `房间 ${roomId} 不存在`);
+    }
+    const lastReadAt = markRoomAsRead(db, roomId);
+    sendJson(res, 200, { ok: true, roomId, lastReadAt, unreadCount: 0 });
+    return true;
+  }
+
   // 8. GET / POST /api/agent-chat/rooms/:id/messages
   const roomMsgsMatch = pathname.match(/^\/api\/agent-chat\/rooms\/([^/]+)\/messages$/);
   if (roomMsgsMatch) {
@@ -9779,6 +10487,9 @@ export async function handleAgentChatRoutes(ctx) {
             await syncLiveRoomTasks(db, dsh, spRoomId, getRoomMessages(db, spRoomId));
           }
         }
+      }
+      if (parseBool(url?.searchParams?.get('markRead'), false)) {
+        markRoomAsRead(db, roomId);
       }
       messages = enrichMessagesWithSpawnedChannels(db, getRoomMessages(db, roomId));
       const refreshedRoom = getRoomById(db, roomId);
@@ -9868,7 +10579,22 @@ export async function handleAgentChatRoutes(ctx) {
       }
 
       const explicitRoleIds = Array.isArray(body.explicitRoleIds) ? body.explicitRoleIds : [];
-      const replyToMsgId = String(body.replyToMsgId ?? '').trim();
+      const replyToMessageIds = [];
+      const seenReplyToIds = new Set();
+      if (Array.isArray(body.replyToMessageIds)) {
+        for (const rawId of body.replyToMessageIds) {
+          const cleanId = String(rawId ?? '').trim();
+          if (!cleanId || seenReplyToIds.has(cleanId)) continue;
+          seenReplyToIds.add(cleanId);
+          replyToMessageIds.push(cleanId);
+          if (replyToMessageIds.length >= 10) break;
+        }
+      }
+      const singleReplyId = String(body.replyToMessageId ?? body.replyToMsgId ?? '').trim();
+      if (replyToMessageIds.length === 0 && singleReplyId) {
+        replyToMessageIds.push(singleReplyId);
+      }
+      const replyToMsgId = replyToMessageIds[0] || '';
       const teamMode = parseBool(body.teamMode, false);
       const skipAutoDivider = parseBool(body.skipAutoDivider, false);
       const forceNewSubagent = parseBool(body.forceNewSubagent, false);
@@ -9899,10 +10625,28 @@ export async function handleAgentChatRoutes(ctx) {
       const roles = await dsh.fetchRoles({ includeRemote: true });
       const roleById = new Map(roles.map((r) => [r.id, r]));
       const existingMessages = getRoomMessages(db, roomId);
+      const existingMsgById = new Map(existingMessages.map((m) => [m.id, m]));
 
-      if (replyToMsgId && !existingMessages.some((m) => m.id === replyToMsgId)) {
-        return sendError(res, 404, `引用的消息 ${replyToMsgId} 不存在`);
+      for (const qid of replyToMessageIds) {
+        if (!existingMsgById.has(qid)) {
+          return sendError(res, 404, `引用的消息 ${qid} 不存在`);
+        }
       }
+      const replyToSnapshots = replyToMessageIds.map((qid) => {
+        const m = existingMsgById.get(qid);
+        const mRole = m.roleId || '';
+        const senderName =
+          m.senderName ||
+          (m.senderType === 'user' ? '用户' : roleById.get(mRole)?.name || mRole || 'Agent');
+        return {
+          id: m.id,
+          senderType: m.senderType || 'user',
+          roleId: mRole,
+          senderName,
+          snippet: String(m.content || '').replace(/\s+/g, ' ').trim().slice(0, 240),
+        };
+      });
+      const replyToSnapshot = replyToSnapshots[0] || null;
 
       // Step 1: Evaluate automatic context divider
       let dividerMessage = null;
@@ -10004,8 +10748,8 @@ export async function handleAgentChatRoutes(ctx) {
                 auto_egm_review, team_mode, context_budget_tokens, continuous_window_sec,
                 idle_split_minutes, last_active_role_id, last_user_msg_at, divider_msg_id,
                 dsh_conversation_id, pinned, kind, origin, parent_room_id, spawned_by_msg_id,
-                archived, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, '', ?, 0, 'channel', 'assistant_spawn', ?, ?, 0, ?, ?)
+                archived, last_read_at, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, '', ?, 0, 'channel', 'assistant_spawn', ?, ?, 0, '', ?, ?)
             `)
             .run(
               newChannelId,
@@ -10046,6 +10790,9 @@ export async function handleAgentChatRoutes(ctx) {
               JSON.stringify({
                 routeCode: 'assistant_spawn',
                 spawnedChannelId: newChannelId,
+                ...(replyToMessageIds.length > 0
+                  ? { replyToMessageIds, replyToSnapshots, replyToSnapshot }
+                  : {}),
                 ...(pageContext ? { pageContext } : {}),
               }),
               userTs,
@@ -10326,6 +11073,9 @@ export async function handleAgentChatRoutes(ctx) {
           JSON.stringify({
             routeCode: routing.reason || routing.routeMode,
             ...(autoJoinedRoleIds.length > 0 ? { autoJoinedRoleIds } : {}),
+            ...(replyToMessageIds.length > 0
+              ? { replyToMessageIds, replyToSnapshots, replyToSnapshot }
+              : {}),
             ...(pageContext ? { pageContext } : {}),
             ...(attachmentsMeta.length > 0 ? { attachments: attachmentsMeta } : {}),
           }),
@@ -10397,6 +11147,8 @@ export async function handleAgentChatRoutes(ctx) {
           rawInFlightPolicy,
           forceNewSubagent,
           replyToMsgId,
+          replyToMessageIds,
+          replyToSnapshots,
           currentDividerId,
           pageContext,
           activePageSnapshot,
@@ -10423,6 +11175,8 @@ export async function handleAgentChatRoutes(ctx) {
         messages: finalMessages,
         roles,
         currentQuery: content,
+        replyToMsgId,
+        replyToMessageIds,
         pageContext,
         pageSnapshotText: activePageSnapshot?.summaryText || '',
         nowMs,

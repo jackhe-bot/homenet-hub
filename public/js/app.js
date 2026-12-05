@@ -5,8 +5,8 @@
  * Theme Manager, Spotlight & View Lifecycle
  */
 
-import { installUnifiedSelects } from './unified-select.js?v=20261205v7';
-import { apiDelete, apiGet, apiPost } from './api.js?v=20261205v7';
+import { installUnifiedSelects } from './unified-select.js?v=20261205v8';
+import { apiDelete, apiGet, apiPost } from './api.js?v=20261205v8';
 import {
   store,
   ASSISTANT_ROOM_ID,
@@ -20,8 +20,8 @@ import {
   safeSetStorage,
   refreshAuth,
   refreshOverview,
-} from './state.js?v=20261205v7';
-import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v7';
+} from './state.js?v=20261205v8';
+import { extractNextParam, parseNextTarget } from './hub-linkage.js?v=20261205v8';
 import {
   esc,
   toast,
@@ -30,8 +30,8 @@ import {
   closeModal,
   hideRichTooltip,
   skeletonCardsHtml,
-} from './components.js?v=20261205v7';
-import { renderAuthView } from './views/auth.js?v=20261205v7';
+} from './components.js?v=20261205v8';
+import { renderAuthView } from './views/auth.js?v=20261205v8';
 import {
   renderRoleAvatar,
   bindAvatarImageFallback,
@@ -45,8 +45,8 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261205v7';
-import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v7';
+} from './views/agent-chat.js?v=20261205v8';
+import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v8';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
 const GROUP_COLLAPSE_KEY = 'homenet.navGroupCollapsed';
@@ -99,7 +99,7 @@ const SPARKLE_HERO_SVG = `<svg class="ac-ico chat-hero-sparkle" width="14" heigh
 
 const HOME_NAV_ITEM = {
   id: 'home',
-  groupTitle: 'Work · 主面板',
+  groupTitle: 'Panel · 主面板',
   label: '首页',
   desc: '常用服务快捷入口、PVE 虚拟机实时监控与全网健康摘要',
   icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>`,
@@ -199,35 +199,35 @@ const NAV_GROUPS = [
 const AI_NAV_ITEMS = [
   {
     id: 'agent-chat',
-    groupTitle: '💬 Chat',
+    groupTitle: 'Chat',
     tone: 'blue',
     label: '协同频道',
     desc: '主助理小黑与 #频道',
   },
   {
     id: 'agent-schedules',
-    groupTitle: '💬 Chat',
+    groupTitle: 'Chat',
     tone: 'teal',
     label: '定时任务',
     desc: 'Cron 与 DSH 计划',
   },
   {
     id: 'agent-artifacts',
-    groupTitle: '💬 Chat',
+    groupTitle: 'Chat',
     tone: 'indigo',
     label: '产物管理',
     desc: '统一产物库与外置存储',
   },
   {
     id: 'agent-usage',
-    groupTitle: '💬 Chat',
+    groupTitle: 'Chat',
     tone: 'purple',
     label: '模型与额度',
-    desc: '模型网关与用量统计',
+    desc: '订阅额度与模型管理',
   },
   {
     id: 'agent-settings',
-    groupTitle: '💬 Chat',
+    groupTitle: 'Chat',
     tone: 'amber',
     label: '角色与技能',
     desc: '角色池、Skill 中心、引擎与 MCP',
@@ -254,22 +254,22 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 };
 
 const VIEW_LOADERS = {
-  home: () => import('./views/home.js?v=20261205v7'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261205v7'),
-  'agent-schedules': () => import('./views/agent-schedules.js?v=20261205v7'),
-  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261205v7'),
-  'agent-usage': () => import('./views/agent-usage.js?v=20261205v7'),
-  'agent-settings': () => import('./views/agent-settings.js?v=20261205v7'),
-  homepage: () => import('./views/homepage.js?v=20261205v7'),
-  iconhub: () => import('./views/iconhub.js?v=20261205v7'),
-  notes: () => import('./views/notes.js?v=20261205v7'),
-  ledger: () => import('./views/ledger.js?v=20261205v7'),
-  pve: () => import('./views/pve.js?v=20261205v7'),
-  'vps-sub': () => import('./views/vps-sub.js?v=20261205v7'),
-  mesh: () => import('./views/mesh.js?v=20261205v7'),
-  openlucky: () => import('./views/openlucky.js?v=20261205v7'),
-  logs: () => import('./views/logs.js?v=20261205v7'),
-  settings: () => import('./views/settings.js?v=20261205v7'),
+  home: () => import('./views/home.js?v=20261205v8'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261205v8'),
+  'agent-schedules': () => import('./views/agent-schedules.js?v=20261205v8'),
+  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261205v8'),
+  'agent-usage': () => import('./views/agent-usage.js?v=20261205v8'),
+  'agent-settings': () => import('./views/agent-settings.js?v=20261205v8'),
+  homepage: () => import('./views/homepage.js?v=20261205v8'),
+  iconhub: () => import('./views/iconhub.js?v=20261205v8'),
+  notes: () => import('./views/notes.js?v=20261205v8'),
+  ledger: () => import('./views/ledger.js?v=20261205v8'),
+  pve: () => import('./views/pve.js?v=20261205v8'),
+  'vps-sub': () => import('./views/vps-sub.js?v=20261205v8'),
+  mesh: () => import('./views/mesh.js?v=20261205v8'),
+  openlucky: () => import('./views/openlucky.js?v=20261205v8'),
+  logs: () => import('./views/logs.js?v=20261205v8'),
+  settings: () => import('./views/settings.js?v=20261205v8'),
 };
 
 function readCollapsedGroups() {
@@ -443,9 +443,15 @@ function renderSidebarChannelRowHtml(room, state, spawned = false) {
     `;
   }
 
+  const unreadCount = isActive ? 0 : Math.max(0, Number(room.unreadCount || 0));
+  const unreadBadgeHtml =
+    unreadCount > 0
+      ? `<span class="chat-sb-unread mono" title="${unreadCount} 条未读消息">${esc(formatUnreadBadge(unreadCount))}</span>`
+      : '';
+
   return `
     <div
-      class="sidebar-channel-row ${isActive ? 'active' : ''} ${spawned ? 'is-spawned' : ''} ${room.archived ? 'is-archived' : ''}"
+      class="sidebar-channel-row ${isActive ? 'active' : ''} ${spawned ? 'is-spawned' : ''} ${room.archived ? 'is-archived' : ''} ${unreadCount > 0 ? 'has-unread' : ''}"
       data-channel-row="${esc(room.id)}"
     >
       <button
@@ -461,11 +467,13 @@ function renderSidebarChannelRowHtml(room, state, spawned = false) {
         <span class="ch-name" data-sidebar-ch-dbl="${esc(room.id)}" data-cur-name="${esc(room.name || '')}">${esc(room.name || '未命名频道')}</span>
         ${room.pinned ? `<span class="ch-pin-mark" title="已置顶">${PIN_ICO_SVG}</span>` : ''}
         ${
-          runningCount > 0
-            ? `<span class="ch-live-pill" title="${runningCount} 个角色运行中"><span class="space-pulse-dot"></span><span>${runningCount}</span></span>`
-            : pendingCount > 0
-              ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
-              : ''
+          unreadBadgeHtml
+            ? unreadBadgeHtml
+            : runningCount > 0
+              ? `<span class="ch-live-pill" title="${runningCount} 个角色运行中"><span class="space-pulse-dot"></span><span>${runningCount}</span></span>`
+              : pendingCount > 0
+                ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
+                : ''
         }
       </button>
       <button
@@ -505,17 +513,37 @@ function resolveDmRoleForRoom(room, state = store.get()) {
   };
 }
 
+function formatUnreadBadge(count) {
+  const n = Math.max(0, Math.floor(Number(count || 0)));
+  if (n <= 0) return '';
+  return n > 99 ? '99+' : String(n);
+}
+
+function computeTotalUnreadCount(rooms = [], state = store.get()) {
+  const isChatVisible =
+    state.currentView === 'agent-chat' && document.visibilityState === 'visible';
+  const activeId = state.activeChannelId || ASSISTANT_ROOM_ID;
+  let total = 0;
+  for (const r of Array.isArray(rooms) ? rooms : []) {
+    if (!r || r.archived) continue;
+    if (isChatVisible && r.id === activeId) continue;
+    total += Math.max(0, Number(r.unreadCount || 0));
+  }
+  return total;
+}
+
 function renderSidebarDmRowHtml(room, state) {
   const isChatView = state.currentView === 'agent-chat';
   const isActive = isChatView && state.activeChannelId === room.id;
   const runningCount = Number(room.runningCount || 0);
   const pendingCount = Number(room.pendingApprovalCount || 0);
+  const unreadCount = isActive ? 0 : Math.max(0, Number(room.unreadCount || 0));
   const dmRole = resolveDmRoleForRoom(room, state);
   const dispName = dmRole?.name || room.name || '私聊角色';
 
   return `
     <div
-      class="sidebar-channel-row sidebar-dm-row ${isActive ? 'active' : ''}"
+      class="sidebar-channel-row sidebar-dm-row ${isActive ? 'active' : ''} ${unreadCount > 0 ? 'has-unread' : ''}"
       data-channel-row="${esc(room.id)}"
     >
       <button
@@ -527,11 +555,13 @@ function renderSidebarDmRowHtml(room, state) {
         <span class="sidebar-dm-av">${renderRoleAvatar(dmRole, 'xs')}</span>
         <span class="ch-name">${esc(dispName)}</span>
         ${
-          runningCount > 0
-            ? `<span class="ch-live-pill" title="运行中"><span class="space-pulse-dot"></span></span>`
-            : pendingCount > 0
-              ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
-              : ''
+          unreadCount > 0
+            ? `<span class="chat-sb-unread mono" title="${unreadCount} 条未读消息">${esc(formatUnreadBadge(unreadCount))}</span>`
+            : runningCount > 0
+              ? `<span class="ch-live-pill" title="运行中"><span class="space-pulse-dot"></span></span>`
+              : pendingCount > 0
+                ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
+                : ''
         }
       </button>
       <button
@@ -608,11 +638,12 @@ function renderSidebarRoleDmRowHtml(role, dmRoom, state) {
   const isActive = isChatView && state.activeChannelId === expectedDmId;
   const runningCount = Number(dmRoom?.runningCount || 0);
   const pendingCount = Number(dmRoom?.pendingApprovalCount || 0);
+  const unreadCount = isActive ? 0 : Math.max(0, Number(dmRoom?.unreadCount || 0));
   const dispName = role.name || role.id;
 
   return `
     <div
-      class="sidebar-channel-row sidebar-dm-row sidebar-dm-role-row ${isActive ? 'active' : ''}"
+      class="sidebar-channel-row sidebar-dm-row sidebar-dm-role-row ${isActive ? 'active' : ''} ${unreadCount > 0 ? 'has-unread' : ''}"
       data-dm-role-row="${esc(role.id)}"
     >
       <button
@@ -624,11 +655,13 @@ function renderSidebarRoleDmRowHtml(role, dmRoom, state) {
         <span class="sidebar-dm-role-av">${renderRoleAvatar(role, 'xs')}</span>
         <span class="ch-name">${esc(dispName)}</span>
         ${
-          runningCount > 0
-            ? `<span class="ch-live-pill" title="运行中"><span class="space-pulse-dot"></span></span>`
-            : pendingCount > 0
-              ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
-              : ''
+          unreadCount > 0
+            ? `<span class="chat-sb-unread mono" title="${unreadCount} 条未读消息">${esc(formatUnreadBadge(unreadCount))}</span>`
+            : runningCount > 0
+              ? `<span class="ch-live-pill" title="运行中"><span class="space-pulse-dot"></span></span>`
+              : pendingCount > 0
+                ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
+                : ''
         }
       </button>
     </div>
@@ -850,27 +883,20 @@ function openDisbandChannelConfirmModal(roomId, roomName) {
           await apiDelete(`/api/agent-chat/rooms/${encodeURIComponent(roomId)}`);
           const curState = store.get();
           const nextRooms = getEffectiveChannelsList(curState).filter((r) => r.id !== roomId);
-          const needSwitch = curState.activeChannelId === roomId;
           const fallbackId = nextRooms.find((r) => isAssistantRoom(r))?.id || ASSISTANT_ROOM_ID;
           store.set({
             channelsList: nextRooms,
-            ...(needSwitch ? { activeChannelId: fallbackId } : {}),
+            activeChannelId: fallbackId,
           });
           window.dispatchEvent(
             new CustomEvent('homenet:channels-sync', {
               detail: { rooms: nextRooms, deletedRoomId: roomId, source: 'shell' },
             })
           );
-          if (needSwitch && curState.currentView === 'agent-chat') {
-            window.dispatchEvent(
-              new CustomEvent('homenet:select-channel', {
-                detail: { roomId: fallbackId, focusComposer: false },
-              })
-            );
-          }
           refreshSidebarChannelsDom();
           closeModal();
           toast(`已解散频道 #${roomName}（历史产物已保留）`, 'info');
+          handleSelectChannelFromShell(fallbackId, { focusComposer: false });
         } catch (err) {
           confirmBtn.disabled = false;
           confirmBtn.textContent = '确认解散';
@@ -894,14 +920,26 @@ function handleSelectChannelFromShell(roomId, { focusComposer = false, jumpMsgId
     closeAssistantDrawer();
   }
 
+  // Optimistically clear unread badge on selected room immediately
+  const existingRooms = getEffectiveChannelsList(cur);
+  const targetRoom = existingRooms.find((r) => r.id === roomId);
+  const clearedRooms =
+    targetRoom && Number(targetRoom.unreadCount || 0) > 0
+      ? existingRooms.map((r) => (r.id === roomId ? { ...r, unreadCount: 0 } : r))
+      : null;
+
   if (cur.currentView === 'agent-chat') {
-    store.set({ activeChannelId: roomId });
+    store.set({
+      activeChannelId: roomId,
+      ...(clearedRooms ? { channelsList: clearedRooms } : {}),
+    });
     window.dispatchEvent(
       new CustomEvent('homenet:select-channel', {
         detail: { roomId, focusComposer, jumpMsgId },
       })
     );
   } else {
+    if (clearedRooms) store.set({ channelsList: clearedRooms });
     store.navigate('agent-chat', { roomId, focusComposer, jumpMsgId });
   }
 }
@@ -2004,7 +2042,7 @@ function toggleAssistantDrawer() {
 async function openSettings(options = {}) {
   if (!store.get().authenticated) return;
   try {
-    settingsModPromise = settingsModPromise || import('./views/settings.js?v=20261205v7');
+    settingsModPromise = settingsModPromise || import('./views/settings.js?v=20261205v8');
     const mod = await settingsModPromise;
     if (typeof mod.openSettingsModal === 'function') {
       mod.openSettingsModal(buildViewCtx(), options);
@@ -2080,29 +2118,29 @@ function openCommandPalette() {
     {
       id: 'act:assistant-main',
       title: '前往 ✦ 主助理 · 小黑',
-      sub: '打开 Chat 主助理 1v1 会话（与 Work 右侧悬浮栏互通）',
-      tag: '💬 CHAT',
+      sub: '打开 Chat 主助理 1v1 会话（与 Panel 右侧悬浮栏互通）',
+      tag: 'Chat',
       run: () => handleSelectChannelFromShell(ASSISTANT_ROOM_ID, { focusComposer: true }),
     },
     {
       id: 'act:assistant-drawer',
       title: '唤醒 / 聚焦 AI 助理 · 小黑 (Ctrl+J)',
-      sub: '在 Work 页面滑出右侧悬浮助理边栏，或在 Chat 页面聚焦主助理',
+      sub: '在 Panel 页面滑出右侧悬浮助理边栏，或在 Chat 页面聚焦主助理',
       tag: 'Ctrl J',
       run: () => toggleAssistantDrawer(),
     },
     {
       id: 'act:switch-chat',
-      title: '切换至 💬 Chat 协同模块',
+      title: '切换至 Chat 协同模块',
       sub: '进入主助理小黑、#频道 多角色工作空间与定时任务',
-      tag: 'MODE',
+      tag: 'Chat',
       run: () => switchTopbarMode('chat'),
     },
     {
       id: 'act:switch-work',
-      title: '切换至 🖥 Work 控制平面',
+      title: '切换至 Panel 控制平面',
       sub: '返回基础设施监控、门户、个人空间、网络与安全业务页',
-      tag: 'MODE',
+      tag: 'Panel',
       run: () => switchTopbarMode('work'),
     },
     ...channelActions,
@@ -2110,21 +2148,21 @@ function openCommandPalette() {
       id: `nav:${item.id}`,
       title: `前往 ${item.label}`,
       sub: item.desc,
-      tag: item.groupTitle || 'VIEW',
+      tag: item.groupTitle || 'Panel',
       run: () => store.navigate(item.id),
     })),
     {
       id: 'act:dsh-settings',
       title: '配置 12 号机 DSH 连接与罗小黑角色池',
       sub: '前往角色池与 MCP 管理 DSH Token、LiteLLM 密钥与 19 款栖序罗小黑角色外观',
-      tag: '💬 CHAT',
+      tag: 'Chat',
       run: () => store.navigate('agent-settings', { section: 'dsh' }),
     },
     {
       id: 'act:mcp-settings',
       title: '打开 HomeNet MCP 42 工具授权与在线调试台',
       sub: '管理分级授权令牌、12 号机 DSH 一键接入向导与 42 项全站工具在线试跑',
-      tag: '💬 CHAT',
+      tag: 'Chat',
       run: () => store.navigate('agent-settings', { section: 'mcp' }),
     },
     {
@@ -2184,7 +2222,7 @@ function openCommandPalette() {
     },
   ];
 
-  let selectedIdx = 0;
+  let selectedIdx = -1;
   let filtered = actions;
 
   host.innerHTML = `
@@ -2192,7 +2230,7 @@ function openCommandPalette() {
       <div class="cmd-box" role="dialog" aria-modal="true" aria-label="Spotlight 快捷命令">
         <div class="cmd-input-row">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input id="cmdSearchInput" type="text" placeholder="搜索 #频道、Work 页面或快捷操作…" aria-label="搜索模块、频道或快捷操作" autocomplete="off" />
+          <input id="cmdSearchInput" type="text" placeholder="搜索 #频道、Panel 页面或快捷操作…" aria-label="搜索模块、频道或快捷操作" autocomplete="off" />
           <span class="kbd">ESC</span>
         </div>
         <div class="cmd-list" id="cmdList"></div>
@@ -2226,6 +2264,15 @@ function openCommandPalette() {
       .join('');
 
     listEl.querySelectorAll('[data-cmd-idx]').forEach((btn) => {
+      btn.addEventListener('mouseenter', () => {
+        const idx = Number(btn.getAttribute('data-cmd-idx'));
+        if (idx !== selectedIdx) {
+          selectedIdx = idx;
+          listEl.querySelectorAll('[data-cmd-idx]').forEach((el, i) => {
+            el.classList.toggle('selected', i === selectedIdx);
+          });
+        }
+      });
       btn.addEventListener('click', () => {
         const idx = Number(btn.getAttribute('data-cmd-idx'));
         const item = filtered[idx];
@@ -2245,7 +2292,7 @@ function openCommandPalette() {
             a.tag.toLowerCase().includes(q)
         )
       : actions;
-    selectedIdx = 0;
+    selectedIdx = -1;
     renderList();
   });
 
@@ -2254,15 +2301,22 @@ function openCommandPalette() {
       closeCommandPalette();
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      selectedIdx = (selectedIdx + 1) % Math.max(1, filtered.length);
+      if (!filtered.length) return;
+      selectedIdx = selectedIdx < 0 ? 0 : (selectedIdx + 1) % filtered.length;
       renderList();
+      listEl.querySelector(`[data-cmd-idx="${selectedIdx}"]`)?.scrollIntoView({ block: 'nearest' });
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      selectedIdx = (selectedIdx - 1 + Math.max(1, filtered.length)) % Math.max(1, filtered.length);
+      if (!filtered.length) return;
+      selectedIdx = selectedIdx <= 0 ? filtered.length - 1 : selectedIdx - 1;
       renderList();
+      listEl.querySelector(`[data-cmd-idx="${selectedIdx}"]`)?.scrollIntoView({ block: 'nearest' });
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      const item = filtered[selectedIdx];
+      const q = (input?.value || '').trim();
+      const targetIdx = selectedIdx >= 0 ? selectedIdx : q ? 0 : -1;
+      if (targetIdx < 0) return;
+      const item = filtered[targetIdx];
       closeCommandPalette();
       item?.run();
     }
@@ -2330,20 +2384,20 @@ function resolveTopbarMeta(state) {
     const activeRoom = rooms.find((r) => r.id === state.activeChannelId);
     if (!activeRoom || isAssistantRoom(activeRoom)) {
       return {
-        groupTitle: '💬 Chat',
+        groupTitle: 'Chat',
         label: '✦ 主助理 · 小黑',
         desc: '',
       };
     }
     return {
-      groupTitle: isSpawnedChannel(activeRoom) ? '✦ 助理派生' : '💬 频道',
+      groupTitle: isSpawnedChannel(activeRoom) ? '✦ 助理派生' : '频道',
       label: `# ${activeRoom.name}`,
       desc: activeRoom.description || activeRoom.topic || '',
     };
   }
   const activeItem = ALL_NAV_ITEMS.find((i) => i.id === state.currentView) || HOME_NAV_ITEM;
   return {
-    groupTitle: activeItem.groupTitle || (isAiSpace ? '💬 Chat' : 'Work · 主面板'),
+    groupTitle: activeItem.groupTitle || (isAiSpace ? 'Chat' : 'Panel'),
     label: activeItem.label,
     desc: activeItem.desc || '',
   };
@@ -2375,7 +2429,7 @@ function buildShellHtml(state) {
             </span>
             <div class="brand-title-col">
               <span class="brand-name">HOMENET HUB</span>
-              <span class="brand-sub" id="sidebarBrandSub">${isAiSpace ? 'CHAT · MULTI-AGENT' : 'WORK · CONTROL PLANE'}</span>
+              <span class="brand-sub" id="sidebarBrandSub">${isAiSpace ? 'CHAT · MULTI-AGENT' : 'PANEL · CONTROL PLANE'}</span>
             </div>
           </div>
           <button class="sidebar-collapse-btn" id="btnToggleSidebar" type="button" title="折叠/展开侧边栏" aria-label="折叠侧边栏">
@@ -2447,7 +2501,8 @@ function buildShellHtml(state) {
                   <span class="chat-hero-title">主助理 · 小黑</span>
                 </span>
                 <span class="nav-badge" id="sidebarAssistantBadge" style="display:none;"></span>
-                <span class="chat-hero-cue" aria-hidden="true">${SPARKLE_HERO_SVG}</span>
+                <span class="chat-sb-unread mono" id="sidebarAssistantUnread" style="display:none;"></span>
+                <span class="chat-hero-cue" id="sidebarAssistantCue" aria-hidden="true">${SPARKLE_HERO_SVG}</span>
               </button>
 
               <button
@@ -2484,30 +2539,8 @@ function buildShellHtml(state) {
           </div>
         </nav>
 
-        <!-- Mode-Aware Sidebar Footer -->
-        <div class="sidebar-foot" id="sidebarFoot">
-          <div class="sidebar-foot-pane sidebar-native-links ${isAiSpace ? 'is-hidden' : ''}" data-foot-pane="infra">
-            <a
-              class="sidebar-native-link"
-              href="/native/pve/"
-              target="_blank"
-              rel="noopener noreferrer"
-              title="打开 PVE 原生管理面板 (/native/pve/)"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m5 4 14 16M19 4 5 20"/></svg>
-              <span class="native-link-text">PVE 面板 ↗</span>
-            </a>
-            <a
-              class="sidebar-native-link"
-              href="/native/openlucky/"
-              target="_blank"
-              rel="noopener noreferrer"
-              title="打开 OpenLucky 原生控制台 (/native/openlucky/)"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M2 12h20"/></svg>
-              <span class="native-link-text">OpenLucky ↗</span>
-            </a>
-          </div>
+        <!-- Mode-Aware Sidebar Footer (Hidden in Work mode, 3-Row Dock in Chat mode) -->
+        <div class="sidebar-foot ${!isAiSpace ? 'is-hidden' : ''}" id="sidebarFoot">
 
           <div class="sidebar-foot-pane chat-sb-footer-dock ${!isAiSpace ? 'is-hidden' : ''}" data-foot-pane="ai">
             <button
@@ -2574,6 +2607,7 @@ function buildShellHtml(state) {
               >
                 <span class="topbar-mode-ic" aria-hidden="true">${MODE_CHAT_SVG}</span>
                 <span>Chat</span>
+                <span class="topbar-chat-unread-badge mono" id="topbarChatUnreadBadge" style="display:none;"></span>
                 <span class="topbar-mode-live-badge" id="topbarChatLiveBadge" style="display:none;"></span>
               </button>
               <button
@@ -2583,10 +2617,10 @@ function buildShellHtml(state) {
                 aria-selected="${String(!isAiSpace)}"
                 class="topbar-mode-btn mode-work is-work ${!isAiSpace ? 'active' : ''}"
                 data-mode-switch="work"
-                title="返回 Work 基础设施控制平面"
+                title="返回 Panel 基础设施控制平面"
               >
                 <span class="topbar-mode-ic" aria-hidden="true">${MODE_WORK_SVG}</span>
-                <span>Work</span>
+                <span>Panel</span>
               </button>
             </div>
           </div>
@@ -2645,7 +2679,7 @@ function buildShellHtml(state) {
                   type="button"
                   class="qa-ctx-pill ${ctxEnabled ? 'enabled' : ''}"
                   id="adBtnCtxToggle"
-                  title="点击切换是否附带左侧当前 Work 页面实时上下文"
+                  title="点击切换是否附带左侧当前 Panel 页面实时上下文"
                 >${MAP_PIN_ICO_SVG}<span>${esc(ctxEnabled ? `当前页：${activeWorkItem.label}` : `当前页：${activeWorkItem.label} (已关)`)}</span></button>
               </div>
             </div>
@@ -2725,7 +2759,7 @@ function updateShellChrome(state) {
   }
 
   const brandSub = document.getElementById('sidebarBrandSub');
-  if (brandSub) brandSub.textContent = isAiSpace ? 'CHAT · MULTI-AGENT' : 'WORK · CONTROL PLANE';
+  if (brandSub) brandSub.textContent = isAiSpace ? 'CHAT · MULTI-AGENT' : 'PANEL · CONTROL PLANE';
 
   // Sync topbar 💬 Chat | 🖥 Work segmented switcher
   shell.querySelectorAll('[data-mode-switch]').forEach((btn) => {
@@ -2746,6 +2780,11 @@ function updateShellChrome(state) {
       pane.classList.add('ac-sb-swap');
     }
   });
+
+  const sidebarFootEl = document.getElementById('sidebarFoot');
+  if (sidebarFootEl) {
+    sidebarFootEl.classList.toggle('is-hidden', !isAiSpace);
+  }
 
   shell.querySelectorAll('[data-foot-pane]').forEach((pane) => {
     const fp = pane.getAttribute('data-foot-pane');
@@ -2794,10 +2833,27 @@ function updateShellChrome(state) {
   const rooms = getEffectiveChannelsList(state);
   const asstRoom = rooms.find((r) => isAssistantRoom(r));
   const asstBadge = document.getElementById('sidebarAssistantBadge');
+  const asstUnreadEl = document.getElementById('sidebarAssistantUnread');
+  const asstCueEl = document.getElementById('sidebarAssistantCue');
+  const asstUnread = isAsstActive ? 0 : Math.max(0, Number(asstRoom?.unreadCount || 0));
+  if (asstUnreadEl) {
+    if (asstUnread > 0) {
+      asstUnreadEl.textContent = formatUnreadBadge(asstUnread);
+      asstUnreadEl.title = `${asstUnread} 条未读消息`;
+      asstUnreadEl.style.display = 'inline-flex';
+    } else {
+      asstUnreadEl.style.display = 'none';
+    }
+  }
+  if (asstCueEl) {
+    asstCueEl.style.display = asstUnread > 0 ? 'none' : '';
+  }
   if (asstBadge) {
     const arRun = Number(asstRoom?.runningCount || 0);
     const arPend = Number(asstRoom?.pendingApprovalCount || 0);
-    if (arRun > 0) {
+    if (asstUnread > 0) {
+      asstBadge.style.display = 'none';
+    } else if (arRun > 0) {
       asstBadge.textContent = `${arRun} 运行`;
       asstBadge.style.display = '';
     } else if (arPend > 0) {
@@ -2850,16 +2906,28 @@ function updateShellChrome(state) {
     setBadge('notes', String(state.personalNotesSummary.total));
   }
 
-  // Topbar 💬 Chat live pulse badge & schedules badge
+  // Topbar Chat unread badge (Work mode priority) & live pulse badge
   const ais = state.aiSummary;
+  const topbarUnreadBadge = document.getElementById('topbarChatUnreadBadge');
   const topbarLiveBadge = document.getElementById('topbarChatLiveBadge');
+  const totalUnread = computeTotalUnreadCount(rooms, state);
   const roomsRunningTotal = rooms.reduce((acc, r) => acc + Number(r.runningCount || 0), 0);
   const runningCount = Math.max(
     roomsRunningTotal,
     Number(ais?.runningCount ?? state.agentChatSummary?.runningCount ?? 0)
   );
+  const showTopbarUnread = !isAiSpace && totalUnread > 0;
+  if (topbarUnreadBadge) {
+    if (showTopbarUnread) {
+      topbarUnreadBadge.textContent = formatUnreadBadge(totalUnread);
+      topbarUnreadBadge.title = `Chat 有 ${totalUnread} 条未读回复${runningCount > 0 ? ` · ${runningCount} 个角色运行中` : ''}`;
+      topbarUnreadBadge.style.display = 'inline-flex';
+    } else {
+      topbarUnreadBadge.style.display = 'none';
+    }
+  }
   if (topbarLiveBadge) {
-    if (runningCount > 0) {
+    if (!showTopbarUnread && runningCount > 0) {
       topbarLiveBadge.innerHTML = `<span class="space-pulse-dot"></span><span>${esc(String(runningCount))}</span>`;
       topbarLiveBadge.style.display = 'inline-flex';
     } else {
@@ -3254,6 +3322,9 @@ async function mountCurrentView(force = false) {
     viewHost.classList.remove('hn-view-enter');
     void viewHost.offsetWidth;
     viewHost.classList.add('hn-view-enter');
+    const clearViewAnim = () => viewHost.classList.remove('hn-view-enter');
+    viewHost.addEventListener('animationend', clearViewAnim, { once: true });
+    setTimeout(clearViewAnim, 280);
   } catch (err) {
     if (seq !== renderSeq) return;
     console.error(`[app] failed to render view "${viewKey}":`, err);
@@ -3354,7 +3425,67 @@ async function bootstrap() {
     refreshOverview().catch(() => {});
   }
   refreshAiSummaryQuietly();
+  startUnreadRoomsPoll();
 }
+
+let unreadRoomsPollTimer = null;
+let unreadRoomsFetching = false;
+
+async function refreshUnreadRoomsSummary() {
+  const cur = store.get();
+  if (!cur.authenticated || document.visibilityState !== 'visible' || unreadRoomsFetching) return;
+  unreadRoomsFetching = true;
+  try {
+    const res = await apiGet('/api/agent-chat/rooms');
+    const rawList = Array.isArray(res?.rooms) ? res.rooms : Array.isArray(res) ? res : null;
+    if (!rawList || !store.get().authenticated) return;
+    const latestState = store.get();
+    const isChatVisible =
+      latestState.currentView === 'agent-chat' && document.visibilityState === 'visible';
+    const activeId = latestState.activeChannelId || ASSISTANT_ROOM_ID;
+    const prevList = getEffectiveChannelsList(latestState);
+    const prevById = new Map(prevList.map((r) => [r.id, r]));
+    const nextList = normalizeRoomsList(
+      rawList.map((rm) => {
+        const prev = prevById.get(rm.id) || {};
+        const rawUnread = Math.max(0, Number(rm.unreadCount || 0));
+        return {
+          ...prev,
+          ...rm,
+          unreadCount: isChatVisible && rm.id === activeId ? 0 : rawUnread,
+        };
+      })
+    );
+    store.set({ channelsList: nextList });
+  } catch {
+    // ignore background poll errors
+  } finally {
+    unreadRoomsFetching = false;
+  }
+}
+
+function stopUnreadRoomsPoll() {
+  if (unreadRoomsPollTimer) {
+    clearInterval(unreadRoomsPollTimer);
+    unreadRoomsPollTimer = null;
+  }
+}
+
+function startUnreadRoomsPoll() {
+  stopUnreadRoomsPoll();
+  refreshUnreadRoomsSummary();
+  unreadRoomsPollTimer = setInterval(() => {
+    if (document.visibilityState === 'visible' && store.get().authenticated) {
+      refreshUnreadRoomsSummary();
+    }
+  }, 10000);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && store.get().authenticated) {
+    refreshUnreadRoomsSummary();
+  }
+});
 
 window.addEventListener('homenet:theme-change', syncThemeToggleButton);
 
@@ -3464,6 +3595,7 @@ window.addEventListener('homenet:unauthorized', (e) => {
   if (!store.get().authenticated || unauthHandling) return;
   unauthHandling = true;
   toast('登录会话已失效，请重新验证身份', 'warn');
+  stopUnreadRoomsPoll();
   stopAssistantPolling();
   closeAssistantDrawer();
   closeDrawer(true);

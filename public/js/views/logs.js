@@ -1,6 +1,6 @@
 /**
  * HomeNet Hub — Unified Security & Anomaly Logs Center
- * Apple iOS Liquid Glass Bento Layout · Top 5 Hosts & Status Code Insights ·
+ * Apple iOS Liquid Glass Bento Layout ·
  * Independent Exact-Host Chip · Tab-Aware Filters · 2-Step Clear Preview Drawer · Zero-IME-Break Search
  */
 
@@ -232,34 +232,7 @@ export async function renderView(containerEl, ctx = {}) {
         </button>
       </section>
 
-      <!-- 3. Restored Top 5 Anomaly Hosts & HTTP Status Code Distribution Insight Cards (Events Tab Only) -->
-      <section class="split-grid logs-insight-grid reveal-item" id="logsInsightGrid">
-        <div class="bento-card split-pane" style="display:flex;flex-direction:column;gap:12px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-            <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-              <div class="section-title" style="font-size:14.5px;margin:0;">Top 5 异常主机</div>
-              <span class="badge badge-neutral mono" id="insightWindowBadge">近 24 小时</span>
-            </div>
-          </div>
-          <div class="logs-host-bars" id="logsTopHostsHost">
-            <div class="muted" style="font-size:12.5px;padding:8px 0;">加载中…</div>
-          </div>
-        </div>
-
-        <div class="bento-card split-pane" style="display:flex;flex-direction:column;gap:12px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-            <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-              <div class="section-title" style="font-size:14.5px;margin:0;">HTTP 状态码分布</div>
-              <span class="badge badge-neutral mono" id="insightCodesBadge">0 类</span>
-            </div>
-          </div>
-          <div class="logs-status-pills" id="logsStatusPillsHost">
-            <div class="muted" style="font-size:12.5px;padding:8px 0;">加载中…</div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 4. Persistent Unified Search & Filter Bar + Active Filter Chips + Stream Host + Bottom Pagination -->
+      <!-- 3. Persistent Unified Search & Filter Bar + Active Filter Chips + Stream Host + Bottom Pagination -->
       <section class="bento-card band-flush reveal-item" style="overflow:visible;">
         <div class="logs-filter-bar">
           <div class="logs-filter-row">
@@ -482,12 +455,10 @@ export async function renderView(containerEl, ctx = {}) {
 
     // Tab-aware visibility: hide anomaly-only controls when viewing Operation Audits
     const kpiGrid = containerEl.querySelector('#logsKpiGrid');
-    const insightGrid = containerEl.querySelector('#logsInsightGrid');
     const eventsOnlyControls = containerEl.querySelector('#logsEventsOnlyControls');
     const clearBtn = containerEl.querySelector('#btnLogsClear');
 
     if (kpiGrid) kpiGrid.style.display = isAudits ? 'none' : '';
-    if (insightGrid) insightGrid.style.display = isAudits ? 'none' : '';
     if (eventsOnlyControls) eventsOnlyControls.style.display = isAudits ? 'none' : 'flex';
     if (clearBtn) clearBtn.style.display = isAudits ? 'none' : '';
 
@@ -670,96 +641,6 @@ export async function renderView(containerEl, ctx = {}) {
     const subAttack = containerEl.querySelector('#kpiSubAttack');
     if (subAttack) {
       subAttack.textContent = `WAF + 登录暴破 · 累计永久 ${s.permanentAttackTotal || 0} 条`;
-    }
-
-    const winBadge = containerEl.querySelector('#insightWindowBadge');
-    if (winBadge) winBadge.textContent = windowLabel(filterState.hours);
-
-    // Top 5 Anomaly Hosts (clicking toggles exactHost filter)
-    const hostsEl = containerEl.querySelector('#logsTopHostsHost');
-    if (hostsEl) {
-      const topHosts = (Array.isArray(s.topHosts) ? s.topHosts : []).slice(0, 5);
-      if (!topHosts.length) {
-        hostsEl.innerHTML = `<div class="muted" style="font-size:12.5px;padding:12px 0;">当前时间窗口内暂无异常命中目标</div>`;
-      } else {
-        const maxCnt = Math.max(1, ...topHosts.map((h) => Number(h.count || 0)));
-        hostsEl.innerHTML = topHosts
-          .map((h) => {
-            const hostStr = String(h.host || '');
-            const pct = Math.max(8, Math.round((Number(h.count || 0) / maxCnt) * 100));
-            const isAttack = Number(h.attackCount || 0) > 0;
-            const isSelected = Boolean(exactHost) && exactHost.toLowerCase() === hostStr.toLowerCase();
-            return `
-              <button type="button" class="logs-host-bar-row ${isSelected ? 'selected' : ''}" data-filter-host="${esc(hostStr)}" title="${isSelected ? '点击取消精确主机筛选' : `点击按主机 ${hostStr} 精确筛选`}">
-                <div class="logs-host-bar-meta">
-                  <span class="mono truncate logs-host-name">${esc(hostStr)}</span>
-                  <span class="mono logs-host-count">
-                    ${isAttack ? `<span class="text-danger" style="display:inline-flex;align-items:center;gap:3px;">${LOG_SVG_SHIELD}${Number(h.attackCount || 0)}</span> · ` : ''}${Number(h.count || 0)} 次
-                  </span>
-                </div>
-                <div class="logs-host-track">
-                  <div class="logs-host-fill ${isAttack ? 'danger' : 'warn'}" style="width:${pct}%"></div>
-                </div>
-              </button>
-            `;
-          })
-          .join('');
-
-        hostsEl.querySelectorAll('[data-filter-host]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            const host = String(btn.getAttribute('data-filter-host') || '').trim();
-            exactHost = exactHost.toLowerCase() === host.toLowerCase() ? '' : host;
-            filterState.tab = 'events';
-            page = 1;
-            syncFilterVisuals();
-            fetchLogs(false);
-          });
-        });
-      }
-    }
-
-    // HTTP Status Code Distribution
-    const statusEl = containerEl.querySelector('#logsStatusPillsHost');
-    const codesBadge = containerEl.querySelector('#insightCodesBadge');
-    const codes = Array.isArray(s.statusCodes) ? s.statusCodes : [];
-    if (codesBadge) {
-      codesBadge.textContent = `${codes.length} 类`;
-    }
-    if (statusEl) {
-      if (!codes.length) {
-        statusEl.innerHTML = `<div class="muted" style="font-size:12.5px;padding:12px 0;">当前时间窗口内暂无 HTTP 状态码分布</div>`;
-      } else {
-        const totalCodeHits = Math.max(1, codes.reduce((n, c) => n + Number(c.count || 0), 0));
-        const maxCodeHits = Math.max(1, ...codes.map((c) => Number(c.count || 0)));
-        statusEl.innerHTML = codes
-          .map((sc) => {
-            const codeStr = String(sc.statusCode);
-            const cnt = Number(sc.count || 0);
-            const sharePct = Math.round((cnt / totalCodeHits) * 100);
-            const barPct = Math.max(4, Math.round((cnt / maxCodeHits) * 100));
-            const tone = statusToneForCode(sc.statusCode);
-            const active = filterState.statusCode === codeStr;
-            return `
-              <button type="button" class="logs-status-pill tone-${tone} ${active ? 'active' : ''}" data-filter-code="${esc(codeStr)}" title="${active ? '点击清除状态码过滤' : `点击过滤 HTTP ${codeStr} 异常`}">
-                <span class="mono" style="font-weight:700;">HTTP ${esc(codeStr)}</span>
-                <span class="logs-status-pill-cnt mono">${esc(cnt)} 次 · ${sharePct}%</span>
-                <span class="logs-code-track"><span style="width:${barPct}%"></span></span>
-              </button>
-            `;
-          })
-          .join('');
-
-        statusEl.querySelectorAll('[data-filter-code]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            const code = btn.getAttribute('data-filter-code') || '';
-            filterState.statusCode = filterState.statusCode === code ? '' : code;
-            filterState.tab = 'events';
-            page = 1;
-            syncFilterVisuals();
-            fetchLogs(false);
-          });
-        });
-      }
     }
   }
 

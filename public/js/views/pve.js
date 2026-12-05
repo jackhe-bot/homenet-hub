@@ -7681,7 +7681,47 @@ export async function renderView(containerEl, ctx = {}) {
     isVisible: () => document.visibilityState !== 'hidden',
   });
   await fetchOverview({ silent: false });
-  if (!destroyed) polling.start();
+  if (!destroyed) {
+    polling.start();
+    // Consume one-shot deep-link intent from Home PVE card or VNC button
+    let intent = null;
+    try {
+      const raw = sessionStorage.getItem('homenet.pveIntent');
+      if (raw) {
+        sessionStorage.removeItem('homenet.pveIntent');
+        const parsed = JSON.parse(raw);
+        if (parsed && (!parsed.ts || Date.now() - Number(parsed.ts) < 15000)) {
+          intent = parsed;
+        }
+      }
+    } catch {}
+    if (!intent && ctx?.params?.vmid) {
+      intent = {
+        action: ctx.params.openConsole ? 'console' : 'detail',
+        vmid: ctx.params.vmid,
+      };
+    }
+    if (intent && intent.vmid != null) {
+      const targetVm = getVms().find((v) => String(v.vmid) === String(intent.vmid));
+      if (targetVm) {
+        if (intent.action === 'console') {
+          if (targetVm.type === 'lxc') {
+            openTermConsoleModal({
+              node: targetVm.node,
+              type: 'lxc',
+              vmid: targetVm.vmid,
+              hostId: targetVm.hostId || state.activeHostId,
+              title: `#${targetVm.vmid} ${targetVm.name || 'LXC'} · 容器终端`,
+            });
+          } else {
+            openVncConsoleModal(targetVm);
+          }
+        } else {
+          openGuestDetailDrawer(targetVm, 'overview');
+        }
+      }
+    }
+  }
 
   return () => {
     destroyed = true;

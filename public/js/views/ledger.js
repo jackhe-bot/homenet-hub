@@ -49,6 +49,7 @@ const DEFAULT_CHANNELS = ['微信', '支付宝', '云闪付', '银行卡', '现�
 const LOCK_ICON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2.5"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
 const SHIELD_ICON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>`;
 const GROUP_ICON_SVG = `<svg class="ps-lc-group-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`;
+const ATTACH_ICON_SVG = `<svg class="ps-tl-att-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`;
 
 function channelOptionsFor(currentChannel = '') {
   const list = DEFAULT_CHANNELS.slice();
@@ -197,6 +198,238 @@ export async function renderView(hostEl) {
       });
     }
     return items;
+  }
+
+  function extractTimelineYear(item) {
+    const rawDate =
+      item?.type === 'group_payment'
+        ? String(item.date || item.createdAt || '')
+        : String(item?.entry?.date || item?.entry?.createdAt || '');
+    const m = rawDate.trim().match(/^(\d{4})/);
+    return m ? m[1] : '未标注年份';
+  }
+
+  function resolveTimelineDotTone(item) {
+    if (item?.type === 'group_payment') {
+      return item.kind === 'repay' ? 'amber' : 'emerald';
+    }
+    const kind = item?.entry?.kind || '';
+    if (kind === 'lend') return 'blue';
+    if (kind === 'collect') return 'emerald';
+    if (kind === 'borrow' || kind === 'repay') return 'amber';
+    if (kind === 'gift_out' || kind === 'gift_in') return 'violet';
+    return 'blue';
+  }
+
+  function renderTimelineGridCardHtml(item) {
+    const dotTone = resolveTimelineDotTone(item);
+
+    if (item.type === 'group_payment') {
+      const isRepay = item.kind === 'repay';
+      const amountCls = isRepay ? 'ps-amount-out' : 'ps-amount-in';
+      const sign = isRepay ? '-' : '+';
+      const statusText = isRepay ? '整笔归还' : '整笔收款';
+      const validImgCount = item.images
+        .map((u) => safeUrl(u, { allowRelative: true }))
+        .filter(Boolean).length;
+      const hasFooterActions = validImgCount > 0;
+
+      return `
+        <article class="ps-tl-card tone-${esc(dotTone)}" data-open-gp-detail="${esc(item.groupPaymentId)}" role="button" tabindex="0">
+          <div class="ps-tl-card-rail">
+            <div class="ps-tl-rail-node">
+              <span class="ps-tl-dot tone-${esc(dotTone)}" aria-hidden="true"></span>
+              <span class="ps-tl-date mono">${esc(item.date || '—')}</span>
+              ${badgeHtml('组还款', isRepay ? 'warn' : 'ok')}
+            </div>
+            <span class="ps-tl-rail-status is-${isRepay ? 'warn' : 'settled'}">${esc(statusText)}</span>
+          </div>
+
+          <div class="ps-tl-body-top">
+            <div class="ps-tl-who">
+              <button type="button" class="ps-lc-person ps-tl-person" data-open-contact="${esc(item.person)}" title="查看 ${esc(item.person)} 详情">${esc(item.person)}</button>
+              <div class="ps-tl-who-pills">
+                ${
+                  item.group
+                    ? `<button type="button" class="ps-lc-group-pill" data-card-filter-group="${esc(item.group.id)}" title="筛选分组：${esc(item.group.name)}">${GROUP_ICON_SVG}<span>${esc(item.group.name)}</span></button>`
+                    : ''
+                }
+                <span class="ps-tl-split-pill">分摊 ${esc(String(item.children.length))} 笔</span>
+              </div>
+            </div>
+            <div class="ps-tl-amount-box">
+              <div class="ps-tl-amount ${amountCls}">${sign}${esc(formatYuan(item.totalAmount))}</div>
+              <div class="ps-tl-substatus ${isRepay ? '' : 'is-settled'}">${esc(statusText)}</div>
+            </div>
+          </div>
+
+          <div class="ps-tl-meta-box">
+            <div class="ps-tl-meta-tags">
+              <span class="ps-lc-channel">${esc(item.channel || '其他')}</span>
+              <span class="ps-lc-split-tag">合并归还 ${esc(String(item.children.length))} 笔借款</span>
+            </div>
+            ${
+              item.note
+                ? `<div class="ps-tl-note" title="${esc(item.note)}">${esc(item.note)}</div>`
+                : ''
+            }
+          </div>
+
+          <div class="ps-tl-foot ${hasFooterActions ? '' : 'is-minimal'}">
+            <div class="ps-tl-foot-left">
+              ${
+                validImgCount
+                  ? `<span class="ps-tl-att" title="附带 ${validImgCount} 张凭证">${ATTACH_ICON_SVG}<span>${validImgCount}</span></span>`
+                  : ''
+              }
+            </div>
+            <div class="ps-tl-foot-right">
+              <span class="ps-tl-detail-cue">详情 ›</span>
+            </div>
+          </div>
+        </article>
+      `;
+    }
+
+    const e = item.entry;
+    const meta = KIND_META[e.kind] || { label: e.kind, tone: 'neutral', amountCls: '', sign: '' };
+    const isPrincipal = e.kind === 'lend' || e.kind === 'borrow';
+    const rem = isPrincipal ? Number(e.remainingAmount ?? e.amount) : 0;
+    const paid = isPrincipal ? Number(e.paidAmount ?? 0) : 0;
+    const grp = e.groupId ? findGroupById(e.groupId) : null;
+    const parentEntry = e.parentId ? findEntryById(e.parentId) : null;
+    const validImgCount = (Array.isArray(e.images) ? e.images : [])
+      .map((u) => safeUrl(u, { allowRelative: true }))
+      .filter(Boolean).length;
+
+    let railStatusHtml = '';
+    let subStatusHtml = '';
+    if (isPrincipal) {
+      if (rem <= 0) {
+        railStatusHtml = `<span class="ps-tl-rail-status is-settled">已结清</span>`;
+        subStatusHtml = `<div class="ps-tl-substatus is-settled">已结清</div>`;
+      } else if (paid > 0) {
+        const lbl = `${e.kind === 'lend' ? '待收' : '待还'} ${formatYuan(rem)}`;
+        railStatusHtml = `<span class="ps-tl-rail-status is-${e.kind === 'lend' ? 'open' : 'warn'}">${e.kind === 'lend' ? '部分收回' : '部分归还'}</span>`;
+        subStatusHtml = `<div class="ps-tl-substatus">${esc(lbl)}</div>`;
+      } else {
+        const lbl = `${e.kind === 'lend' ? '未收回' : '未归还'} ${formatYuan(rem)}`;
+        railStatusHtml = `<span class="ps-tl-rail-status is-${e.kind === 'lend' ? 'open' : 'warn'}">${e.kind === 'lend' ? '待收回' : '待归还'}</span>`;
+        subStatusHtml = `<div class="ps-tl-substatus">${esc(lbl)}</div>`;
+      }
+    } else if (e.categoryName) {
+      railStatusHtml = `<span class="ps-tl-rail-status">${esc(e.categoryName)}</span>`;
+    }
+
+    const canQuickSettle = isPrincipal && rem > 0;
+    const hasFooterActions = Boolean(validImgCount || canQuickSettle);
+
+    return `
+      <article class="ps-tl-card tone-${esc(dotTone)}" data-open-entry-detail="${esc(e.id)}" role="button" tabindex="0">
+        <div class="ps-tl-card-rail">
+          <div class="ps-tl-rail-node">
+            <span class="ps-tl-dot tone-${esc(dotTone)}" aria-hidden="true"></span>
+            <span class="ps-tl-date mono">${esc(e.date || '—')}</span>
+            ${badgeHtml(meta.label, meta.tone)}
+          </div>
+          ${railStatusHtml}
+        </div>
+
+        <div class="ps-tl-body-top">
+          <div class="ps-tl-who">
+            <button type="button" class="ps-lc-person ps-tl-person" data-open-contact="${esc(e.person)}" title="查看 ${esc(e.person)} 详情">${esc(e.person)}</button>
+            ${
+              grp || (isPrincipal && e.categoryName)
+                ? `<div class="ps-tl-who-pills">
+                    ${
+                      grp
+                        ? `<button type="button" class="ps-lc-group-pill" data-card-filter-group="${esc(grp.id)}" title="筛选分组：${esc(grp.name)}">${GROUP_ICON_SVG}<span>${esc(grp.name)}</span></button>`
+                        : ''
+                    }
+                    ${isPrincipal && e.categoryName ? `<span class="ps-lc-tag">${esc(e.categoryName)}</span>` : ''}
+                  </div>`
+                : ''
+            }
+          </div>
+          <div class="ps-tl-amount-box">
+            <div class="ps-tl-amount ${meta.amountCls}">${meta.sign}${esc(formatYuan(e.amount))}</div>
+            ${subStatusHtml}
+          </div>
+        </div>
+
+        <div class="ps-tl-meta-box">
+          <div class="ps-tl-meta-tags">
+            <span class="ps-lc-channel">${esc(e.channel || '其他')}</span>
+            ${parentEntry ? `<span class="ps-lc-rel">关联 ${esc(parentEntry.date || '—')} 借款</span>` : ''}
+          </div>
+          ${
+            e.note
+              ? `<div class="ps-tl-note" title="${esc(e.note)}">${esc(e.note)}</div>`
+              : ''
+          }
+        </div>
+
+        <div class="ps-tl-foot ${hasFooterActions ? '' : 'is-minimal'}">
+          <div class="ps-tl-foot-left">
+            ${
+              validImgCount
+                ? `<span class="ps-tl-att" title="附带 ${validImgCount} 张凭证">${ATTACH_ICON_SVG}<span>${validImgCount}</span></span>`
+                : ''
+            }
+          </div>
+          <div class="ps-tl-foot-right">
+            ${
+              canQuickSettle
+                ? `<button type="button" class="btn btn-tonal btn-sm ps-lc-quick-btn" data-quick-settle="${esc(e.id)}" data-settle-kind="${e.kind === 'lend' ? 'collect' : 'repay'}">${e.kind === 'lend' ? '收款' : '还款'}</button>`
+                : ''
+            }
+            <span class="ps-tl-detail-cue">详情 ›</span>
+          </div>
+        </div>
+      </article>
+    `;
+  }
+
+  function renderTimelineYearGroupsHtml(pageItems) {
+    const groupsMap = new Map();
+    for (const item of pageItems) {
+      const yr = extractTimelineYear(item);
+      if (!groupsMap.has(yr)) groupsMap.set(yr, []);
+      groupsMap.get(yr).push(item);
+    }
+
+    const sortedYears = [...groupsMap.keys()].sort((a, b) => {
+      if (a === '未标注年份') return 1;
+      if (b === '未标注年份') return -1;
+      return Number(b) - Number(a);
+    });
+
+    return `
+      <div class="ps-tl-years" id="psLedgerStreamList">
+        ${sortedYears
+          .map((yr) => {
+            const items = groupsMap.get(yr) || [];
+            const label = yr === '未标注年份' ? yr : `${yr} 年`;
+            return `
+              <section class="ps-tl-year-group" data-tl-year="${esc(yr)}">
+                <header class="ps-tl-year-head">
+                  <span class="ps-tl-year-node" aria-hidden="true"></span>
+                  <div class="ps-tl-year-pill">
+                    <strong class="ps-tl-year-num mono">${esc(label)}</strong>
+                    <span class="ps-tl-year-sep" aria-hidden="true">·</span>
+                    <span class="ps-tl-year-count">${esc(String(items.length))} 笔</span>
+                  </div>
+                  <span class="ps-tl-year-line" aria-hidden="true"></span>
+                </header>
+                <div class="ps-tl-grid">
+                  ${items.map((item) => renderTimelineGridCardHtml(item)).join('')}
+                </div>
+              </section>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
   }
 
   function renderTimelineCardHtml(item, { hidePerson = false, compact = false } = {}) {
@@ -2284,9 +2517,7 @@ export async function renderView(hostEl) {
         pageItems.length
           ? `
             <div class="ps-ledger-stream-stage">
-              <div class="ps-ledger-stream-list" id="psLedgerStreamList">
-                ${pageItems.map((item) => renderTimelineCardHtml(item)).join('')}
-              </div>
+              ${renderTimelineYearGroupsHtml(pageItems)}
               <div class="ps-ledger-pager" id="psLedgerPagerHost">
                 ${pagerHtml(pInfo, '往来流水分页')}
               </div>

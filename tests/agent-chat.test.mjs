@@ -589,7 +589,7 @@ test('DshAdapter: builtin roles, ACP model selection, strict 3-key ACP payload &
     assert.equal(pub.hasToken, true);
     assert.equal(pub.tokenMask, 'dsh-****cdef');
     assert.equal('apiToken' in pub, false);
-    assert.equal(pub.executionMode, 'dsh_acp');
+    assert.equal(pub.executionMode, 'dsh_role');
 
     // Connectivity probe
     const probe = await adapter.testConnection();
@@ -895,7 +895,7 @@ test('Agent Chat REST API: auth, config, roles, rooms, inFlight(interrupt_merge/
     assert.equal(boot.status, 200);
     assert.equal(boot.json.ok, true);
     assert.equal(boot.json.defaultRoomId, DEFAULT_ROOM_ID);
-    assert.equal(boot.json.config.executionMode, 'dsh_acp');
+    assert.equal(boot.json.config.executionMode, 'dsh_role');
     assert.ok(boot.json.roles.length >= 8);
     assert.ok(boot.json.models.some((m) => m.isAcp === true && m.provider === 'antigravity'));
     const defRoom = boot.json.rooms.find((r) => r.id === DEFAULT_ROOM_ID);
@@ -3045,6 +3045,512 @@ test('Channel members: PATCH/PUT memberRoleIds & addRoleId/removeRoleId, chief p
     assert.ok(persisted.memberRoleIds.includes('operator'));
     assert.ok(persisted.memberRoleIds.includes('guardian'));
   } finally {
+    await app.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// =============================================================================
+// 14. Cross-device Unread Count: last_read_at, unreadCount, totalUnreadCount, POST /read & ?markRead=1
+// =============================================================================
+
+test('Unread count: async agent replies increment unreadCount & totalUnreadCount, cleared by POST /read and GET /messages?markRead=1', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'homenet-unread-'));
+  const app = createTestApp(dir, { DEMO_MODE: 'true' });
+  const { port } = await app.start();
+  try {
+    const cookie = await loginSession(port);
+    const authHeaders = { Cookie: cookie };
+
+    // 1) Fresh bootstrap & rooms start with 0 unread
+    const initRooms = await sendHttp(port, { path: '/api/agent-chat/rooms', headers: authHeaders });
+    assert.equal(initRooms.status, 200);
+    assert.equal(initRooms.json.totalUnreadCount, 0);
+    for (const r of initRooms.json.rooms) {
+      assert.equal(r.unreadCount, 0);
+      assert.ok(r.lastReadAt.length > 0);
+    }
+
+    // 2) Create a background #channel + a 1v1 DM, send async messages to both
+    const chRes = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/rooms',
+      headers: authHeaders,
+      body: { name: '后台告警巡检群', memberRoleIds: ['chief', 'developer'] },
+    });
+    assert.equal(chRes.status, 201);
+    const chId = chRes.json.room.id;
+
+    const dmRes = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/dm',
+      headers: authHeaders,
+      body: { roleId: 'operator' },
+    });
+    assert.equal(dmRes.status, 201);
+    const dmId = dmRes.json.room.id;
+
+    // Sleep briefly so message completion timestamps are strictly after room creation last_read_at
+    await sleep(15);
+
+    const sendCh = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${chId}/messages`,
+      headers: authHeaders,
+      body: { content: '@developer 请检查接口响应耗时' },
+    });
+    assert.equal(sendCh.status, 201);
+
+    const sendDm = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${dmId}/messages`,
+      headers: authHeaders,
+      body: { content: '帮我看一下 PVE 负载状态' },
+    });
+    assert.equal(sendDm.status, 201);
+
+    // Wait for async demo replies to transition from running -> completed
+    await sleep(120);
+
+    const roomsWithUnread = await sendHttp(port, { path: '/api/agent-chat/rooms', headers: authHeaders });
+    assert.equal(roomsWithUnread.status, 200);
+    const chRoom = roomsWithUnread.json.rooms.find((r) => r.id === chId);
+    const dmRoom = roomsWithUnread.json.rooms.find((r) => r.id === dmId);
+    assert.ok(chRoom.unreadCount >= 1, `expected channel unreadCount >= 1, got ${chRoom.unreadCount}`);
+    assert.ok(dmRoom.unreadCount >= 1, `expected DM unreadCount >= 1, got ${dmRoom.unreadCount}`);
+    assert.equal(
+      roomsWithUnread.json.totalUnreadCount,
+      roomsWithUnread.json.rooms.reduce((s, r) => s + (r.archived ? 0 : r.unreadCount), 0)
+    );
+    assert.ok(roomsWithUnread.json.totalUnreadCount >= 2);
+
+    // 3) POST /api/agent-chat/rooms/:id/read clears chId unreadCount to 0
+    const markChRead = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${chId}/read`,
+      headers: authHeaders,
+    });
+    assert.equal(markChRead.status, 200);
+    assert.equal(markChRead.json.ok, true);
+    assert.equal(markChRead.json.roomId, chId);
+    assert.equal(markChRead.json.unreadCount, 0);
+    assert.ok(markChRead.json.lastReadAt.length > 0);
+
+    const roomsAfterChRead = await sendHttp(port, { path: '/api/agent-chat/rooms', headers: authHeaders });
+    assert.equal(roomsAfterChRead.json.rooms.find((r) => r.id === chId).unreadCount, 0);
+    assert.ok(roomsAfterChRead.json.rooms.find((r) => r.id === dmId).unreadCount >= 1);
+
+    // 4) GET /api/agent-chat/rooms/:id/messages?markRead=1 automatically clears dmId unreadCount
+    const getDmMarkRead = await sendHttp(port, {
+      path: `/api/agent-chat/rooms/${dmId}/messages?markRead=1`,
+      headers: authHeaders,
+    });
+    assert.equal(getDmMarkRead.status, 200);
+    assert.equal(getDmMarkRead.json.room.unreadCount, 0);
+
+    const roomsFinal = await sendHttp(port, { path: '/api/agent-chat/rooms', headers: authHeaders });
+    assert.equal(roomsFinal.json.rooms.find((r) => r.id === dmId).unreadCount, 0);
+    assert.equal(roomsFinal.json.totalUnreadCount, 0);
+  } finally {
+    await app.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// =============================================================================
+// 15. Full-Catalog Model Enable/Disable Switches (POST /api/agent-chat/models/toggle)
+// =============================================================================
+
+test('Model toggles: single & batch disable/enable, persistence, default fallback, at-least-1 guard & auto-selection skip', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'homenet-model-toggle-'));
+  const app = createTestApp(dir, { DEMO_MODE: 'true' });
+  const { port } = await app.start();
+  try {
+    const cookie = await loginSession(port);
+    const authHeaders = { Cookie: cookie };
+
+    // 1) Initially no models are user-disabled
+    const initModels = await sendHttp(port, { path: '/api/agent-chat/models', headers: authHeaders });
+    assert.equal(initModels.status, 200);
+    assert.deepEqual(initModels.json.config.disabledModelIds, []);
+    assert.ok(initModels.json.managedModels.every((m) => m.enabled === true && m.userDisabled === false));
+    assert.ok(initModels.json.availableModels.some((m) => m.id === DEFAULT_ACP_MODEL));
+
+    // 2) Disable default model (antigravity/gemini-4-neon) -> persists & auto-falls back defaultAcpModel
+    const disableNeon = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/models/toggle',
+      headers: authHeaders,
+      body: { modelId: DEFAULT_ACP_MODEL, enabled: false },
+    });
+    assert.equal(disableNeon.status, 200);
+    assert.equal(disableNeon.json.ok, true);
+    assert.equal(disableNeon.json.changedCount, 1);
+    assert.ok(disableNeon.json.disabledModelIds.includes(DEFAULT_ACP_MODEL));
+    assert.ok(
+      disableNeon.json.defaultModelFallback && disableNeon.json.defaultModelFallback !== DEFAULT_ACP_MODEL,
+      'default model should auto-fallback when disabled'
+    );
+
+    // Verify GET /models, /bootstrap & /usage all reflect enabled=false, userDisabled=true & exclude from availableModels
+    for (const ep of ['/api/agent-chat/models', '/api/agent-chat/bootstrap', '/api/agent-chat/usage?days=7']) {
+      const r = await sendHttp(port, { path: ep, headers: authHeaders });
+      assert.equal(r.status, 200);
+      assert.ok(r.json.config.disabledModelIds.includes(DEFAULT_ACP_MODEL), `${ep} config.disabledModelIds`);
+      const neonEntry = r.json.managedModels.find((m) => m.id === DEFAULT_ACP_MODEL);
+      assert.equal(neonEntry.enabled, false, `${ep} neon.enabled`);
+      assert.equal(neonEntry.userDisabled, true, `${ep} neon.userDisabled`);
+      assert.equal(
+        r.json.availableModels.some((m) => m.id === DEFAULT_ACP_MODEL),
+        false,
+        `${ep} availableModels must exclude disabled model`
+      );
+    }
+
+    // 3) Auto-selection & dispatch skips disabled model (even for chief whose default was neon)
+    const dispatchRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${ASSISTANT_ROOM_ID}/messages`,
+      headers: authHeaders,
+      body: { content: '帮我分析一下当前系统的整体健康度', disableAutoSpawn: true },
+    });
+    assert.equal(dispatchRes.status, 201);
+    const chosenModel = dispatchRes.json.agentMessages[0].modelUsed;
+    assert.ok(chosenModel && chosenModel !== DEFAULT_ACP_MODEL, `expected enabled fallback model, got ${chosenModel}`);
+
+    // 4) Batch disable two models -> changedCount=2, then batch re-enable -> changedCount=2
+    const batchDisable = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/models/toggle',
+      headers: authHeaders,
+      body: { modelIds: ['antigravity/gemini-2.5-pro', 'antigravity/gemini-2.5-flash'], enabled: false },
+    });
+    assert.equal(batchDisable.status, 200);
+    assert.equal(batchDisable.json.changedCount, 2);
+    assert.ok(batchDisable.json.disabledModelIds.includes('antigravity/gemini-2.5-pro'));
+    assert.ok(batchDisable.json.disabledModelIds.includes('antigravity/gemini-2.5-flash'));
+
+    // 5) Guard: cannot disable ALL remaining available models (409)
+    const allAvailIds = initModels.json.availableModels.map((m) => m.id);
+    const tryDisableAll = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/models/toggle',
+      headers: authHeaders,
+      body: { modelIds: allAvailIds, enabled: false },
+    });
+    assert.equal(tryDisableAll.status, 409);
+
+    // 6) Batch re-enable restores enabled=true cleanly
+    const batchEnable = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/models/toggle',
+      headers: authHeaders,
+      body: {
+        modelIds: [DEFAULT_ACP_MODEL, 'antigravity/gemini-2.5-pro', 'antigravity/gemini-2.5-flash'],
+        enabled: true,
+      },
+    });
+    assert.equal(batchEnable.status, 200);
+    assert.equal(batchEnable.json.changedCount, 3);
+    assert.deepEqual(batchEnable.json.disabledModelIds, []);
+  } finally {
+    await app.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Model alignment (effectiveModel & same-family ACP fallback), PATCH role autoModel=false, failure placeholder replacement & multi-quote reply', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'homenet-align-'));
+  const app = createTestApp(dir, { DEMO_MODE: 'false' });
+  const { port } = await app.start();
+
+  // Custom mock DSH server where antigravity/claude-opus-4-6-thinking is listed FIRST
+  // and gemini-4-* does NOT exist (only antigravity/gemini-2.5-pro & antigravity/gemini-2.5-flash).
+  const mockRequests = [];
+  const taskStates = new Map();
+  let taskSeq = 0;
+
+  const mockDshServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const chunks = [];
+    for await (const ch of req) chunks.push(ch);
+    const raw = Buffer.concat(chunks).toString('utf8');
+    const body = raw ? JSON.parse(raw) : {};
+    mockRequests.push({ method: req.method, path: url.pathname + url.search, body });
+
+    const reply = (status, data) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+    };
+
+    if (req.method === 'POST' && url.pathname === '/v1/tasks/desk') {
+      const { op } = body;
+      if (op === 'bootstrap') return reply(200, { pending: 0, tasks: [], chats: [] });
+      if (op === 'plan-models') {
+        return reply(200, {
+          goalLimit: 6000,
+          options: [
+            {
+              id: 'antigravity/claude-opus-4-6-thinking',
+              provider: 'antigravity',
+              executor: 'anthropic',
+              available: true,
+              efforts: ['high'],
+            },
+            {
+              id: 'antigravity/gemini-2.5-pro',
+              provider: 'antigravity',
+              executor: 'google',
+              available: true,
+              efforts: ['low', 'medium', 'high'],
+            },
+            {
+              id: 'antigravity/gemini-2.5-flash',
+              provider: 'antigravity',
+              executor: 'google',
+              available: true,
+              efforts: ['low', 'medium'],
+            },
+          ],
+        });
+      }
+      if (op === 'profiles-list') return reply(200, []);
+      if (op === 'profile-save') return reply(200, { ok: true });
+      return reply(200, { ok: true });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/v1/tasks') {
+      taskSeq += 1;
+      const tid = `t-align-${taskSeq}`;
+      const promptStr = String(body.prompt || '');
+      const state = promptStr.includes('TRIGGER_FAIL_WITH_ERR')
+        ? { id: tid, status: 'failed', error: 'upstream rate limit 429', result: null }
+        : promptStr.includes('TRIGGER_FAIL_EMPTY')
+          ? { id: tid, status: 'failed', result: null }
+          : { id: tid, status: 'completed', result: { answer: `收到（模型=${body.scheduled_model?.model || ''}）` } };
+      taskStates.set(tid, state);
+      return reply(200, { id: tid, status: 'queued' });
+    }
+
+    const getTaskMatch = url.pathname.match(/^\/v1\/tasks\/([^/]+)$/);
+    if (req.method === 'GET' && getTaskMatch) {
+      const tid = decodeURIComponent(getTaskMatch[1]);
+      return reply(200, taskStates.get(tid) || { id: tid, status: 'running' });
+    }
+
+    const eventsMatch = url.pathname.match(/^\/v1\/tasks\/([^/]+)\/events$/);
+    if (req.method === 'GET' && eventsMatch) {
+      return reply(200, []);
+    }
+    const usageMatch = url.pathname.match(/^\/v1\/tasks\/([^/]+)\/usage$/);
+    if (req.method === 'GET' && usageMatch) {
+      return reply(200, { totalTokens: 120 });
+    }
+    const artMatch = url.pathname.match(/^\/v1\/tasks\/([^/]+)\/artifacts$/);
+    if (req.method === 'GET' && artMatch) {
+      return reply(200, []);
+    }
+    return reply(404, { error: 'not found' });
+  });
+
+  await new Promise((resolve) => mockDshServer.listen(0, '127.0.0.1', resolve));
+  const mockDshPort = mockDshServer.address().port;
+
+  try {
+    const cookie = await loginSession(port);
+    const authHeaders = { Cookie: cookie };
+
+    // Configure live DSH pointing to our custom mock
+    const cfgRes = await sendHttp(port, {
+      method: 'PUT',
+      path: '/api/agent-chat/config',
+      headers: authHeaders,
+      body: {
+        url: `http://127.0.0.1:${mockDshPort}`,
+        apiToken: 'test-token-align',
+        executionMode: 'dsh_acp',
+      },
+    });
+    assert.equal(cfgRes.status, 200);
+
+    // 1) Bootstrap & GET /roles MUST return effectiveModel/resolvedModel = antigravity/gemini-2.5-pro
+    //    (same Gemini family, NEVER jumping to antigravity/claude-opus-4-6-thinking even though Claude is listed first!)
+    const bootRes = await sendHttp(port, { path: '/api/agent-chat/bootstrap', headers: authHeaders });
+    assert.equal(bootRes.status, 200);
+    const devBoot = bootRes.json.roles.find((r) => r.id === 'developer');
+    assert.equal(devBoot.effectiveModel, 'antigravity/gemini-2.5-pro');
+    assert.equal(devBoot.resolvedModel, 'antigravity/gemini-2.5-pro');
+
+    const rolesRes = await sendHttp(port, { path: '/api/agent-chat/roles', headers: authHeaders });
+    assert.equal(rolesRes.status, 200);
+    const devRole = rolesRes.json.roles.find((r) => r.id === 'developer');
+    assert.equal(devRole.effectiveModel, 'antigravity/gemini-2.5-pro');
+
+    // Open 1v1 DM with developer and send "你好": executed model MUST equal effectiveModel!
+    const dmRes = await sendHttp(port, {
+      method: 'POST',
+      path: '/api/agent-chat/dm',
+      headers: authHeaders,
+      body: { roleId: 'developer' },
+    });
+    assert.equal(dmRes.status, 201);
+    const dmRoomId = dmRes.json.room.id;
+
+    const hiRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages`,
+      headers: authHeaders,
+      body: { content: '你好' },
+    });
+    assert.equal(hiRes.status, 201);
+    const hiAgent = hiRes.json.agentMessages[0];
+    assert.equal(hiAgent.modelUsed, devBoot.effectiveModel);
+    assert.equal(hiAgent.modelUsed, 'antigravity/gemini-2.5-pro');
+    const hiTaskReq = mockRequests.filter((r) => r.method === 'POST' && r.path === '/v1/tasks').at(-1);
+    assert.equal(hiTaskReq.body.scheduled_model.model, 'antigravity/gemini-2.5-pro');
+
+    // Sync GET /messages so hiAgent settles to 'completed' before next turn
+    const settleHi = await sendHttp(port, {
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages`,
+      headers: authHeaders,
+    });
+    assert.equal(settleHi.status, 200);
+    assert.equal(settleHi.json.messages.find((m) => m.id === hiAgent.id).status, 'completed');
+
+    // 2) PATCH /api/agent-chat/roles/developer with explicit defaultModel -> persists autoModel=false
+    //    and clamps effort to model's supported efforts (['high']) instead of sending unsupported 'low'!
+    const patchDev = await sendHttp(port, {
+      method: 'PATCH',
+      path: '/api/agent-chat/roles/developer',
+      headers: authHeaders,
+      body: { defaultModel: 'antigravity/claude-opus-4-6-thinking' },
+    });
+    assert.equal(patchDev.status, 200);
+    assert.equal(patchDev.json.role.defaultModel, 'antigravity/claude-opus-4-6-thinking');
+    assert.equal(patchDev.json.role.effectiveModel, 'antigravity/claude-opus-4-6-thinking');
+    assert.equal(patchDev.json.role.autoModel, false);
+
+    const pinnedHi = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages`,
+      headers: authHeaders,
+      body: { content: '你好呀' },
+    });
+    assert.equal(pinnedHi.status, 201);
+    assert.equal(pinnedHi.json.agentMessages[0].modelUsed, 'antigravity/claude-opus-4-6-thinking');
+    assert.equal(pinnedHi.json.agentMessages[0].autoModelSelected, false);
+    assert.equal(pinnedHi.json.agentMessages[0].thoughtLevel, 'high');
+
+    // Settle pinnedHi before next dispatches
+    await sendHttp(port, { path: `/api/agent-chat/rooms/${dmRoomId}/messages`, headers: authHeaders });
+
+    // Restore developer back to auto (dsh-auto) -> autoModel=true & effectiveModel returns to gemini-2.5-pro
+    const resetDev = await sendHttp(port, {
+      method: 'PATCH',
+      path: '/api/agent-chat/roles/developer',
+      headers: authHeaders,
+      body: { defaultModel: 'dsh-auto' },
+    });
+    assert.equal(resetDev.status, 200);
+    assert.equal(resetDev.json.role.autoModel, true);
+    assert.equal(resetDev.json.role.effectiveModel, 'antigravity/gemini-2.5-pro');
+
+    // 3) Failure bubble placeholder replacement in syncLiveRoomTasks (with error & with empty error)
+    const failWithErrRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages`,
+      headers: authHeaders,
+      body: { content: '请执行 TRIGGER_FAIL_WITH_ERR 检查' },
+    });
+    assert.equal(failWithErrRes.status, 201);
+    const failErrMsgId = failWithErrRes.json.agentMessages[0].id;
+
+    // Settle first failure before triggering second failure
+    const syncedFirstFail = await sendHttp(port, {
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages`,
+      headers: authHeaders,
+    });
+    assert.equal(syncedFirstFail.status, 200);
+
+    const failEmptyRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages`,
+      headers: authHeaders,
+      body: { content: '请执行 TRIGGER_FAIL_EMPTY 检查' },
+    });
+    assert.equal(failEmptyRes.status, 201);
+    const failEmptyMsgId = failEmptyRes.json.agentMessages[0].id;
+
+    // GET /messages triggers syncLiveRoomTasks -> replaces "正在思考与执行…" with readable error & populates meta.error
+    const syncedMsgsRes = await sendHttp(port, {
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages`,
+      headers: authHeaders,
+    });
+    assert.equal(syncedMsgsRes.status, 200);
+    const failErrMsg = syncedMsgsRes.json.messages.find((m) => m.id === failErrMsgId);
+    assert.equal(failErrMsg.status, 'failed');
+    assert.equal(failErrMsg.content.includes('正在思考与执行'), false);
+    assert.match(failErrMsg.content, /执行失败：upstream rate limit 429/);
+    assert.equal(failErrMsg.meta.error, 'upstream rate limit 429');
+    assert.equal(failErrMsg.error, 'upstream rate limit 429');
+
+    const failEmptyMsg = syncedMsgsRes.json.messages.find((m) => m.id === failEmptyMsgId);
+    assert.equal(failEmptyMsg.status, 'failed');
+    assert.equal(failEmptyMsg.content.includes('正在思考与执行'), false);
+    assert.match(failEmptyMsg.content, /执行失败/);
+    assert.ok(failEmptyMsg.meta.error && failEmptyMsg.meta.error.length > 0);
+
+    // 4) Multi-Quote Reply (replyToMessageIds): dedupe, persistence, readback & ordered prompt injection
+    const q1Id = hiRes.json.userMessage.id;
+    const q2Id = hiRes.json.agentMessages[0].id;
+
+    // Invalid ID -> 404
+    const badQuoteRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages`,
+      headers: authHeaders,
+      body: { content: '引用不存在的消息', replyToMessageIds: [q1Id, 'msg-does-not-exist'] },
+    });
+    assert.equal(badQuoteRes.status, 404);
+
+    const multiQuoteRes = await sendHttp(port, {
+      method: 'POST',
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages`,
+      headers: authHeaders,
+      body: {
+        content: '请结合上面两条消息给出总结',
+        replyToMessageIds: [q1Id, q2Id, q1Id], // duplicate q1Id should be deduped
+      },
+    });
+    assert.equal(multiQuoteRes.status, 201);
+    const mqUser = multiQuoteRes.json.userMessage;
+    assert.deepEqual(mqUser.replyToMessageIds, [q1Id, q2Id]);
+    assert.equal(mqUser.replyToMsgId, q1Id);
+    assert.equal(mqUser.replyToMessageId, q1Id);
+    assert.equal(mqUser.replyToSnapshots.length, 2);
+    assert.equal(mqUser.replyToSnapshots[0].id, q1Id);
+    assert.equal(mqUser.replyToSnapshots[1].id, q2Id);
+    assert.deepEqual(mqUser.replyToSnapshot, mqUser.replyToSnapshots[0]);
+
+    // Verify GET /messages returns persisted multi-quote fields cleanly
+    const readBackMq = await sendHttp(port, {
+      path: `/api/agent-chat/rooms/${dmRoomId}/messages`,
+      headers: authHeaders,
+    });
+    const mqStored = readBackMq.json.messages.find((m) => m.id === mqUser.id);
+    assert.deepEqual(mqStored.replyToMessageIds, [q1Id, q2Id]);
+    assert.equal(mqStored.replyToSnapshots.length, 2);
+
+    // Verify DSH prompt contains BOTH quoted messages in exact order!
+    const mqTaskReq = mockRequests.filter((r) => r.method === 'POST' && r.path === '/v1/tasks').at(-1);
+    const idx1 = mqTaskReq.body.prompt.indexOf('【用户引用的第 1 条消息（');
+    const idx2 = mqTaskReq.body.prompt.indexOf('【用户引用的第 2 条消息（');
+    assert.ok(idx1 >= 0, 'prompt must inject 1st quoted message');
+    assert.ok(idx2 > idx1, 'prompt must inject 2nd quoted message after 1st');
+    assert.ok(mqTaskReq.body.prompt.includes('你好'), '1st quoted message text missing');
+    assert.ok(mqTaskReq.body.prompt.includes('收到（模型=antigravity/gemini-2.5-pro）'), '2nd quoted message text missing');
+  } finally {
+    await new Promise((resolve) => mockDshServer.close(resolve));
     await app.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }

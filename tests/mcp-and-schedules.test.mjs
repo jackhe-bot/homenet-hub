@@ -529,7 +529,7 @@ describe('2. Streamable HTTP MCP Server, Token Scope Isolation, Guards & Stdio B
     });
     fullScopeRawToken = fullCreated.rawToken;
 
-    // Overview endpoint returns 4 connection guides and hides rawToken
+    // Overview endpoint returns universal connection guide and hides rawToken
     const ovRes = await fetch(`${baseUrl}/api/mcp-admin/overview`, {
       headers: { 'X-Admin-Token': harness.config.adminToken },
     });
@@ -537,9 +537,11 @@ describe('2. Streamable HTTP MCP Server, Token Scope Isolation, Guards & Stdio B
     const ovData = await ovRes.json();
     assert.equal(ovData.tokens.length, 2);
     assert.ok(!JSON.stringify(ovData.tokens).includes(readOnlyRawToken));
-    assert.equal(ovData.connectionGuides.guides.length, 4);
-    const workerGuide = ovData.connectionGuides.guides.find((g) => g.id === 'dsh-worker');
-    assert.ok(workerGuide.stdioBridgeFallbackSnippet.includes('HOMENET_MCP_CRED'));
+    assert.equal(ovData.connectionGuides.guides.length, 1);
+    const universalGuide = ovData.connectionGuides.guides.find((g) => g.id === 'universal-http');
+    assert.ok(universalGuide);
+    assert.ok(universalGuide.snippet.includes('/api/mcp'));
+    assert.ok(Array.isArray(ovData.mcpServers));
   });
 
   test('enforces strict scope visibility in tools/list and denies unauthorized tools/call', async () => {

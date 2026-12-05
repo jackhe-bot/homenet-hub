@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -3244,6 +3245,394 @@ export async function handleMcpProtocolRoutes(ctx) {
 }
 
 // =============================================================================
+// Installed MCP Servers & Role Authorization Helpers
+// =============================================================================
+
+const DSH_MCP_CONTROL_PORT = 4429;
+const MCP_HOMENET_ALLOWED_ROLES_KEY = 'mcp_homenet_allowed_roles';
+const STANDARD_DSH_ROLES = Object.freeze([
+  'chief',
+  'operator',
+  'developer',
+  'reviewer',
+  'researcher',
+  'office',
+  'creator',
+  'guardian',
+]);
+const SAFE_MCP_ROLE_ID_RE = /^[a-z0-9_-]{1,32}$/;
+const REMOTE_MCP_SERVER_PRIORITY = new Map([
+  ['fnos', 0],
+  ['home-assets', 1],
+  ['connected-services', 2],
+]);
+
+function normalizeAllowedRolesInput(raw) {
+  if (!Array.isArray(raw)) {
+    throw makeHttpError(400, 'allowedRoles 必须为角色 ID 数组');
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const role = String(item ?? '').trim();
+    if (!role) {
+      throw makeHttpError(400, 'allowedRoles 中不能包含空角色 ID');
+    }
+    if (role !== '*' && !SAFE_MCP_ROLE_ID_RE.test(role)) {
+      throw makeHttpError(400, `非法角色 ID: ${role.slice(0, 40)}`);
+    }
+    if (!seen.has(role)) {
+      seen.add(role);
+      out.push(role);
+    }
+  }
+  return out.includes('*') ? ['*'] : out;
+}
+
+function readHomenetAllowedRoles(db) {
+  if (!db) return ['*'];
+  let raw;
+  try {
+    const row = db.db
+      ?.prepare('SELECT value_json FROM settings WHERE key = ?')
+      .get(MCP_HOMENET_ALLOWED_ROLES_KEY);
+    if (row && typeof row.value_json === 'string') {
+      raw = JSON.parse(row.value_json);
+    }
+  } catch {
+    raw = undefined;
+  }
+  if (raw === undefined) {
+    try {
+      raw = db.getSettings?.()?.[MCP_HOMENET_ALLOWED_ROLES_KEY];
+    } catch {
+      raw = undefined;
+    }
+  }
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      raw = undefined;
+    }
+  }
+  if (!Array.isArray(raw)) {
+    return ['*'];
+  }
+  const seen = new Set();
+  const clean = [];
+  for (const item of raw) {
+    const role = String(item ?? '').trim();
+    if (!role) continue;
+    if (role !== '*' && !SAFE_MCP_ROLE_ID_RE.test(role)) continue;
+    if (!seen.has(role)) {
+      seen.add(role);
+      clean.push(role);
+    }
+  }
+  return clean.includes('*') ? ['*'] : clean;
+}
+
+function writeHomenetAllowedRoles(db, roles) {
+  if (!db?.db) {
+    throw makeHttpError(500, '数据库未初始化，无法保存角色授权');
+  }
+  db.db
+    .prepare(
+      `INSERT INTO settings (key, value_json) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`
+    )
+    .run(MCP_HOMENET_ALLOWED_ROLES_KEY, JSON.stringify(roles));
+}
+
+function buildBuiltinHomenetMcpServer(db) {
+  return {
+    id: 'homenet',
+    name: 'HomeNet Hub 内置工具',
+    description: '管理家庭网络节点、反代规则、PVE 虚拟机、随手记与往来账等全站工具',
+    source: 'HomeNet Hub 内置',
+    status: 'online',
+    statusLabel: `运行中 · ${MCP_TOOLS.length} 项工具`,
+    editableRoles: true,
+    allowedRoles: readHomenetAllowedRoles(db),
+    toolsSummary: ['家庭网络', 'PVE', '反代', '随手记', '往来账'],
+    policyNote: '受当前角色与本站权限控制',
+  };
+}
+
+function resolveDshMcpConnection(ctx) {
+  const settings = ctx?.db?.getSettings?.() || {};
+  const eff =
+    typeof ctx?.dsh?.getEffectiveConfig === 'function' ? ctx.dsh.getEffectiveConfig() : null;
+  const dbDshMap =
+    typeof ctx?.dsh?._readDbConfigMap === 'function' ? ctx.dsh._readDbConfigMap() : {};
+
+  const explicitUrl = String(
+    dbDshMap.dsh_url || settings.dsh_url || ctx?.config?.dsh?.url || ''
+  ).trim();
+  const dshUrl = explicitUrl || String(eff?.url || '').trim();
+  const dshToken = String(
+    eff?.apiToken || settings.dsh_api_token || ctx?.config?.dsh?.apiToken || ''
+  ).trim();
+  const demoMode = Boolean(ctx?.config?.demoMode);
+  return { dshUrl, dshToken, demoMode };
+}
+
+function requestDshMcpControlPlane({ hostname, method = 'GET', apiPath, token, body = undefined, timeoutMs = 2500 }) {
+  const targetUrl = new URL(apiPath.startsWith('/') ? apiPath : `/${apiPath}`, `http://${hostname}:${DSH_MCP_CONTROL_PORT}`);
+  const upperMethod = String(method || 'GET').toUpperCase();
+  const headers = {
+    Accept: 'application/json',
+    Authorization: `Bearer ${token}`,
+    Connection: 'close',
+  };
+
+  let payload = null;
+  if (body !== undefined && upperMethod !== 'GET' && upperMethod !== 'HEAD') {
+    payload = JSON.stringify(body);
+    headers['Content-Type'] = 'application/json; charset=utf-8';
+    headers['Content-Length'] = Buffer.byteLength(payload);
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(val);
+    };
+
+    const req = http.request(
+      targetUrl,
+      {
+        method: upperMethod,
+        headers,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = [];
+        let totalBytes = 0;
+        const maxBytes = 512 * 1024;
+
+        res.on('data', (chunk) => {
+          totalBytes += chunk.length;
+          if (totalBytes > maxBytes) {
+            req.destroy(new Error('12 号机 MCP 控制面响应过大'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('end', () => {
+          const rawText = Buffer.concat(chunks).toString('utf8');
+          let data = null;
+          if (rawText.trim()) {
+            try {
+              data = JSON.parse(rawText);
+            } catch {
+              data = null;
+            }
+          }
+          finish(null, {
+            statusCode: Number(res.statusCode || 0),
+            data,
+            rawText,
+          });
+        });
+        res.on('error', (err) => finish(err));
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error(`连接 12 号机 MCP 控制面超时（${timeoutMs}ms）`));
+    });
+    req.on('error', (err) => finish(err));
+
+    if (payload !== null) {
+      req.write(payload);
+    }
+    req.end();
+  });
+}
+
+function normalizeRemoteMcpServer(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || '').trim();
+  if (!id) return null;
+  const allowedRaw = raw.allowedRoles ?? raw.allowed_roles;
+  const allowedRoles = Array.isArray(allowedRaw)
+    ? [...new Set(allowedRaw.map((r) => String(r ?? '').trim()).filter(Boolean))]
+    : [];
+  const toolsRaw = raw.toolsSummary ?? raw.tools_summary;
+  const toolsSummary = Array.isArray(toolsRaw)
+    ? toolsRaw.map((t) => String(t ?? '').trim()).filter(Boolean)
+    : [];
+  const status = String(raw.status || 'online').trim() || 'online';
+  const defaultNameMap = {
+    fnos: '飞牛 NAS（fnOS）',
+    'home-assets': '家庭资产库',
+    'connected-services': '已连接服务',
+  };
+  const editableRoles =
+    typeof raw.editableRoles === 'boolean'
+      ? raw.editableRoles
+      : typeof raw.editable_roles === 'boolean'
+        ? raw.editable_roles
+        : id === 'fnos';
+
+  return {
+    ...raw,
+    id,
+    name: String(raw.name || defaultNameMap[id] || id).trim(),
+    description: String(raw.description || '').trim(),
+    source: String(raw.source || '12 号机 DSH').trim(),
+    status,
+    statusLabel: String(raw.statusLabel ?? raw.status_label ?? (status === 'online' ? '运行中' : '离线')).trim(),
+    editableRoles,
+    allowedRoles,
+    toolsSummary,
+    policyNote: String(raw.policyNote ?? raw.policy_note ?? '').trim(),
+  };
+}
+
+export async function listInstalledMcpServers(ctx) {
+  const homenetServer = buildBuiltinHomenetMcpServer(ctx?.db);
+  const { dshUrl, dshToken, demoMode } = resolveDshMcpConnection(ctx);
+
+  if (demoMode) {
+    const demoFnos = {
+      id: 'fnos',
+      name: '飞牛 NAS（fnOS）',
+      description: '查询和管理飞牛 NAS 文件目录、系统状态、存储卷与媒体库服务（Demo 模拟）',
+      source: '12 号机 DSH（Demo）',
+      status: 'online',
+      statusLabel: '运行中 · Demo 模拟',
+      editableRoles: true,
+      allowedRoles: [...STANDARD_DSH_ROLES],
+      toolsSummary: ['系统状态', '存储卷', '文件检索', '应用服务'],
+      policyNote: 'Demo 模式模拟数据；连接 12 号机后将实时同步 fnOS 角色白名单',
+    };
+    return [demoFnos, homenetServer];
+  }
+
+  if (!dshUrl || !dshToken) {
+    return [
+      homenetServer,
+      {
+        id: 'dsh-remote-mcp',
+        name: '12 号机外部 MCP 服务',
+        description: '尚未配置 12 号机 DSH 地址或 API Token，配置后将自动发现 fnOS 飞牛 NAS 等 12 号机 MCP 服务',
+        source: '12 号机 DSH',
+        status: 'offline',
+        statusLabel: '未配置',
+        editableRoles: false,
+        allowedRoles: [],
+        toolsSummary: ['fnos', 'home-assets', 'connected-services'],
+        policyNote: '请先在 AI 群聊 / DSH 设置中配置 12 号机连接信息',
+      },
+    ];
+  }
+
+  let hostname = '';
+  try {
+    hostname = new URL(dshUrl).hostname;
+  } catch {
+    return [
+      homenetServer,
+      {
+        id: 'dsh-remote-mcp',
+        name: '12 号机外部 MCP 服务',
+        description: '12 号机 DSH 地址格式无效，无法查询远程 MCP 服务清单',
+        source: '12 号机 DSH',
+        status: 'offline',
+        statusLabel: '地址无效',
+        editableRoles: false,
+        allowedRoles: [],
+        toolsSummary: ['fnos', 'home-assets', 'connected-services'],
+        policyNote: `当前配置地址：${dshUrl}`,
+      },
+    ];
+  }
+
+  try {
+    const resp = await requestDshMcpControlPlane({
+      hostname,
+      method: 'GET',
+      apiPath: '/v1/mcp/servers',
+      token: dshToken,
+      timeoutMs: 2500,
+    });
+
+    if (resp.statusCode >= 200 && resp.statusCode < 300 && resp.data) {
+      const rawList = Array.isArray(resp.data)
+        ? resp.data
+        : Array.isArray(resp.data.servers)
+          ? resp.data.servers
+          : Array.isArray(resp.data.mcpServers)
+            ? resp.data.mcpServers
+            : Array.isArray(resp.data.items)
+              ? resp.data.items
+              : null;
+
+      if (rawList) {
+        const remoteServers = rawList
+          .map((item) => normalizeRemoteMcpServer(item))
+          .filter((item) => item && item.id !== 'homenet')
+          .map((item, index) => ({ item, index }))
+          .sort((a, b) => {
+            const pa = REMOTE_MCP_SERVER_PRIORITY.has(a.item.id)
+              ? REMOTE_MCP_SERVER_PRIORITY.get(a.item.id)
+              : 10;
+            const pb = REMOTE_MCP_SERVER_PRIORITY.has(b.item.id)
+              ? REMOTE_MCP_SERVER_PRIORITY.get(b.item.id)
+              : 10;
+            return pa !== pb ? pa - pb : a.index - b.index;
+          })
+          .map((entry) => entry.item);
+
+        return [...remoteServers, homenetServer];
+      }
+    }
+
+    const detail =
+      resp.data?.error ||
+      resp.data?.message ||
+      (resp.statusCode ? `HTTP ${resp.statusCode}` : '响应格式无效');
+    return [
+      homenetServer,
+      {
+        id: 'dsh-remote-mcp',
+        name: '12 号机外部 MCP 服务',
+        description: '暂时无法从 12 号机 MCP 控制面（端口 4429）获取 fnOS 等服务清单',
+        source: `12 号机 (${hostname}:${DSH_MCP_CONTROL_PORT})`,
+        status: 'offline',
+        statusLabel: '暂不可达',
+        editableRoles: false,
+        allowedRoles: [],
+        toolsSummary: ['fnos', 'home-assets', 'connected-services'],
+        policyNote: `同步失败：${String(detail).slice(0, 120)}`,
+      },
+    ];
+  } catch (err) {
+    return [
+      homenetServer,
+      {
+        id: 'dsh-remote-mcp',
+        name: '12 号机外部 MCP 服务',
+        description: '暂时无法连接 12 号机 MCP 控制面（端口 4429），已降级仅显示本站内置 MCP 服务',
+        source: `12 号机 (${hostname}:${DSH_MCP_CONTROL_PORT})`,
+        status: 'offline',
+        statusLabel: '暂不可达',
+        editableRoles: false,
+        allowedRoles: [],
+        toolsSummary: ['fnos', 'home-assets', 'connected-services'],
+        policyNote: `连接异常：${String(err?.message || '未知错误').slice(0, 120)}`,
+      },
+    ];
+  }
+}
+
+// =============================================================================
 // Connection Guides Builder & Admin Panel Routes (/api/mcp-admin/*)
 // =============================================================================
 
@@ -3251,97 +3640,33 @@ export function buildMcpConnectionGuides(baseUrl) {
   const cleanBase = String(baseUrl || 'http://127.0.0.1:8787').trim().replace(/\/+$/, '');
   const mcpUrl = `${cleanBase}/api/mcp`;
   const bridgeUrl = `${cleanBase}/api/mcp/bridge.mjs`;
+  const standardConfigJson = JSON.stringify(
+    {
+      mcpServers: {
+        homenet: {
+          type: 'http',
+          url: mcpUrl,
+          headers: { Authorization: 'Bearer <YOUR_MCP_TOKEN>' },
+        },
+      },
+    },
+    null,
+    2
+  );
 
   return {
     mcpEndpoint: mcpUrl,
     bridgeScriptUrl: bridgeUrl,
+    transport: 'streamable-http',
+    authHeader: 'Authorization: Bearer <YOUR_MCP_TOKEN>',
+    standardConfigJson,
     guides: [
       {
-        id: 'dsh-agy',
-        title: '12 机 dsh-agy（Gemini ACP 执行器）一键接入',
-        format: 'bash',
-        command: `agy mcp add --type http --header "Authorization: Bearer <YOUR_MCP_TOKEN>" homenet ${mcpUrl}`,
-        notes: '原生 Streamable HTTP 直连；建议按需颁发只读 (read) 或常规运维 (read+write) 令牌。',
-      },
-      {
-        id: 'dsh-worker',
-        title: '12 机 DSH 原生 Worker（/etc/dsh-task/plugins.json）',
+        id: 'universal-http',
+        title: '通用标准 MCP（Streamable HTTP）',
         format: 'json',
-        streamableHttpSnippet: JSON.stringify(
-          {
-            mcpServers: {
-              homenet: {
-                package: '@deepseek-ai/dsh-mcp-client',
-                config: {
-                  transport: 'streamable-http',
-                  url: mcpUrl,
-                  headers: {
-                    Authorization: 'Bearer <YOUR_MCP_TOKEN>',
-                  },
-                },
-              },
-            },
-          },
-          null,
-          2
-        ),
-        stdioBridgeFallbackSnippet: JSON.stringify(
-          {
-            mcpServers: {
-              homenet: {
-                package: '@deepseek-ai/dsh-mcp-client',
-                config: {
-                  transport: 'stdio',
-                  command: 'node',
-                  args: [
-                    '/usr/local/bin/homenet-mcp-bridge.mjs',
-                    '--url',
-                    mcpUrl,
-                    '--cred-file',
-                    '/etc/dsh-task/homenet.cred',
-                    '--insecure',
-                  ],
-                  env: {
-                    HOMENET_MCP_URL: mcpUrl,
-                    HOMENET_MCP_CRED: '<YOUR_MCP_TOKEN>',
-                  },
-                },
-              },
-            },
-          },
-          null,
-          2
-        ),
-        installBridgeCommand: `curl -sk ${bridgeUrl} -o /usr/local/bin/homenet-mcp-bridge.mjs && chmod +x /usr/local/bin/homenet-mcp-bridge.mjs`,
-        sandboxNote:
-          '注意：1) 若 dsh-task@.service 配置了 IPAddressDeny=any，需在 systemd drop-in 的 IPAddressAllow= 中放行 HomeNet Hub 所在局域网/Tailscale IP；2) @deepseek-ai/dsh-mcp-client 会清洗匹配 /KEY|PASSWORD|SECRET|TOKEN/i 的父进程环境变量，stdio 桥接脚本专门提供不含敏感词根的 HOMENET_MCP_CRED / HOMENET_BEARER 与 --cred-file 参数规避清洗。',
-      },
-      {
-        id: 'hermes-agent',
-        title: 'Hermes Agent（~/.hermes/config.yaml）',
-        format: 'yaml',
-        snippet: [
-          'mcp_servers:',
-          '  homenet:',
-          '    transport: streamable_http',
-          `    url: "${mcpUrl}"`,
-          '    headers:',
-          '      Authorization: "Bearer <YOUR_MCP_TOKEN>"',
-        ].join('\n'),
-      },
-      {
-        id: 'codex-cli',
-        title: 'Codex CLI（.codex/config.toml）',
-        format: 'toml',
-        snippet: [
-          '[mcp_servers.homenet]',
-          `url = "${mcpUrl}"`,
-          'http_headers = { "Authorization" = "Bearer <YOUR_MCP_TOKEN>" }',
-          '',
-          '# 若使用内网自签名 HTTPS 证书，可改用零依赖 stdio 桥接：',
-          '# command = "node"',
-          `# args = ["/usr/local/bin/homenet-mcp-bridge.mjs", "--url", "${mcpUrl}", "--cred", "<YOUR_MCP_TOKEN>", "--insecure"]`,
-        ].join('\n'),
+        snippet: standardConfigJson,
+        notes: '适用于所有支持标准 Streamable HTTP 的 MCP 客户端，无需区分客户端类型。',
       },
     ],
   };
@@ -3364,6 +3689,7 @@ export async function handleMcpAdminRoutes(ctx) {
     const baseUrl = resolveBaseUrl(req, config, db.getSettings());
     const tokens = listMcpTokens(db);
     const recentCalls = listRecentMcpCalls(db, 100);
+    const mcpServers = await listInstalledMcpServers(ctx);
     const statsRow = db.db
       .prepare(`
         SELECT
@@ -3381,6 +3707,7 @@ export async function handleMcpAdminRoutes(ctx) {
       tokens,
       toolsCatalog: getMcpToolsCatalog(),
       recentCalls,
+      mcpServers,
       stats: {
         tokensTotal: tokens.length,
         tokensEnabled: tokens.filter((t) => t.enabled).length,
@@ -3392,6 +3719,125 @@ export async function handleMcpAdminRoutes(ctx) {
       },
       connectionGuides: buildMcpConnectionGuides(baseUrl),
     });
+  }
+
+  // GET /api/mcp-admin/servers
+  if (method === 'GET' && pathname === '/api/mcp-admin/servers') {
+    const mcpServers = await listInstalledMcpServers(ctx);
+    return sendJson(res, 200, {
+      ok: true,
+      mcpServers,
+    });
+  }
+
+  // PUT /api/mcp-admin/servers/:id/roles
+  const serverRolesMatch = pathname.match(/^\/api\/mcp-admin\/servers\/([^/]+)\/roles$/);
+  if (serverRolesMatch) {
+    if (method !== 'PUT') {
+      return sendError(res, 405, 'Method not allowed');
+    }
+    const serverId = safeDecodeURIComponent(serverRolesMatch[1]).trim();
+    const body = await readJsonBody(req);
+    const rawRoles = body.allowedRoles !== undefined ? body.allowedRoles : body.allowed_roles;
+    const cleanRoles = normalizeAllowedRolesInput(rawRoles);
+
+    if (serverId === 'homenet') {
+      writeHomenetAllowedRoles(db, cleanRoles);
+      db.addAudit({
+        actor: user.username,
+        module: 'mcp',
+        action: 'update_mcp_server_roles',
+        target: 'homenet',
+        detail: `allowedRoles=[${cleanRoles.join(',')}]`,
+        status: 'ok',
+      });
+      const mcpServers = await listInstalledMcpServers(ctx);
+      const server =
+        mcpServers.find((item) => item.id === 'homenet') || buildBuiltinHomenetMcpServer(db);
+      return sendJson(res, 200, {
+        ok: true,
+        server,
+        mcpServers,
+      });
+    }
+
+    if (serverId === 'fnos') {
+      const allowed_roles = cleanRoles.includes('*') ? [...STANDARD_DSH_ROLES] : cleanRoles;
+      const { dshUrl, dshToken } = resolveDshMcpConnection(ctx);
+      if (!dshUrl || !dshToken) {
+        return sendError(res, 400, '尚未配置 12 号机 DSH 地址或 API Token，无法更新 fnOS 角色授权');
+      }
+      let hostname = '';
+      try {
+        hostname = new URL(dshUrl).hostname;
+      } catch {
+        return sendError(res, 400, '12 号机 DSH 地址格式无效，无法更新 fnOS 角色授权');
+      }
+
+      let resp;
+      try {
+        resp = await requestDshMcpControlPlane({
+          hostname,
+          method: 'PUT',
+          apiPath: '/v1/mcp/fnos/roles',
+          token: dshToken,
+          body: { allowed_roles },
+          timeoutMs: 4000,
+        });
+      } catch (err) {
+        return sendError(
+          res,
+          502,
+          `连接 12 号机 MCP 控制面失败，无法同步 fnOS 角色授权：${err?.message || '网络异常'}`
+        );
+      }
+
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        const detail =
+          resp.data?.error ||
+          resp.data?.message ||
+          resp.rawText?.slice(0, 160) ||
+          `HTTP ${resp.statusCode}`;
+        return sendError(
+          res,
+          502,
+          `12 号机更新 fnOS 角色授权失败（HTTP ${resp.statusCode}）：${detail}`
+        );
+      }
+
+      db.addAudit({
+        actor: user.username,
+        module: 'mcp',
+        action: 'update_mcp_server_roles',
+        target: 'fnos',
+        detail: `allowed_roles=[${allowed_roles.join(',')}]`,
+        status: 'ok',
+      });
+
+      const mcpServers = await listInstalledMcpServers(ctx);
+      const server =
+        mcpServers.find((item) => item.id === 'fnos') ||
+        normalizeRemoteMcpServer(resp.data?.server || { id: 'fnos', allowed_roles });
+      return sendJson(res, 200, {
+        ok: true,
+        server,
+        mcpServers,
+      });
+    }
+
+    if (serverId === 'home-assets' || serverId === 'connected-services') {
+      return sendError(
+        res,
+        400,
+        `MCP 服务 "${serverId}" 为只读服务，其角色授权由 12 号机策略文件托管，不支持在此修改`
+      );
+    }
+
+    return sendError(
+      res,
+      400,
+      `MCP 服务 "${serverId}" 不支持修改角色授权（仅支持 homenet 与 fnos，其余服务由 12 号机策略文件托管）`
+    );
   }
 
   // POST /api/mcp-admin/tokens

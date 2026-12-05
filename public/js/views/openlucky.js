@@ -25,6 +25,9 @@ import {
 } from '../components.js';
 
 const OL_SVG_SHIELD = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
+const OL_SVG_KEY_SM = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>';
+const OL_SVG_GLOBE_SM = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><line x1="2.5" y1="12" x2="21.5" y2="12"/><path d="M12 2.5a14.5 14.5 0 0 1 3.8 9.5 14.5 14.5 0 0 1-3.8 9.5 14.5 14.5 0 0 1-3.8-9.5 14.5 14.5 0 0 1 3.8-9.5z"/></svg>';
+const OL_SVG_LOCK_SM = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
 const OL_SVG_KEY = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>';
 const OL_SVG_GLOBE = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
 const OL_SVG_LOCK = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;flex-shrink:0;" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
@@ -507,11 +510,13 @@ function renderServiceIdentityHtml({
   const copyVal = href || `https://${domain}`;
   const canPick = Boolean(allowIconPick && domain && !domain.includes('*'));
   const avatarInner = `
-    ${
-      iconUrl
-        ? `<img class="ol-svc-img" src="${esc(iconUrl)}" alt="" loading="lazy" data-ol-avatar-img="1" /><span class="ol-svc-fallback" hidden>${fallbackMarkup}</span>`
-        : fallbackMarkup
-    }
+    <span class="ol-svc-avatar-clip" style="width:22px;height:22px;max-width:100%;max-height:100%;overflow:hidden;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;pointer-events:none;">
+      ${
+        iconUrl
+          ? `<img class="ol-svc-img" src="${esc(iconUrl)}" alt="" loading="lazy" data-ol-avatar-img="1" style="width:100%;height:100%;max-width:22px;max-height:22px;object-fit:contain;" /><span class="ol-svc-fallback" hidden>${fallbackMarkup}</span>`
+          : fallbackMarkup
+      }
+    </span>
     <span class="pulse-dot ${esc(dotTone)}" ${dotAttr}></span>
   `;
   const homeIconSvg =
@@ -2259,16 +2264,20 @@ export async function renderView(containerEl, ctx = {}) {
     return renderCompactTargetBtn(getEffectiveUpstream(rule), extraCls);
   }
 
+  function renderSanitizeBadgeHtml() {
+    return `<span class="ol-micro-badge ol-sanitize-chip" style="display:inline-flex;align-items:center;height:22px;padding:0 6px;border-radius:6px;font-size:10.5px;font-weight:600;line-height:1;white-space:nowrap;flex-shrink:0;background:var(--ios-surface-low, var(--bg-tonal));color:var(--text-secondary);border:1px solid var(--ios-divider, var(--border-subtle));" title="清除公网请求携带的内网免登录凭据，防止伪装成内网访问">防伪</span>`;
+  }
+
   function renderAuthProtectionBadgeHtml(rule, gwRoute) {
     const sec = getRuleSecurity(rule);
     if (gwRoute && gwRoute.authMode === 'gateway' && gwRoute.enabled) {
       const tip = `经 HomeNet 面板登录代理保护 · 真实内网：${gwRoute.upstreamUrl || '—'}${gwRoute.useLanAutologin ? ' · 已串接自动填密' : ''}`;
-      return `<span class="ol-micro-badge ol-badge-gateway" title="${esc(tip)}">${OL_SVG_SHIELD}<span>面板登录代理</span></span>`;
+      return `<span class="ol-micro-badge ol-auth-chip is-gateway" style="display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 7.5px;border-radius:999px;font-size:11px;font-weight:600;line-height:1;white-space:nowrap;flex-shrink:0;background:var(--teal-dim, var(--accent-dim));color:var(--teal-text, var(--accent-text));border:1px solid color-mix(in srgb, var(--teal, var(--accent)) 28%, transparent);" title="${esc(tip)}">${OL_SVG_LOCK_SM}<span>登录代理</span></span>`;
     }
     if ((gwRoute && gwRoute.authMode === 'oidc') || sec.sso) {
-      return `<span class="ol-micro-badge accent" title="应用原生 SSO / OIDC 身份认证">${OL_SVG_KEY}<span>应用原生 SSO</span></span>`;
+      return `<span class="ol-micro-badge ol-auth-chip is-sso" style="display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 7.5px;border-radius:999px;font-size:11px;font-weight:600;line-height:1;white-space:nowrap;flex-shrink:0;background:var(--indigo-dim, var(--accent-dim));color:var(--indigo-text, var(--accent-text));border:1px solid var(--indigo-border, var(--accent-border));" title="应用原生 SSO / OIDC 身份认证">${OL_SVG_KEY_SM}<span>原生 SSO</span></span>`;
     }
-    return `<span class="ol-micro-badge neutral" title="直通模式，不经过面板登录校验">${OL_SVG_GLOBE}<span>直通</span></span>`;
+    return `<span class="ol-micro-badge ol-auth-chip is-direct" style="display:inline-flex;align-items:center;gap:3.5px;height:22px;padding:0 7px;border-radius:999px;font-size:11px;font-weight:550;line-height:1;white-space:nowrap;flex-shrink:0;background:var(--ios-surface-low, var(--bg-tonal));color:var(--text-muted);border:1px solid var(--ios-divider, var(--border-subtle));" title="直通模式，不经过面板登录校验">${OL_SVG_GLOBE_SM}<span>直通</span></span>`;
   }
 
   function renderWafToggleBtnHtml(rule, { compact = false } = {}) {
@@ -2278,14 +2287,23 @@ export async function renderView(containerEl, ctx = {}) {
     const title = isOn
       ? `WAF 防护已开启${rule.wafRealUpstream ? `（真实后端：${rule.wafRealUpstream}）` : ''}，点击一键切回直连（写前自动备份）`
       : 'WAF 未开启，点击一键零中断接入 WAF 防护（写前自动备份）';
+    const pillStyle = isOn
+      ? 'display:inline-flex;align-items:center;justify-content:center;gap:4.5px;width:auto;height:22px;padding:0 7.5px;border-radius:999px;font-size:11px;font-weight:650;line-height:1;white-space:nowrap;flex-shrink:0;background:var(--ok-dim);color:var(--ok-text);border:1px solid var(--ok-border);'
+      : 'display:inline-flex;align-items:center;justify-content:center;gap:4.5px;width:auto;height:22px;padding:0 7.5px;border-radius:999px;font-size:11px;font-weight:600;line-height:1;white-space:nowrap;flex-shrink:0;background:var(--ios-surface-low, var(--bg-tonal));color:var(--text-muted);border:1px solid var(--ios-divider, var(--border-subtle));';
+    const dotStyle = isOn
+      ? 'width:6px;height:6px;border-radius:50%;background:var(--ok);flex-shrink:0;'
+      : 'width:6px;height:6px;border-radius:50%;background:currentColor;opacity:0.45;flex-shrink:0;';
     return `
       <button type="button"
-        class="ol-waf-pill ol-waf-switch ${isOn ? 'is-on' : 'is-off'} ${compact ? 'compact' : ''} ${busy ? 'is-busy' : ''}"
+        class="ol-waf-pill ol-waf-chip ${isOn ? 'is-on' : 'is-off'} ${compact ? 'compact' : ''} ${busy ? 'is-busy' : ''}"
+        style="${pillStyle}"
         data-toggle-waf-rule="${esc(rule.id)}"
+        data-toggle-waf="${esc(rule.id)}"
         data-waf-next="${isOn ? '0' : '1'}"
         ${busy ? 'disabled' : ''}
         aria-label="${isOn ? 'WAF已开启，点击关闭' : 'WAF未开启，点击开启'}" aria-pressed="${isOn}" title="${esc(title)}">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 4.5 5.2 7.5 8 9 2.8-1.5 8-4.5 8-9V6z"/>${isOn ? '<path d="m8.5 12 2.3 2.3 4.7-4.7"/>' : '<path d="M12 8v5m0 3h.01"/>'}</svg>
+        <span class="ol-waf-dot" style="${dotStyle}" aria-hidden="true"></span>
+        <span>WAF</span>
       </button>
     `;
   }
@@ -2477,19 +2495,12 @@ export async function renderView(containerEl, ctx = {}) {
           }
         </div>
 
-        <!-- Security & Independent WAF Toggle (Both Public & LAN tables) -->
-        ${
-          !isHome
-            ? `<div class="ol-cell-sec">
-                ${renderWafToggleBtnHtml(rule)}
-                ${renderAuthProtectionBadgeHtml(rule, gwRoute)}
-                ${sec.sanitize ? `<span class="ol-micro-badge neutral" title="清除公网请求携带的内网免登录凭据，防止伪装成内网访问">${OL_SVG_SHIELD}<span>防伪造鉴权</span></span>` : ''}
-              </div>`
-            : `<div class="ol-cell-sec">
-                ${renderWafToggleBtnHtml(rule)}
-                ${renderAuthProtectionBadgeHtml(rule, gwRoute)}
-              </div>`
-        }
+        <!-- Security & Auth Single-Line Capsule Row (Both Public & LAN tables) -->
+        <div class="ol-cell-sec ol-sec-inline" style="display:inline-flex;align-items:center;flex-wrap:nowrap;white-space:nowrap;gap:5px;min-width:0;">
+          ${renderWafToggleBtnHtml(rule)}
+          ${renderAuthProtectionBadgeHtml(rule, gwRoute)}
+          ${!isHome && sec.sanitize ? renderSanitizeBadgeHtml() : ''}
+        </div>
 
         ${renderAccessPermissionsHtml(pair)}
 
@@ -2554,7 +2565,7 @@ export async function renderView(containerEl, ctx = {}) {
         </label>
         <div>服务名称</div><div>${renderSortButtonHtml('domain', '域名')}</div>
         <div>${renderSortButtonHtml('target', '服务地址')}</div>
-        <div>${isHome ? 'WAF 防护' : '安全与 WAF'}</div>
+        <div>安全与鉴权</div>
         <div>访问权限</div>
         <div>服务分组</div>
         <div>${renderSortButtonHtml('certDays', 'SSL 证书')}</div>
@@ -2721,10 +2732,10 @@ export async function renderView(containerEl, ctx = {}) {
                 </label>
                 <div class="ol-entry-body ${def.enabled ? '' : 'is-off'}" data-entry-body>
                   ${renderRuleTargetHtml(def)}
-                  <div class="ol-entry-meta-row">
+                  <div class="ol-entry-meta-row ol-sec-inline" style="display:inline-flex;align-items:center;flex-wrap:nowrap;white-space:nowrap;gap:5px;">
                     ${renderWafToggleBtnHtml(def, { compact: true })}
                     ${renderAuthProtectionBadgeHtml(def, gwRoute)}
-                    ${defSec.sanitize ? '<span class="ol-micro-badge neutral" title="清除公网请求携带的内网免登录凭据，防止伪装成内网访问">防伪造鉴权</span>' : ''}
+                    ${defSec.sanitize ? renderSanitizeBadgeHtml() : ''}
                   </div>
                 </div>`
               : `<button type="button" class="ol-add-side-btn" data-quick-complete-domain="${esc(pair.domain)}" data-quick-complete-side="default">+ 补公网</button>`
@@ -2925,7 +2936,7 @@ export async function renderView(containerEl, ctx = {}) {
             </span>
             ${renderWafToggleBtnHtml(rule, { compact: true })}
             ${!isHome ? renderAuthProtectionBadgeHtml(rule, gwRoute) : ''}
-            ${!isHome && sec.sanitize ? '<span class="ol-micro-badge neutral" title="清除公网请求携带的内网免登录凭据，防止伪装成内网访问">防伪造鉴权</span>' : ''}
+            ${!isHome && sec.sanitize ? renderSanitizeBadgeHtml() : ''}
             ${isSplit ? '<span class="ol-micro-badge warn">⇄ 异于公网</span>' : ''}
             ${isSameTarget ? `<span class="muted" style="font-size:11px;">${pair.defaultRule?.viaWaf ? '直连 · 同真实后端' : '同公网目标'}</span>` : ''}
           </div>
@@ -2959,9 +2970,15 @@ export async function renderView(containerEl, ctx = {}) {
     const partialOn = enabledCount > 0 && enabledCount < rulesPresent.length;
     const dotTone = allOff ? 'muted' : partialOn ? 'warn' : 'ok';
 
-    const avatarInner = cardIconUrl
-      ? `<img class="ol-svc-img" src="${esc(cardIconUrl)}" alt="" loading="lazy" data-ol-avatar-img="1" /><span class="ol-svc-fallback" hidden><span style="width:18px;height:18px;display:inline-flex;">${gStyle.icon}</span></span>`
-      : `<span style="width:18px;height:18px;display:inline-flex;">${gStyle.icon}</span>`;
+    const avatarInner = `
+      <span class="ol-svc-avatar-clip" style="width:28px;height:28px;max-width:100%;max-height:100%;overflow:hidden;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;pointer-events:none;">
+        ${
+          cardIconUrl
+            ? `<img class="ol-svc-img" src="${esc(cardIconUrl)}" alt="" loading="lazy" data-ol-avatar-img="1" style="width:100%;height:100%;max-width:28px;max-height:28px;object-fit:contain;" /><span class="ol-svc-fallback" hidden><span style="width:18px;height:18px;display:inline-flex;">${gStyle.icon}</span></span>`
+            : `<span style="width:18px;height:18px;display:inline-flex;">${gStyle.icon}</span>`
+        }
+      </span>
+    `;
 
     return `
       <article class="bento-card reveal-item ${allOff ? 'is-disabled' : ''}" data-service-domain="${esc(pair.domain)}"
@@ -5050,13 +5067,19 @@ export async function renderView(containerEl, ctx = {}) {
             </div>
           </div>
           <button type="button"
-            class="ol-waf-pill ol-waf-switch ${isOn ? 'is-on' : 'is-off'} ${busy ? 'is-busy' : ''}"
+            class="ol-waf-pill ol-waf-chip ${isOn ? 'is-on' : 'is-off'} ${busy ? 'is-busy' : ''}"
+            style="${
+              isOn
+                ? 'display:inline-flex;align-items:center;justify-content:center;gap:5px;width:auto;height:26px;padding:0 10px;border-radius:999px;font-size:11.5px;font-weight:650;white-space:nowrap;flex-shrink:0;background:var(--ok-dim);color:var(--ok-text);border:1px solid var(--ok-border);'
+                : 'display:inline-flex;align-items:center;justify-content:center;gap:5px;width:auto;height:26px;padding:0 10px;border-radius:999px;font-size:11.5px;font-weight:600;white-space:nowrap;flex-shrink:0;background:var(--ios-surface-low, var(--bg-tonal));color:var(--text-secondary);border:1px solid var(--ios-divider, var(--border-subtle));'
+            }"
             aria-pressed="${isOn}" aria-label="${isOn ? '关闭 WAF 防护' : '开启 WAF 防护'}" title="${isOn ? '关闭 WAF 防护' : '开启 WAF 防护'}"
             data-drawer-toggle-waf="${esc(rule.id)}"
             data-drawer-waf-side="${side}"
             data-drawer-waf-next="${isOn ? '0' : '1'}"
             ${busy ? 'disabled' : ''}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 4.5 5.2 7.5 8 9 2.8-1.5 8-4.5 8-9V6z"/>${isOn ? '<path d="m8.5 12 2.3 2.3 4.7-4.7"/>' : '<path d="M12 8v5m0 3h.01"/>'}</svg>
+            <span class="ol-waf-dot" style="width:6.5px;height:6.5px;border-radius:50%;background:${isOn ? 'var(--ok)' : 'currentColor'};${isOn ? '' : 'opacity:0.45;'}flex-shrink:0;" aria-hidden="true"></span>
+            <span>${isOn ? 'WAF 已开' : '开启 WAF'}</span>
           </button>
         </div>
       `;
@@ -6183,6 +6206,7 @@ export async function renderView(containerEl, ctx = {}) {
     const img = ev.target;
     if (!(img instanceof HTMLImageElement) || img.dataset.olAvatarImg !== '1') return;
     img.hidden = true;
+    img.style.display = 'none';
     const box = img.closest('.ol-svc-avatar');
     box?.classList.remove('ol-svc-avatar-has-img');
     const fb = box?.querySelector('.ol-svc-fallback');

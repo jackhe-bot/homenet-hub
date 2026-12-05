@@ -675,7 +675,7 @@ export async function renderView(hostEl, ctx) {
             <!-- Cover Layer: Full-bleed Luo Xiaohei illustration + frosted bottom bar -->
             <div class="home-notes-cover">
               <img
-                src="/assets/bg-xiaohei-notes.jpg?v=20261205v7"
+                src="/assets/bg-xiaohei-notes.jpg?v=20261205v8"
                 alt="快速随手记"
                 class="home-notes-cover-img"
                 loading="eager"
@@ -875,6 +875,9 @@ export async function renderView(hostEl, ctx) {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const vmid = btn.getAttribute('data-pve-console');
+        try {
+          sessionStorage.setItem('homenet.pveIntent', JSON.stringify({ action: 'console', vmid: Number(vmid) || vmid, ts: Date.now() }));
+        } catch {}
         ctx.navigate('pve', { vmid, openConsole: true });
       });
     });
@@ -891,6 +894,9 @@ export async function renderView(hostEl, ctx) {
     hostEl.querySelectorAll('[data-open-pve-vm]').forEach((card) => {
       card.addEventListener('click', () => {
         const vmid = card.getAttribute('data-open-pve-vm');
+        try {
+          sessionStorage.setItem('homenet.pveIntent', JSON.stringify({ action: 'detail', vmid: Number(vmid) || vmid, ts: Date.now() }));
+        } catch {}
         ctx.navigate('pve', { vmid });
       });
     });

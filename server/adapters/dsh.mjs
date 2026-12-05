@@ -17,8 +17,8 @@ export const GEMINI_QUOTA_COOLDOWN_MS = 30_000;
 export const GEMINI_QUOTA_CACHE_TTL_MS = 5 * 60_000;
 const GEMINI_QUOTA_UNAVAILABLE_TTL_MS = 60_000;
 const DEEPSEEK_BALANCE_CACHE_TTL_MS = 5 * 60_000;
-const DEFAULT_EXECUTION_MODE = 'dsh_acp';
-const VALID_EXECUTION_MODES = new Set(['dsh_acp', 'dsh_role', 'local_acp']);
+const DEFAULT_EXECUTION_MODE = 'dsh_role';
+const VALID_EXECUTION_MODES = new Set(['dsh_role', 'dsh_acp']);
 const IDEMPOTENCY_KEY_RE = /^[a-zA-Z0-9_.-]{1,100}$/;
 const SAFE_ROLE_ID_RE = /^[a-zA-Z0-9_-]{1,65}$/;
 const SAFE_TASK_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
@@ -88,7 +88,7 @@ export const DEMO_ACP_MODELS = Object.freeze([
     available: false,
     isAcp: false,
     efforts: ['low', 'medium', 'high'],
-    reason: 'Codex 订阅已到期',
+    reason: 'GPT / OpenAI 订阅已停用',
   }),
 ]);
 
@@ -146,6 +146,24 @@ export function classifyModelFamily(entryOrId) {
     return 'codex';
   }
   return 'other';
+}
+
+export function extractModelSubfamily(entryOrId) {
+  const id = String(
+    typeof entryOrId === 'string' ? entryOrId : entryOrId?.id || entryOrId?.model || entryOrId?.modelName || ''
+  )
+    .trim()
+    .toLowerCase();
+  if (!id) return '';
+  if (id.includes('claude')) return 'claude';
+  if (id.includes('gemini')) return 'gemini';
+  if (/(?:^|[/._-])(?:gpt|codex|o[134](?:[-.]|$))/.test(id)) return 'openai';
+  if (id.includes('deepseek')) return 'deepseek';
+  if (id.includes('qwen')) return 'qwen';
+  if (id.includes('glm')) return 'glm';
+  if (id.includes('minimax')) return 'minimax';
+  if (id.includes('kimi') || id.includes('moonshot')) return 'kimi';
+  return '';
 }
 
 export function stripAnsiCodes(text) {
@@ -671,18 +689,38 @@ export function decoratePlanModels(rawPlanModels) {
     });
 }
 
-export function pickPreferredAcpModel(models = []) {
-  const list = decoratePlanModels(models);
-  const preferred = list.find(
-    (m) =>
-      m.available &&
-      (m.provider === 'antigravity' ||
-        m.id.toLowerCase().includes('gemini') ||
-        m.id.toLowerCase().startsWith('antigravity/'))
+export function pickPreferredAcpModel(models = [], opts = {}) {
+  const preferredFamily = String(opts?.preferredFamily || '').trim().toLowerCase();
+  const disabledSet =
+    opts?.disabledSet instanceof Set
+      ? opts.disabledSet
+      : Array.isArray(opts?.disabledModelIds)
+        ? new Set(opts.disabledModelIds.map((x) => String(x || '').trim()).filter(Boolean))
+        : null;
+  const list = decoratePlanModels(models).filter(
+    (m) => m.available && !(disabledSet && disabledSet.has(m.id))
   );
-  if (preferred) return preferred.id;
-  const fallbackAcp = list.find((m) => m.available && m.isAcp);
-  return fallbackAcp ? fallbackAcp.id : '';
+  const availableAcp = list.filter((m) => m.isAcp);
+  if (availableAcp.length === 0) return '';
+
+  // 1) Same-family available ACP model first (e.g. gemini-* stays on gemini-*, never jumps to claude-*)
+  if (preferredFamily) {
+    const sameFamily = availableAcp.find((m) => extractModelSubfamily(m.id) === preferredFamily);
+    if (sameFamily) return sameFamily.id;
+  }
+
+  // 2) Prefer Gemini ACP models before non-Gemini antigravity models (e.g. antigravity/claude-*)
+  const preferredGemini = availableAcp.find((m) => extractModelSubfamily(m.id) === 'gemini');
+  if (preferredGemini) return preferredGemini.id;
+
+  // 3) Next prefer any available antigravity/* ACP model
+  const preferredAntigravity = availableAcp.find(
+    (m) => m.provider === 'antigravity' || m.id.toLowerCase().startsWith('antigravity/')
+  );
+  if (preferredAntigravity) return preferredAntigravity.id;
+
+  // 4) Any remaining available ACP model
+  return availableAcp[0].id;
 }
 
 export function buildAcpTaskSpec({
@@ -1008,6 +1046,7 @@ export class DshAdapter {
     this._profilesCache = { at: 0, url: '', data: null };
     this._geminiQuotaState = { cache: null, cachedAt: 0, lastManualAt: 0 };
     this._deepseekBalanceCache = { at: 0, data: null };
+    this._host12QuotaCache = { at: 0, data: null };
     this._gatewayModelsCache = { at: 0, ids: null, url: '' };
     this._gatewayModelsInfoCache = { at: 0, url: '', keyHash: '', data: null };
   }
@@ -1067,6 +1106,15 @@ export class DshAdapter {
     }
   }
 
+  _readDisabledModelSet() {
+    const cfgMap = this._readDbConfigMap();
+    const raw = cfgMap.disabled_model_ids;
+    if (!raw) return new Set();
+    const parsed = parseJsonSafe(raw, []);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.map((x) => String(x || '').trim()).filter(Boolean));
+  }
+
   _readDbRolePrefsMap() {
     const map = new Map();
     if (!this.db?.db) return map;
@@ -1074,6 +1122,12 @@ export class DshAdapter {
       const rows = this.db.db.prepare('SELECT * FROM agent_chat_role_prefs').all();
       for (const row of rows) {
         if (!row?.role_id) continue;
+        const autoModel =
+          row.auto_model === 0 || row.auto_model === '0'
+            ? false
+            : row.auto_model === 1 || row.auto_model === '1'
+              ? true
+              : null;
         map.set(row.role_id, {
           roleId: row.role_id,
           name: row.name || '',
@@ -1083,6 +1137,7 @@ export class DshAdapter {
           color: row.color || '',
           keywords: parseJsonSafe(row.keywords_json, []),
           defaultModel: row.default_model || '',
+          autoModel,
           enabled: row.enabled !== 0,
           isCustom: Boolean(row.is_custom),
           updatedAt: row.updated_at || '',
@@ -1311,7 +1366,7 @@ export class DshAdapter {
     if (patch.executionMode !== undefined) {
       const execMode = String(patch.executionMode || '').trim();
       if (!VALID_EXECUTION_MODES.has(execMode)) {
-        throw createHttpError(400, 'executionMode 必须为 dsh_acp 或 dsh_role');
+        throw createHttpError(400, 'executionMode 必须为 dsh_role 或 dsh_acp');
       }
       upsert.run('execution_mode', execMode, ts);
     }
@@ -2313,17 +2368,161 @@ export class DshAdapter {
     }
   }
 
+  async fetchHost12QuotaSummary({ force = false, nowMs = Date.now(), override = null } = {}) {
+    if (!this.isLiveReady(override)) {
+      return null;
+    }
+    if (!force && this._host12QuotaCache.data && nowMs - this._host12QuotaCache.at < 60_000) {
+      return this._host12QuotaCache.data;
+    }
+    const cfg = this.getEffectiveConfig(override);
+    let host = '';
+    try {
+      host = new URL(cfg.url).hostname;
+    } catch {
+      return null;
+    }
+    if (!host || !cfg.apiToken) return null;
+    try {
+      const res = await this._rawHttpGet(`http://${host}:4429/v1/quota/summary`, {
+        tlsInsecure: true,
+        apiKey: cfg.apiToken,
+        timeoutMs: 3000,
+      });
+      if (res.statusCode >= 200 && res.statusCode < 300 && res.json && res.json.ok) {
+        this._host12QuotaCache = { at: nowMs, data: res.json };
+        return res.json;
+      }
+    } catch {
+      // Optional 12-host quota bridge
+    }
+    return this._host12QuotaCache.data || null;
+  }
+
   async fetchGeminiOfficialQuota(opts = {}) {
-    return fetchGeminiOfficialQuota({
+    const localRes = await fetchGeminiOfficialQuota({
       ...opts,
       state: this._geminiQuotaState,
     });
+    if (localRes?.status === 'ready' || typeof opts.execFn === 'function') {
+      return localRes;
+    }
+    const summary = await this.fetchHost12QuotaSummary({ force: Boolean(opts.force) });
+    const g = summary?.google;
+    const gData = g?.data;
+    if (gData && Array.isArray(gData.groups) && gData.groups.length > 0) {
+      const first = gData.groups[0];
+      const fivePct = first?.five_hour?.remaining_pct;
+      const weekPct = first?.weekly?.remaining_pct;
+      const toWindow = (w) => {
+        if (!w || w.remaining_pct === undefined || w.remaining_pct === null) return null;
+        const remain = Math.round(Math.max(0, Math.min(100, Number(w.remaining_pct))) * 100) / 100;
+        const used = Math.round((100 - remain) * 100) / 100;
+        const resetLabel = w.refresh ? `${w.refresh} 后刷新` : '正常周期';
+        return {
+          remainingPct: remain,
+          usedPct: used,
+          remainingPercent: remain,
+          usedPercent: used,
+          resetLabel,
+          resetText: resetLabel,
+        };
+      };
+      return {
+        status: 'ready',
+        stale: g.status === 'stale',
+        source: 'host12-quota',
+        planTier: g.status === 'stale' ? 'Antigravity（缓存快照）' : 'Antigravity',
+        fiveHour: toWindow(first.five_hour),
+        weekly: toWindow(first.weekly),
+        groups: gData.groups.map((grp) => ({
+          name: String(grp.name || ''),
+          fiveHour: toWindow(grp.five_hour),
+          weekly: toWindow(grp.weekly),
+        })),
+        fetchedAt: String(g.as_of || gData.observed_at || summary.updated || new Date().toISOString()),
+        reason: g.status === 'stale' ? '来自 12 号机最近一次成功采集的额度快照' : '',
+        cached: false,
+        cooldownBlocked: false,
+        cooldownRemainingSec: 0,
+      };
+    }
+    return localRes;
+  }
+
+  async fetchGptQuota({ force = false, nowMs = Date.now(), override = null } = {}) {
+    const summary = await this.fetchHost12QuotaSummary({ force, nowMs, override });
+    const gpt = summary?.gpt;
+    const data = gpt?.data;
+    if (!data || typeof data !== 'object') {
+      return {
+        status: 'unavailable',
+        source: 'host12-quota',
+        plan: '',
+        credits: null,
+        unlimited: false,
+        windows: [],
+        fetchedAt: '',
+        error: '',
+      };
+    }
+    const windows = Array.isArray(data.windows)
+      ? data.windows.map((w) => {
+          const remain = Math.max(0, Math.min(100, Number(w.remaining_pct ?? 0)));
+          const secs = Number(w.seconds || 0);
+          let windowLabel = '周期';
+          if (secs === 18000) windowLabel = '5 小时';
+          else if (secs === 604800) windowLabel = '7 天';
+          else if (secs >= 2500000 && secs <= 2700000) windowLabel = '月度免费额度';
+          else if (secs > 0) windowLabel = `${Math.round(secs / 3600)} 小时`;
+          return {
+            group: String(w.group || 'GPT'),
+            windowLabel,
+            seconds: secs,
+            remainingPercent: Math.round(remain * 100) / 100,
+            usedPercent: Math.round((100 - remain) * 100) / 100,
+            resetAt: w.reset ? new Date(Number(w.reset) * 1000).toISOString() : '',
+          };
+        })
+      : [];
+    const creditsNum = data.credits !== null && data.credits !== undefined && data.credits !== '' ? Number(data.credits) : null;
+    return {
+      status: gpt.status === 'ok' ? 'ready' : gpt.status === 'stale' ? 'stale' : 'unavailable',
+      stale: gpt.status === 'stale',
+      source: 'host12-quota',
+      plan: String(data.plan || ''),
+      credits: Number.isFinite(creditsNum) ? creditsNum : null,
+      unlimited: Boolean(data.unlimited),
+      windows,
+      fetchedAt: String(gpt.as_of || summary.updated || new Date(nowMs).toISOString()),
+      error: '',
+    };
   }
 
   async fetchDeepSeekBalance({ force = false, nowMs = Date.now(), override = null } = {}) {
     const cfg = this.getEffectiveConfig(override);
     const apiKey = String(override?.deepseekApiKey ?? cfg.deepseekApiKey ?? '').trim();
     if (!apiKey) {
+      const summary = await this.fetchHost12QuotaSummary({ force, nowMs, override });
+      const ds = summary?.deepseek;
+      const dsData = ds?.data;
+      if (dsData && Array.isArray(dsData.balances) && dsData.balances.length > 0) {
+        return {
+          status: 'ready',
+          stale: ds.status === 'stale',
+          source: 'host12-quota',
+          isAvailable: dsData.available !== false,
+          balanceInfos: dsData.balances.map((b) => ({
+            currency: String(b.currency || 'CNY'),
+            totalBalance: String(b.total_balance ?? '0'),
+            grantedBalance: String(b.granted_balance ?? '0'),
+            toppedUpBalance: String(b.topped_up_balance ?? '0'),
+          })),
+          fetchedAt: String(ds.as_of || summary.updated || new Date(nowMs).toISOString()),
+          error: '',
+          cached: false,
+        };
+      }
       return {
         status: 'unconfigured',
         isAvailable: false,
@@ -2529,11 +2728,25 @@ export class DshAdapter {
     return baseList;
   }
 
-  async resolveAcpModel({ roleDefaultModel = '', overrideModel = '', dynamicModel = '' } = {}) {
-    const models = await this.fetchModels();
+  async resolveAcpModel({
+    roleDefaultModel = '',
+    overrideModel = '',
+    dynamicModel = '',
+    disabledModelIds = null,
+    models: preloadedModels = null,
+  } = {}) {
+    const models = Array.isArray(preloadedModels) ? preloadedModels : await this.fetchModels();
+    const disabledSet =
+      disabledModelIds instanceof Set
+        ? disabledModelIds
+        : Array.isArray(disabledModelIds)
+          ? new Set(disabledModelIds.map((x) => String(x || '').trim()).filter(Boolean))
+          : this._readDisabledModelSet();
+
     const isUsableAcp = (candidate) =>
       Boolean(
         candidate &&
+          !disabledSet.has(candidate) &&
           ACP_MODEL_ID_RE.test(candidate) &&
           models.some((m) => m.id === candidate && m.available !== false && (m.isAcp || isAcpModelEntry(m)))
       );
@@ -2555,7 +2768,21 @@ export class DshAdapter {
     if (isUsableAcp(cleanDefault)) {
       return cleanDefault;
     }
-    return pickPreferredAcpModel(models) || DEFAULT_ACP_MODEL;
+
+    const preferredFamily =
+      extractModelSubfamily(cleanOverride) ||
+      extractModelSubfamily(cleanDynamic) ||
+      extractModelSubfamily(cleanRoleModel) ||
+      extractModelSubfamily(cleanDefault);
+
+    const picked = pickPreferredAcpModel(models, { preferredFamily, disabledSet });
+    if (picked) return picked;
+
+    if (!disabledSet.has(DEFAULT_ACP_MODEL)) {
+      return DEFAULT_ACP_MODEL;
+    }
+    const anyEnabled = decoratePlanModels(models).find((m) => m.available && !disabledSet.has(m.id));
+    return anyEnabled ? anyEnabled.id : DEFAULT_ACP_MODEL;
   }
 
   async getTask(tid, opts = {}) {
@@ -2692,7 +2919,10 @@ export class DshAdapter {
               ? pref.keywords
               : existing.keywords,
           defaultModel: pref.defaultModel ? pref.defaultModel : existing.defaultModel,
-          autoModel: !pref.defaultModel || pref.defaultModel === existing.defaultModel,
+          autoModel:
+            pref.autoModel !== null && pref.autoModel !== undefined
+              ? pref.autoModel
+              : !pref.defaultModel || pref.defaultModel === existing.defaultModel,
           enabled: pref.enabled,
         });
       } else {
@@ -2709,7 +2939,10 @@ export class DshAdapter {
           isReviewer: false,
           keywords: Array.isArray(pref.keywords) ? pref.keywords : [],
           defaultModel: pref.defaultModel || DEFAULT_ACP_MODEL,
-          autoModel: !pref.defaultModel,
+          autoModel:
+            pref.autoModel !== null && pref.autoModel !== undefined
+              ? pref.autoModel
+              : !pref.defaultModel,
           enabled: pref.enabled,
           source: 'local',
         });

@@ -201,6 +201,15 @@ function buildFallbackCommands(controlUrl, key) {
   };
 }
 
+const MESH_TAB_KEY = 'homenet.meshActiveTab';
+let lastMeshTab = (() => {
+  try {
+    return sessionStorage.getItem(MESH_TAB_KEY) === 'topology' ? 'topology' : 'devices';
+  } catch {
+    return 'devices';
+  }
+})();
+
 export async function renderView(containerEl, ctx = {}) {
   const pageMemory={};
   let destroyed = false;
@@ -214,8 +223,8 @@ export async function renderView(containerEl, ctx = {}) {
     data: null,
     search: '',
     filter: 'all', // all | online | offline | routes | pending | exit
+    activeTab: lastMeshTab, // devices | topology
     viewMode: localStorage.getItem('homenet.meshViewMode') === 'table' ? 'table' : 'card',
-    topoCollapsed: localStorage.getItem('homenet.meshTopoCollapsed') === '1',
     highlightedNodeId: null,
     approvingKeys: new Set(),
     loading: true,
@@ -226,7 +235,7 @@ export async function renderView(containerEl, ctx = {}) {
   containerEl.innerHTML = `${skeletonCardsHtml(4, 'kpi')}${skeletonCardsHtml(6, 'card')}`;
 
   const onThemeChange = () => {
-    if (destroyed || !shellMounted || state.topoCollapsed) return;
+    if (destroyed || !shellMounted || state.activeTab !== 'topology') return;
     const nodes = Array.isArray(state.data?.nodes) ? state.data.nodes : [];
     mountTopology(nodes);
   };
@@ -350,67 +359,67 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   function mountShell() {
+    const isTopo = state.activeTab === 'topology';
     containerEl.innerHTML = `
       <section class="bento-card" id="mesh-header-host"></section>
 
       <section class="bento-grid-4" id="mesh-kpi-host"></section>
 
-      <section class="bento-card" id="mesh-topo-card">
-        <div class="section-head" style="margin-bottom:${state.topoCollapsed ? '0' : '14px'};" id="mesh-topo-head">
-          <div class="section-head-left">
-            <div class="section-title">
-              <span>交互式 Mesh 拓扑画布</span>
-              <span class="badge badge-accent" id="mesh-topo-count">0 节点</span>
+      <div id="mesh-tab-panel-devices" class="mesh-tab-panel" role="tabpanel" aria-label="设备列表" ${isTopo ? 'hidden' : ''}>
+        <div id="mesh-pending-banner"></div>
+
+        <section class="bento-card" style="padding:14px 18px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div class="toolbar-group" style="flex:1;min-width:240px;">
+              <div class="search-box">
+                ${ICONS.search}
+                <input id="mesh-search" type="search" autocomplete="off" placeholder="搜索自定义名、设备名、用户、虚拟/公网 IP、域名或子网…" value="${esc(state.search)}" />
+              </div>
+              <div class="filter-pills">
+                ${[
+                  ['all', '全部'],
+                  ['online', '在线'],
+                  ['offline', '离线'],
+                  ['routes', '含路由'],
+                  ['pending', '待审批'],
+                  ['exit', '出口节点'],
+                ]
+                  .map(
+                    ([val, label]) =>
+                      `<button type="button" class="pill ${state.filter === val ? 'active' : ''}" data-mesh-filter="${val}">${esc(label)} <span class="count" data-mf-cnt="${val}">0</span></button>`
+                  )
+                  .join('')}
+              </div>
+            </div>
+            <div class="seg-control" id="mesh-view-seg">
+              <button type="button" class="${state.viewMode === 'card' ? 'active' : ''}" data-mesh-view="card" style="display:inline-flex;align-items:center;gap:5px;">
+                ${ICONS.grid} <span>卡片</span>
+              </button>
+              <button type="button" class="${state.viewMode === 'table' ? 'active' : ''}" data-mesh-view="table" style="display:inline-flex;align-items:center;gap:5px;">
+                ${ICONS.list} <span>紧凑列表</span>
+              </button>
             </div>
           </div>
-          <div class="section-actions">
-            <button type="button" class="btn btn-tonal btn-sm" id="btn-toggle-topo">
-              ${state.topoCollapsed ? '展开拓扑' : '收起拓扑'}
-            </button>
-          </div>
-        </div>
-        <div id="mesh-topology-wrap" style="${state.topoCollapsed ? 'display:none;' : ''}">
-          <div id="mesh-topology-stage"></div>
-        </div>
-      </section>
+        </section>
 
-      <div id="mesh-pending-banner"></div>
+        <div id="mesh-stage"></div>
+      </div>
 
-      <section class="bento-card" style="padding:14px 18px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-          <div class="toolbar-group" style="flex:1;min-width:240px;">
-            <div class="search-box">
-              ${ICONS.search}
-              <input id="mesh-search" type="search" autocomplete="off" placeholder="搜索自定义名、设备名、用户、虚拟/公网 IP、域名或子网…" value="${esc(state.search)}" />
-            </div>
-            <div class="filter-pills">
-              ${[
-                ['all', '全部'],
-                ['online', '在线'],
-                ['offline', '离线'],
-                ['routes', '含路由'],
-                ['pending', '待审批'],
-                ['exit', '出口节点'],
-              ]
-                .map(
-                  ([val, label]) =>
-                    `<button type="button" class="pill ${state.filter === val ? 'active' : ''}" data-mesh-filter="${val}">${esc(label)} <span class="count" data-mf-cnt="${val}">0</span></button>`
-                )
-                .join('')}
+      <div id="mesh-tab-panel-topology" class="mesh-tab-panel" role="tabpanel" aria-label="拓扑画布" ${isTopo ? '' : 'hidden'}>
+        <section class="bento-card" id="mesh-topo-card">
+          <div class="section-head" style="margin-bottom:14px;" id="mesh-topo-head">
+            <div class="section-head-left">
+              <div class="section-title">
+                <span>交互式 Mesh 拓扑画布</span>
+                <span class="badge badge-accent" id="mesh-topo-count">0/0 在线</span>
+              </div>
             </div>
           </div>
-          <div class="seg-control" id="mesh-view-seg">
-            <button type="button" class="${state.viewMode === 'card' ? 'active' : ''}" data-mesh-view="card" style="display:inline-flex;align-items:center;gap:5px;">
-              ${ICONS.grid} <span>卡片</span>
-            </button>
-            <button type="button" class="${state.viewMode === 'table' ? 'active' : ''}" data-mesh-view="table" style="display:inline-flex;align-items:center;gap:5px;">
-              ${ICONS.list} <span>紧凑列表</span>
-            </button>
+          <div id="mesh-topology-wrap">
+            <div id="mesh-topology-stage"></div>
           </div>
-        </div>
-      </section>
-
-      <div id="mesh-stage"></div>
+        </section>
+      </div>
     `;
 
     shellMounted = true;
@@ -418,22 +427,49 @@ export async function renderView(containerEl, ctx = {}) {
     rebindSegments(containerEl);
   }
 
-  function bindShellEvents() {
-    containerEl.querySelector('#btn-toggle-topo')?.addEventListener('click', () => {
-      state.topoCollapsed = !state.topoCollapsed;
-      localStorage.setItem('homenet.meshTopoCollapsed', state.topoCollapsed ? '1' : '0');
-      const wrap = containerEl.querySelector('#mesh-topology-wrap');
-      const head = containerEl.querySelector('#mesh-topo-head');
-      const btn = containerEl.querySelector('#btn-toggle-topo');
-      if (wrap) wrap.style.display = state.topoCollapsed ? 'none' : '';
-      if (head) head.style.marginBottom = state.topoCollapsed ? '0' : '14px';
-      if (btn) btn.textContent = state.topoCollapsed ? '展开拓扑' : '收起拓扑';
-      if (!state.topoCollapsed) {
-        const nodes = Array.isArray(state.data?.nodes) ? state.data.nodes : [];
-        mountTopology(nodes);
-      }
+  function setActiveTab(nextTab, { animate = true } = {}) {
+    const normalized = nextTab === 'topology' ? 'topology' : 'devices';
+    if (state.activeTab === normalized) return;
+    state.activeTab = normalized;
+    lastMeshTab = normalized;
+    try {
+      sessionStorage.setItem(MESH_TAB_KEY, normalized);
+    } catch {
+      // ignore storage quota errors
+    }
+
+    containerEl.querySelectorAll('[data-mesh-tab]').forEach((btn) => {
+      const active = btn.getAttribute('data-mesh-tab') === normalized;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
     });
 
+    const devicesPanel = containerEl.querySelector('#mesh-tab-panel-devices');
+    const topoPanel = containerEl.querySelector('#mesh-tab-panel-topology');
+    if (devicesPanel) devicesPanel.hidden = normalized !== 'devices';
+    if (topoPanel) topoPanel.hidden = normalized !== 'topology';
+
+    const activePanel = normalized === 'topology' ? topoPanel : devicesPanel;
+    if (animate && activePanel) {
+      activePanel.classList.remove('is-panel-swap');
+      void activePanel.offsetWidth;
+      activePanel.classList.add('is-panel-swap');
+      activePanel.addEventListener(
+        'animationend',
+        () => activePanel.classList.remove('is-panel-swap'),
+        { once: true }
+      );
+    }
+
+    if (normalized === 'topology') {
+      const nodes = Array.isArray(state.data?.nodes) ? state.data.nodes : [];
+      mountTopology(nodes);
+    } else {
+      rebindSegments(containerEl);
+    }
+  }
+
+  function bindShellEvents() {
     // Zero-IME-break debounced search
     const searchEl = containerEl.querySelector('#mesh-search');
     searchEl?.addEventListener('compositionstart', () => {
@@ -488,8 +524,8 @@ export async function renderView(containerEl, ctx = {}) {
     const host = containerEl.querySelector('#mesh-header-host');
     if (!host) return;
     const d = state.data || {};
-    const appState = store?.get ? store.get() : store;
-    const headplaneUrl = safeUrl(d.headplanePublicUrl || appState?.app?.headplanePublicUrl || '');
+    const s = getSummary();
+    const isTopo = state.activeTab === 'topology';
 
     host.innerHTML = `
       <div class="section-head" style="margin-bottom:0;">
@@ -510,14 +546,42 @@ export async function renderView(containerEl, ctx = {}) {
             }
           </div>
         </div>
-        <div class="section-actions">
+        <div class="section-actions" style="flex-wrap:wrap;">
+          <div class="ios-segmented mesh-main-tabs" role="tablist" aria-label="Mesh 视图切换">
+            <button
+              type="button"
+              role="tab"
+              class="ios-seg-btn ${isTopo ? '' : 'active'}"
+              aria-selected="${String(!isTopo)}"
+              data-mesh-tab="devices"
+            >
+              ${ICONS.list}
+              <span>设备列表</span>
+              <span class="mesh-tab-cnt mono" id="mesh-tab-devices-cnt">${s.total}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="ios-seg-btn ${isTopo ? 'active' : ''}"
+              aria-selected="${String(isTopo)}"
+              data-mesh-tab="topology"
+            >
+              ${ICONS.mesh}
+              <span>拓扑画布</span>
+              <span class="mesh-tab-cnt mono" id="mesh-tab-topo-cnt">${s.online}/${s.total} 在线</span>
+            </button>
+          </div>
           <button type="button" class="btn btn-primary" id="btn-open-preauth">+ 生成接入密钥（添加设备）</button>
           <button type="button" class="btn btn-tonal" id="btn-refresh-mesh">↻ 刷新状态</button>
-
         </div>
       </div>
     `;
 
+    host.querySelectorAll('[data-mesh-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setActiveTab(btn.getAttribute('data-mesh-tab') || 'devices', { animate: true });
+      });
+    });
     host.querySelector('#btn-open-preauth')?.addEventListener('click', openPreAuthKeyDrawer);
     host.querySelector('#btn-refresh-mesh')?.addEventListener('click', () => fetchOverview(false));
     host.querySelector('#btn-copy-ctrl-top')?.addEventListener('click', () => {
@@ -636,7 +700,7 @@ export async function renderView(containerEl, ctx = {}) {
       >
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
           <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1;">
-            <div class="icon-tile sm tone-warn" style="font-size:15px;flex-shrink:0;">⏳</div>
+            <div class="icon-tile sm tone-warn" style="flex-shrink:0;">${ICONS.route}</div>
             <div style="min-width:0;">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:700;font-size:14px;color:var(--text-primary);">
                 <span>有 <span class="mono text-warn">${s.pendingRoutes}</span> 条待审批子网 / 出口路由</span>
@@ -693,6 +757,10 @@ export async function renderView(containerEl, ctx = {}) {
     const s = getSummary();
     const topoCnt = containerEl.querySelector('#mesh-topo-count');
     if (topoCnt) topoCnt.textContent = `${s.online}/${s.total} 在线`;
+    const tabDevCnt = containerEl.querySelector('#mesh-tab-devices-cnt');
+    if (tabDevCnt) tabDevCnt.textContent = String(s.total);
+    const tabTopoCnt = containerEl.querySelector('#mesh-tab-topo-cnt');
+    if (tabTopoCnt) tabTopoCnt.textContent = `${s.online}/${s.total} 在线`;
 
     const counts = {
       all: nodes.length,
@@ -709,7 +777,7 @@ export async function renderView(containerEl, ctx = {}) {
   }
 
   function mountTopology(nodes) {
-    if (state.topoCollapsed) return;
+    if (state.activeTab !== 'topology') return;
     const stage = containerEl.querySelector('#mesh-topology-stage');
     if (!stage) return;
     if (!nodes.length) {
@@ -724,13 +792,7 @@ export async function renderView(containerEl, ctx = {}) {
       const id = String(typeof node === 'string' ? node : node?.id ?? '');
       const found = nodes.find((n) => String(n.id) === id);
       if (!found) return;
-
-      const cardEl = containerEl.querySelector(`[data-mesh-card="${CSS.escape(id)}"]`);
-      if (cardEl && state.highlightedNodeId !== id) {
-        highlightDeviceCard(id, cardEl);
-      } else {
-        openNodeRouteDrawer(found);
-      }
+      openNodeRouteDrawer(found);
     };
 
     try {
