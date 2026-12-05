@@ -46,7 +46,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261206v46';
+} from './views/agent-chat.js?v=20261206v48';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v9';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
@@ -259,11 +259,11 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 
 const VIEW_LOADERS = {
   home: () => import('./views/home.js?v=20261206v39'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261206v46'),
-  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v46'),
-  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v46'),
-  'agent-usage': () => import('./views/agent-usage.js?v=20261206v46'),
-  'agent-settings': () => import('./views/agent-settings.js?v=20261206v46'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261206v48'),
+  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v48'),
+  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v48'),
+  'agent-usage': () => import('./views/agent-usage.js?v=20261206v48'),
+  'agent-settings': () => import('./views/agent-settings.js?v=20261206v48'),
   homepage: () => import('./views/homepage.js?v=20261205v9'),
   iconhub: () => import('./views/iconhub.js?v=20261205v9'),
   notes: () => import('./views/notes.js?v=20261205v15'),
@@ -493,7 +493,6 @@ function renderSidebarChannelRowHtml(room, state, spawned = false) {
           <span class="ch-hash-pill">#</span>
         </span>
         <span class="ch-name" data-sidebar-ch-dbl="${esc(room.id)}" data-cur-name="${esc(room.name || '')}">${esc(room.name || '未命名频道')}</span>
-        ${room.pinned ? `<span class="ch-pin-mark" title="已置顶">${PIN_ICO_SVG}</span>` : ''}
         ${
           unreadBadgeHtml
             ? unreadBadgeHtml
@@ -504,6 +503,16 @@ function renderSidebarChannelRowHtml(room, state, spawned = false) {
                 : ''
         }
       </button>
+      <button
+        type="button"
+        class="sidebar-channel-rename-btn sidebar-channel-pin-btn ${room.pinned ? 'is-pinned' : ''}"
+        data-sidebar-pin-btn="${esc(room.id)}"
+        data-cur-pinned="${room.pinned ? '1' : '0'}"
+        data-room-name="${esc(room.name || '未命名频道')}"
+        title="${room.pinned ? `取消置顶 #${esc(room.name || '')}` : `置顶频道 #${esc(room.name || '')}`}"
+        aria-label="${room.pinned ? '取消置顶频道' : '置顶频道'}"
+        aria-pressed="${room.pinned ? 'true' : 'false'}"
+      >${PIN_ICO_SVG}</button>
       <button
         type="button"
         class="sidebar-channel-rename-btn"
@@ -1955,6 +1964,43 @@ function bindSidebarChannelsEvents(host) {
         toast(`已关闭与 ${dmName} 的私聊`, 'info');
       } catch (err) {
         toast(err?.message || '关闭私聊失败', 'danger');
+      }
+    });
+  });
+
+  host.querySelectorAll('[data-sidebar-pin-btn]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const roomId = btn.getAttribute('data-sidebar-pin-btn') || '';
+      const roomName = btn.getAttribute('data-room-name') || '未命名频道';
+      if (!roomId || roomId === ASSISTANT_ROOM_ID || btn.disabled) return;
+      const curPinned = btn.getAttribute('data-cur-pinned') === '1';
+      const nextPinned = !curPinned;
+      btn.disabled = true;
+      try {
+        const updated = await patchChannelRoom(roomId, { pinned: nextPinned });
+        const curState = store.get();
+        const curRooms = getEffectiveChannelsList(curState);
+        const nextRooms = curRooms.map((r) =>
+          r.id === roomId ? { ...r, ...(updated || {}), pinned: updated ? Boolean(updated.pinned) : nextPinned } : r
+        );
+        store.set({ channelsList: nextRooms });
+        window.dispatchEvent(
+          new CustomEvent('homenet:channels-sync', {
+            detail: {
+              rooms: nextRooms,
+              ...(updated ? { room: updated } : {}),
+              source: 'shell',
+            },
+          })
+        );
+        refreshSidebarChannelsDom();
+        toast(nextPinned ? `已置顶频道 #${roomName}` : `已取消置顶 #${roomName}`, 'ok');
+      } catch (err) {
+        toast(err?.message || (nextPinned ? '置顶频道失败' : '取消置顶失败'), 'danger');
+      } finally {
+        btn.disabled = false;
       }
     });
   });

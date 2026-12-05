@@ -10794,22 +10794,62 @@ select.ac-input option {
     -18px 14px 48px -16px rgba(0, 0, 0, 0.6) !important;
 }
 
-/* P1-3 + v8: Full-Viewport Adaptive Heights (fills 900p / 1080p / 1440p cleanly with zero bottom gap) */
+/* P1-3 + v8: Full-Viewport Adaptive Heights (fills 900p / 1080p / 1440p cleanly with zero outer scrollbar) */
 .view-host:has(.ac-root-chat) {
-  padding-bottom: 12px !important;
+  padding-bottom: 0 !important;
 }
 
 .ac-root.ac-root-chat {
-  height: calc(100dvh - var(--topbar-h, 64px) - 26px);
+  height: calc(100dvh - 102px);
   max-height: none;
-  min-height: 480px;
+  min-height: 460px;
   gap: 0;
 }
 
 .ac-workbench {
-  height: calc(100dvh - var(--topbar-h, 64px) - 26px) !important;
-  min-height: 480px;
+  height: calc(100dvh - 102px) !important;
+  min-height: 460px;
   max-height: none;
+}
+
+@media (min-width: 961px) {
+  .app-shell:has(.ac-root-chat) {
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+  }
+
+  .app-shell:has(.ac-root-chat) .workspace-col {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .view-host:has(.ac-root-chat) {
+    flex: 1 1 0%;
+    min-height: 0;
+    padding-bottom: 0 !important;
+    overflow: hidden;
+  }
+
+  .ac-root.ac-root-chat {
+    flex: 1 1 0%;
+    height: 100% !important;
+    min-height: 0 !important;
+    max-height: 100% !important;
+    max-width: 100%;
+    overflow: hidden;
+    gap: 0;
+  }
+
+  .ac-root.ac-root-chat .ac-workbench {
+    flex: 1 1 0%;
+    height: 100% !important;
+    min-height: 0 !important;
+    max-height: 100% !important;
+    max-width: 100%;
+    overflow: hidden;
+  }
 }
 
 .ac-roles-md {
@@ -11017,29 +11057,59 @@ select.ac-input option {
   max-width: 100%;
 }
 
-/* P2-4: Assistant / DM Welcome Mini-Card & Skill Center Empty CTA */
+/* P2-4: Assistant / DM Welcome Capability Card & Skill Center Empty CTA */
 .ac-welcome-card {
   margin: auto;
-  padding: 22px 24px;
-  max-width: 440px;
+  padding: 20px 22px;
+  max-width: 520px;
   width: 100%;
   border-radius: 18px;
-  background: color-mix(in srgb, var(--ios-surface) 78%, transparent);
+  background: color-mix(in srgb, var(--ios-surface) 82%, transparent);
   border: 1px solid var(--ios-divider);
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, #ffffff 55%, transparent),
     0 12px 32px -18px rgba(15, 23, 42, 0.16);
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  text-align: left;
+  gap: 12px;
+}
+
+.ac-welcome-card.is-channel {
+  max-width: 480px;
+}
+
+.ac-welcome-head {
+  display: flex;
   align-items: center;
-  text-align: center;
-  gap: 8px;
+  gap: 13px;
+}
+
+.ac-welcome-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ac-welcome-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
 }
 
 .ac-welcome-title {
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 720;
   color: var(--text-primary);
+}
+
+.ac-welcome-handle {
+  font-size: 11.5px;
+  color: var(--text-muted);
 }
 
 .ac-welcome-sub {
@@ -11048,31 +11118,80 @@ select.ac-input option {
   line-height: 1.5;
 }
 
-.ac-welcome-chips {
+.ac-welcome-meta {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-  margin-top: 6px;
+  flex-direction: column;
+  gap: 9px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--ios-divider);
 }
 
-.ac-welcome-chip {
-  padding: 5px 11px;
+.ac-welcome-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ac-welcome-lbl {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
+.ac-welcome-val {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+.ac-welcome-val.is-muted {
+  color: var(--text-muted);
+}
+
+.ac-welcome-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ac-welcome-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
   border-radius: 999px;
   border: 1px solid var(--ios-divider);
   background: var(--ios-surface-low);
   color: var(--text-secondary);
   font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 150ms var(--ios-ease);
+  font-weight: 550;
+  line-height: 1.45;
+  user-select: text;
 }
 
-.ac-welcome-chip:hover {
-  transform: translateY(-1px);
-  border-color: var(--accent-border);
-  background: var(--accent-dim);
+.ac-welcome-tag.is-skill {
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--ios-divider));
+  background: color-mix(in srgb, var(--accent) 8%, var(--ios-surface-low));
   color: var(--accent-text);
+}
+
+.ac-welcome-tag.is-mcp {
+  border-color: color-mix(in srgb, #0d9488 26%, var(--ios-divider));
+  background: color-mix(in srgb, #0d9488 8%, var(--ios-surface-low));
+  color: var(--text-primary);
+}
+
+.ac-welcome-tag.is-more {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.ac-welcome-tip {
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--ios-divider) 65%, transparent);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
 }
 
 .ac-sk-empty-cta {
@@ -19750,19 +19869,40 @@ select.ac-input option {
  * Dedicated Collapsible Left Session Rail inside Chat Workbench (DM & Assistant)
  * ============================================================================ */
 .ac-workbench.ac-workbench-2col.has-session-rail {
-  grid-template-columns: 232px minmax(0, 1fr) 328px;
+  grid-template-columns: 224px minmax(0, 1fr) 316px !important;
+  gap: 12px !important;
 }
 
-.ac-workbench.ac-workbench-2col.has-session-rail.inspector-collapsed {
-  grid-template-columns: 232px minmax(0, 1fr) 0px;
+.ac-workbench.ac-workbench-2col.has-session-rail.inspector-collapsed,
+.ac-workbench.ac-workbench-2col.has-session-rail.is-right-collapsed {
+  grid-template-columns: 224px minmax(0, 1fr) 0px !important;
+  gap: 12px !important;
+}
+
+.ac-workbench.ac-workbench-2col.has-session-rail.inspector-collapsed .ac-pane-right,
+.ac-workbench.ac-workbench-2col.has-session-rail.is-right-collapsed .ac-pane-right {
+  margin-left: -12px !important;
 }
 
 .ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed {
-  grid-template-columns: 0px minmax(0, 1fr) 328px;
+  grid-template-columns: 0px minmax(0, 1fr) 316px !important;
+  gap: 12px !important;
 }
 
-.ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed.inspector-collapsed {
-  grid-template-columns: 0px minmax(0, 1fr) 0px;
+.ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed.inspector-collapsed,
+.ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed.is-right-collapsed {
+  grid-template-columns: 0px minmax(0, 1fr) 0px !important;
+  gap: 0px !important;
+}
+
+.ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed.inspector-collapsed .ac-pane-sessions,
+.ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed.is-right-collapsed .ac-pane-sessions {
+  margin-right: 0 !important;
+}
+
+.ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed.inspector-collapsed .ac-pane-right,
+.ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed.is-right-collapsed .ac-pane-right {
+  margin-left: 0 !important;
 }
 
 .ac-pane-sessions {
@@ -20000,22 +20140,30 @@ select.ac-input option {
 
 @media (max-width: 1200px) {
   .ac-workbench.ac-workbench-2col.has-session-rail {
-    grid-template-columns: 204px minmax(0, 1fr) 268px;
+    grid-template-columns: 204px minmax(0, 1fr) 268px !important;
   }
-  .ac-workbench.ac-workbench-2col.has-session-rail.inspector-collapsed {
-    grid-template-columns: 204px minmax(0, 1fr) 0px;
+  .ac-workbench.ac-workbench-2col.has-session-rail.inspector-collapsed,
+  .ac-workbench.ac-workbench-2col.has-session-rail.is-right-collapsed {
+    grid-template-columns: 204px minmax(0, 1fr) 0px !important;
+  }
+  .ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed {
+    grid-template-columns: 0px minmax(0, 1fr) 268px !important;
   }
 }
 
 @media (max-width: 960px) {
   .ac-workbench.ac-workbench-2col.has-session-rail,
   .ac-workbench.ac-workbench-2col.has-session-rail.inspector-collapsed,
-  .ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed {
-    grid-template-columns: 1fr;
+  .ac-workbench.ac-workbench-2col.has-session-rail.is-right-collapsed,
+  .ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed,
+  .ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed.inspector-collapsed,
+  .ac-workbench.ac-workbench-2col.has-session-rail.is-session-rail-collapsed.is-right-collapsed {
+    grid-template-columns: 1fr !important;
+    gap: 10px !important;
   }
   .ac-workbench.is-session-rail-collapsed .ac-pane-sessions {
     display: none;
-    margin-right: 0;
+    margin-right: 0 !important;
   }
   .ac-pane-sessions {
     max-height: 220px;
@@ -20458,4 +20606,21 @@ select.ac-input option {
 
 [data-theme='dark'] .ac-done-toast-sub {
   color: #94a3b8;
+}
+
+/* Interactive Sidebar Channel Pin / Unpin Toggle Button */
+.sidebar-channel-row .sidebar-channel-pin-btn.is-pinned {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(0);
+  color: var(--accent, #2563eb);
+}
+
+.sidebar-channel-row .sidebar-channel-pin-btn.is-pinned:hover {
+  background: color-mix(in srgb, var(--accent, #2563eb) 14%, transparent);
+  color: var(--accent-text, #1d4ed8);
+}
+
+.app-shell.sidebar-collapsed .sidebar-channel-pin-btn {
+  display: none !important;
 }
