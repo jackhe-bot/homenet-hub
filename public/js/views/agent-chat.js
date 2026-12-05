@@ -10,6 +10,7 @@ import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=202612
 import { closeDrawer, closeModal, confirmAction, esc, fmtRelative, openDrawer, openModal, safeUrl, toast } from '../components.js?v=20261205v9';
 import { ASSISTANT_ROOM_ID, isAssistantRoom, isDmRoom, isSpawnedChannel } from '../state.js?v=20261205v9';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from '../gen-ui.js?v=20261205v9';
+import { mountAssistantBrainPane, mountProactiveSettingsSection } from '../kuro-proactive-ui.js?v=20261206v1';
 
 export function renderHashLabel(text, { tone = '', prefix = '#', extraCls = '' } = {}) {
   const clean = String(text || '').replace(/^#\s*/, '').trim();
@@ -2253,7 +2254,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let pendingOpenCreateRole = false;
   let pendingOpenCreateChannel = false;
 
-  let rightTab = 'tasks'; // tasks | artifacts | members
+  let rightTab = 'tasks'; // tasks | artifacts | members | context | brain
+  let brainAttentionCount = 0;
+  let brainPaneHandle = null;
+  let proactiveSettingsHandle = null;
+  let pendingDraftText = '';
   let inspectRoleId = '';
   let highlightedCtxRoleId = '';
   let inspectorCollapsed = false;
@@ -2697,6 +2702,16 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       pendingDraftAt = String(rp.draftAt);
       touched = true;
     }
+    if (rp.draftText) {
+      pendingDraftText = String(rp.draftText);
+      composerText = pendingDraftText;
+      touched = true;
+    }
+    if (rp.rightTab && ['tasks', 'artifacts', 'members', 'context', 'brain'].includes(String(rp.rightTab))) {
+      rightTab = String(rp.rightTab);
+      inspectorCollapsed = false;
+      touched = true;
+    }
     if (rp.focusComposer) {
       pendingFocusComposer = true;
       touched = true;
@@ -2727,6 +2742,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         touched = true;
       } else if (rp.section === 'mcp' || rp.tab === 'mcp') {
         settingsTab = 'mcp';
+        touched = true;
+      } else if (rp.section === 'proactive' || rp.tab === 'proactive') {
+        settingsTab = 'proactive';
         touched = true;
       }
       if (rp.openCreateRole) {
@@ -11316,7 +11334,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       `;
     };
 
-    if (rightTab === 'context') {
+    if (rightTab === 'brain') {
+      rightHtml = `<div class="ac-brain-pane-host" id="acBrainPaneHost"></div>`;
+    } else if (rightTab === 'context') {
       const anyCompactable = roleCtxItems.some((x) => x.canCompact) || usedTok > 600;
       const isCompactingAll = compactingKey === 'all';
 
@@ -11840,12 +11860,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                     <button type="button" class="ac-btn ${skillMenuOpen ? 'primary' : 'subtle'} sm" id="acBtnSkill" title="调用 /指令 与 Skill">${AC_ICONS.sparkles}<span>指令/技能</span></button>
                   `
                   }
-                  <button
-                    type="button"
-                    class="ac-btn ${btwOpen ? 'primary' : 'subtle'} sm ac-btw-trigger-btn"
-                    id="acBtnBtw"
-                    title="打开 /btw 临时旁白小窗（只读继承上下文，不污染主会话）"
-                  ><span>💬 /btw</span></button>
                 </div>
                 <button type="button" class="ac-btn primary ac-send-btn" id="acBtnSend" ${sending ? 'disabled' : ''}>
                   <span>${sending ? '派发中…' : '发送'}</span>${sending ? '' : AC_ICONS.send}
@@ -11859,6 +11873,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         <aside class="ac-pane ac-pane-right ac-right" aria-hidden="${inspectorCollapsed ? 'true' : 'false'}">
           <div class="ac-pane-head" style="padding:8px 9px;">
             <div class="ac-seg ac-right-4tabs" style="width:100%;">
+              <button type="button" class="ac-seg-btn ${rightTab === 'brain' ? 'active' : ''}" data-rt="brain" data-right-tab="brain">大脑${brainAttentionCount > 0 ? `(${brainAttentionCount})` : ''}</button>
               <button type="button" class="ac-seg-btn ${rightTab === 'tasks' ? 'active' : ''}" data-rt="tasks" data-right-tab="tasks">任务${todoSummary.total > 0 ? `(${todoSummary.done}/${todoSummary.total})` : ''}</button>
               <button type="button" class="ac-seg-btn ${rightTab === 'artifacts' ? 'active' : ''}" data-rt="artifacts" data-right-tab="artifacts">产物${deliverableTotal > 0 ? `(${deliverableTotal})` : ''}</button>
               <button type="button" class="ac-seg-btn ${rightTab === 'members' ? 'active' : ''}" data-rt="members" data-right-tab="members">角色(${roomMembers.length})</button>
@@ -14437,6 +14452,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 <span>MCP 工具授权</span>
                 <span class="ac-tab-count mono">${mcpTabCount}</span>
               </button>
+              <button type="button" class="ac-seg-btn ${settingsTab === 'proactive' ? 'active' : ''}" data-settings-tab="proactive">
+                ${AC_ICONS.sparkles}
+                <span>主动中枢</span>
+              </button>
             </div>
           </div>
         </div>
@@ -14446,6 +14465,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           ${settingsTab === 'skills' ? renderSkillsMasterDetail() : ''}
           ${settingsTab === 'engine' ? renderEngineConfigView() : ''}
           ${settingsTab === 'mcp' ? renderMcpView() : ''}
+          ${settingsTab === 'proactive' ? '<div id="acProactiveSettingsHost"></div>' : ''}
         </div>
       </div>
     `;
@@ -16092,6 +16112,33 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (rid) handleCompactContext(rid);
       });
     });
+
+    if (rightTab === 'brain') {
+      const brainHost = scopeEl.querySelector('#acBrainPaneHost');
+      if (brainHost) {
+        try {
+          brainPaneHandle?.destroy?.();
+        } catch {
+          // ignore
+        }
+        brainPaneHandle = mountAssistantBrainPane(brainHost, {
+          toast,
+          onCountChange: (counts) => {
+            const nextCount = Number(counts?.totalAttention ?? 0);
+            brainAttentionCount = nextCount;
+            const tabBtn = hostEl.querySelector('.ac-right-4tabs [data-right-tab="brain"]');
+            if (tabBtn) tabBtn.textContent = `大脑${nextCount > 0 ? `(${nextCount})` : ''}`;
+          },
+        });
+      }
+    } else if (brainPaneHandle) {
+      try {
+        brainPaneHandle.destroy?.();
+      } catch {
+        // ignore
+      }
+      brainPaneHandle = null;
+    }
   }
 
   function updateRightInspectorInPlace({ animate = true, scrollRoleCtxId = '' } = {}) {
@@ -16103,11 +16150,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
     const { rightHtml, todoSummary, deliverableTotal, roomMembersCount } = renderChatWorkspace({ rightOnly: true });
 
-    // Update 4-tab active state & counters in-place (zero shell rebuild!)
+    // Update 5-tab active state & counters in-place (zero shell rebuild!)
     hostEl.querySelectorAll('.ac-right-4tabs [data-right-tab]').forEach((tabBtn) => {
       const key = tabBtn.getAttribute('data-right-tab');
       tabBtn.classList.toggle('active', key === rightTab);
-      if (key === 'tasks') {
+      if (key === 'brain') {
+        tabBtn.textContent = `大脑${brainAttentionCount > 0 ? `(${brainAttentionCount})` : ''}`;
+      } else if (key === 'tasks') {
         tabBtn.textContent = `任务${todoSummary.total > 0 ? `(${todoSummary.done}/${todoSummary.total})` : ''}`;
       } else if (key === 'artifacts') {
         tabBtn.textContent = `产物${deliverableTotal > 0 ? `(${deliverableTotal})` : ''}`;
@@ -16117,6 +16166,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         tabBtn.textContent = '上下文';
       }
     });
+
+    // If Brain tab is already mounted in rightBody and animate=false (background poll), keep it undisturbed!
+    if (rightTab === 'brain' && !animate && rightBody.querySelector('#acBrainPaneHost') && brainPaneHandle) {
+      return true;
+    }
 
     // Sync stage header role context chip highlight in-place
     hostEl.querySelectorAll('.ac-stage-ctx-chip[data-inspect-role-ctx]').forEach((chip) => {
@@ -16476,11 +16530,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   }
 
   function bindEvents() {
-    // Settings 4-tab switcher (roles | skills | engine | mcp)
+    // Settings 5-tab switcher (roles | skills | engine | mcp | proactive)
     hostEl.querySelectorAll('[data-settings-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextTab = btn.getAttribute('data-settings-tab') || 'roles';
-        settingsTab = ['roles', 'skills', 'engine', 'mcp'].includes(nextTab) ? nextTab : 'roles';
+        settingsTab = ['roles', 'skills', 'engine', 'mcp', 'proactive'].includes(nextTab) ? nextTab : 'roles';
         if (settingsTab === 'mcp' && !mcpData && !mcpLoading) {
           fetchMcpOverview();
         }
@@ -16490,6 +16544,25 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         render({ preserveFocus: false });
       });
     });
+
+    if (pageMode === 'settings' && settingsTab === 'proactive') {
+      const pHost = hostEl.querySelector('#acProactiveSettingsHost');
+      if (pHost) {
+        try {
+          proactiveSettingsHandle?.destroy?.();
+        } catch {
+          // ignore
+        }
+        proactiveSettingsHandle = mountProactiveSettingsSection(pHost, { toast });
+      }
+    } else if (proactiveSettingsHandle) {
+      try {
+        proactiveSettingsHandle.destroy?.();
+      } catch {
+        // ignore
+      }
+      proactiveSettingsHandle = null;
+    }
 
     // Unified Skill Pool Center events
     hostEl.querySelector('#acSkillSearchInput')?.addEventListener('input', (e) => {
@@ -18772,6 +18845,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
   return () => {
     destroyed = true;
+    try {
+      brainPaneHandle?.destroy?.();
+      proactiveSettingsHandle?.destroy?.();
+    } catch {
+      // ignore
+    }
+    brainPaneHandle = null;
+    proactiveSettingsHandle = null;
     document.getElementById('acSidebarSearchBtn')?.remove();
     document.getElementById('acSidebarAsstSessCount')?.remove();
     closeRoleAssignPopover();
