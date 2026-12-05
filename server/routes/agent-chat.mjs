@@ -2956,6 +2956,7 @@ export function assembleRoomContext({
   pageContext = null,
   pageSnapshotText = '',
   proactiveBrainText = '',
+  routeMode = '',
   nowMs = Date.now(),
 } = {}) {
   const budgetTokens = clampInt(
@@ -3168,6 +3169,29 @@ export function assembleRoomContext({
   );
   let usedTokens = estimateTokens(layer1Text);
 
+  // Layer 1c: Group-Chat Reality Awareness for multi-member #channel rooms
+  let groupAwarenessText = '';
+  if (room?.kind === 'channel' && !isAssistantRoomHeader && !isDmRoomHeader && visibleHeaderRoles.length > 1) {
+    const channelMemberNames = visibleHeaderRoles.map((r) => r.name || r.id);
+    const awarenessLines = [
+      `[群聊真实认知] 本频道当前共有 ${channelMemberNames.length} 位在线成员（${channelMemberNames.join('、')}），全员均在线待命，由群管家按话题分批安排发言。严禁编造“这里只有我在线”“其他人在潜水/离线”等与事实不符的话术！`,
+    ];
+    if (GROUP_SOCIAL_ROUTE_MODES.has(String(routeMode || ''))) {
+      awarenessLines.push(
+        '当前为多人频道群聊招呼/集体互动，请以你的角色身份用 1~2 句自然简短的话回应即可（不堆砌长文、不编造工具调用）；如你是群管家，简短欢迎并介绍一下在场团队即可。'
+      );
+    }
+    const candidateAwareness = truncateToTokens(
+      awarenessLines.join('\n'),
+      Math.max(80, Math.floor(budgetTokens * 0.14))
+    );
+    const awarenessTok = estimateTokens(candidateAwareness);
+    if (usedTokens + awarenessTok <= budgetTokens) {
+      groupAwarenessText = candidateAwareness;
+      usedTokens += awarenessTok;
+    }
+  }
+
   // Layer 1s: Role-bound Skills (auto-injected when targetRole has enabled skills)
   let roleSkillsText = '';
   const activeRoleForSkills = roleById.get(effectiveTargetRoleId || defaultRoleId) || null;
@@ -3204,7 +3228,9 @@ export function assembleRoomContext({
     }
   }
 
-  const skipPageContextForChitchat = isCasualGreetingOrChitchat(currentQuery);
+  const skipPageContextForChitchat =
+    isCasualGreetingOrChitchat(currentQuery) ||
+    GROUP_SOCIAL_ROUTE_MODES.has(String(routeMode || ''));
 
   // Layer 1g: Generative UI declarative rendering specification (injected ONLY when visual/structured output is warranted)
   let genUiPromptText = '';
@@ -3485,6 +3511,7 @@ export function assembleRoomContext({
 
   const promptSections = [
     layer1Text,
+    groupAwarenessText,
     roleSkillsText,
     brainContextText,
     genUiPromptText,
@@ -3542,6 +3569,17 @@ const COMPLEX_TEAM_PATTERNS = [
   /(?:排查|诊断).{0,20}(?:修复|加固|验证)/,
   /egm|双路复核|自动审核/i,
 ];
+
+const BROADCAST_ALL_RE =
+  /@(?:所有人|全体成员|全体|全员)|(?<![\w.])@(?:all|everyone)\b|(?:所有人自我介绍|全员打个招呼|全部人说说|每个人都介绍一下|全员报个到|所有人报个到)/i;
+
+const GROUP_GREETING_RE =
+  /(?:大家好|各位好|大伙好|哈喽大家|嗨大家|各位都在吗|大家都在吗|有人在吗|都在吗|hello\s+(?:everyone|all|team)|hi\s+(?:everyone|all|team)|各位打个招呼|大家打个招呼|自我介绍一下|各位自我介绍|大家怎么看|各位怎么看|大家说说看法|各位有什么想法|都出来聊聊)/i;
+
+const BREAK_STICKY_RE =
+  /为什么只有你|怎么只有你|干嘛只有你|只有你理我|只有你在线|其他人呢|别人呢|其他成员呢|怎么没人说话|怎么都不说话|都在潜水|换个人|换人|别总你|不要只有你|让别人说|让其他人|只有你在/i;
+
+const GROUP_SOCIAL_ROUTE_MODES = new Set(['group_greeting', 'broadcast_all', 'break_sticky']);
 
 function extractExplicitMentions(content, availableRoles) {
   const matchedIds = [];
@@ -3700,6 +3738,9 @@ export function resolveRouting({
     }
   }
 
+  const isMultiMemberChannel = !isAssistantRoom && !isDmRoom && availableRoles.length > 1;
+  const cleanContent = String(content || '').trim();
+
   if (mentionIds.length > 0) {
     const primaryRoleId = mentionIds[0];
     const useTeam = !isAssistantRoom && !isDmRoom && wantsTeam && primaryRoleId === 'chief';
@@ -3714,6 +3755,27 @@ export function resolveRouting({
       replyQuote: null,
       useTeam,
       reviewMode,
+    };
+  }
+
+  // Priority 1b: Explicit Broadcast All (multi-member #channel only)
+  if (isMultiMemberChannel && BROADCAST_ALL_RE.test(cleanContent)) {
+    const targetRoleIds = [];
+    if (roleById.has('chief')) targetRoleIds.push('chief');
+    for (const r of availableRoles) {
+      if (r.id !== 'chief' && targetRoleIds.length < 8) {
+        targetRoleIds.push(r.id);
+      }
+    }
+    return {
+      targetRoleIds,
+      primaryRoleId: targetRoleIds[0],
+      routeMode: 'broadcast_all',
+      reason: 'broadcast_all',
+      routeReason: '显式呼叫全体成员，全员依次响应',
+      replyQuote: null,
+      useTeam: false,
+      reviewMode: '',
     };
   }
 
@@ -3768,11 +3830,53 @@ export function resolveRouting({
     }
   }
 
+  // Priority 2b: Smart Group Greeting & Open-Floor (BEFORE Priority 3 180s sticky window)
+  if (
+    isMultiMemberChannel &&
+    !(replyToMsgId && String(replyToMsgId).trim()) &&
+    !BREAK_STICKY_RE.test(cleanContent) &&
+    GROUP_GREETING_RE.test(cleanContent)
+  ) {
+    const lastActive = String(room.lastActiveRoleId ?? room.last_active_role_id ?? '').trim();
+    const targetSquadSize = availableRoles.length >= 4 ? 4 : availableRoles.length;
+    const targetRoleIds = [];
+    if (roleById.has('chief')) {
+      targetRoleIds.push('chief');
+    }
+    const nonChiefRoles = availableRoles.filter((r) => r.id !== 'chief');
+    const preferredNonChief = nonChiefRoles.filter((r) => r.id !== lastActive);
+    const deprioritizedNonChief = nonChiefRoles.filter((r) => r.id === lastActive);
+    const rotateOffset =
+      preferredNonChief.length > 1 && Array.isArray(messages) && messages.length > 0
+        ? messages.length % preferredNonChief.length
+        : 0;
+    const rotatedPreferred =
+      rotateOffset > 0
+        ? [...preferredNonChief.slice(rotateOffset), ...preferredNonChief.slice(0, rotateOffset)]
+        : preferredNonChief;
+    for (const r of [...rotatedPreferred, ...deprioritizedNonChief]) {
+      if (targetRoleIds.length >= targetSquadSize) break;
+      if (!targetRoleIds.includes(r.id)) {
+        targetRoleIds.push(r.id);
+      }
+    }
+    return {
+      targetRoleIds,
+      primaryRoleId: targetRoleIds[0],
+      routeMode: 'group_greeting',
+      reason: 'group_greeting',
+      routeReason: '群管家统筹群内招呼，同步唤醒代表成员共同回应',
+      replyQuote: null,
+      useTeam: false,
+      reviewMode: '',
+    };
+  }
+
   // Strictly score ONLY current channel members (never summon or auto-join outside roles)
   const specialistScores = scoreSpecialistRoles(content, availableRoles);
   const scoreByRoleId = new Map(specialistScores.map((s) => [s.role.id, s]));
 
-  // Priority 3: Continuous reply window (180s) with Anti-Crosstalk & Topic Return detection
+  // Priority 3: Continuous reply window (180s) with Break-Sticky Guard, Anti-Crosstalk & Topic Return detection
   const continuousWindowSec = clampInt(
     room.continuousWindowSec ?? room.continuous_window_sec,
     180,
@@ -3794,6 +3898,43 @@ export function resolveRouting({
     Number.isFinite(lastUserTs) &&
     nowMs - lastUserTs >= 0 &&
     nowMs - lastUserTs <= continuousWindowSec * 1000;
+
+  // Priority 3a: Break-Sticky Guard (triggers both inside and outside 180s sticky window in multi-member #channel)
+  if (isMultiMemberChannel && BREAK_STICKY_RE.test(cleanContent)) {
+    const lastActive = String(room.lastActiveRoleId ?? room.last_active_role_id ?? '').trim();
+    const stickyRoleId = roleById.has(lastActive) ? lastActive : withinContinuousWindow ? fallbackRoleId : '';
+    const targetRoleIds = [];
+    if (roleById.has('chief')) {
+      targetRoleIds.push('chief');
+    }
+    const nonStickyOthers = availableRoles.filter((r) => r.id !== 'chief' && r.id !== stickyRoleId);
+    const fallbackOthers = availableRoles.filter((r) => r.id !== 'chief');
+    const candidatePool =
+      nonStickyOthers.length > 0 || availableRoles.length > 2 ? nonStickyOthers : fallbackOthers;
+    for (const r of candidatePool) {
+      if (targetRoleIds.length >= 3) break;
+      if (!targetRoleIds.includes(r.id)) {
+        targetRoleIds.push(r.id);
+      }
+    }
+    if (targetRoleIds.length < 2 && availableRoles.length === 2) {
+      for (const r of availableRoles) {
+        if (!targetRoleIds.includes(r.id)) {
+          targetRoleIds.push(r.id);
+        }
+      }
+    }
+    return {
+      targetRoleIds,
+      primaryRoleId: targetRoleIds[0],
+      routeMode: 'break_sticky',
+      reason: 'break_sticky',
+      routeReason: '识别到你呼唤群内其他成员，打破单人粘性并唤醒多位成员响应',
+      replyQuote: null,
+      useTeam: false,
+      reviewMode: '',
+    };
+  }
 
   if (withinContinuousWindow && fallbackRoleId) {
     const lastActive = room.lastActiveRoleId ?? room.last_active_role_id ?? '';
@@ -4053,6 +4194,20 @@ export function resolveRouting({
     };
   }
 
+  if (room?.kind === 'channel' && !isAssistantRoom && !isDmRoom && availableRoles.length > 1 && roleById.has('chief')) {
+    return {
+      targetRoleIds: ['chief'],
+      primaryRoleId: 'chief',
+      routeMode: 'steward',
+      reason: 'steward_default',
+      routeReason: `群管家默认分配给 ${roleById.get('chief')?.name || '群管家'}`,
+      replyQuote: null,
+      useTeam: false,
+      reviewMode: '',
+      needsLlmJudge: true,
+    };
+  }
+
   return {
     targetRoleIds: fallbackRoleId ? [fallbackRoleId] : [],
     primaryRoleId: fallbackRoleId,
@@ -4065,6 +4220,171 @@ export function resolveRouting({
     useTeam: false,
     reviewMode: '',
   };
+}
+
+export async function judgeGroupChatSpeakers({
+  dsh,
+  db = null,
+  room = null,
+  content = '',
+  messages = [],
+  availableRoles = [],
+  fallbackRouting = null,
+  timeoutMs = 3500,
+} = {}) {
+  const isAssistantRoom = room?.kind === 'assistant' || room?.id === ASSISTANT_ROOM_ID;
+  const isDmRoom = room?.kind === 'dm';
+  if (
+    room?.kind !== 'channel' ||
+    isAssistantRoom ||
+    isDmRoom ||
+    !Array.isArray(availableRoles) ||
+    availableRoles.length <= 1 ||
+    fallbackRouting?.needsLlmJudge !== true ||
+    typeof dsh?.chatCompletionViaGateway !== 'function' ||
+    !dsh.isModelGatewayChatReady?.()
+  ) {
+    return fallbackRouting;
+  }
+
+  const judgeTimeoutMs = clampInt(timeoutMs, 3500, 100, 10000);
+  const rosterLines = availableRoles
+    .slice(0, 12)
+    .map(
+      (r) =>
+        `- ${r.id} | ${r.name || r.id} | ${r.title || ''} | ${String(r.desc || r.definition || '').replace(/\s+/g, ' ').trim().slice(0, 60)}`
+    )
+    .join('\n');
+
+  const { segment } = getActiveSegmentAfterLastDivider(
+    Array.isArray(messages) ? messages : [],
+    room?.dividerMsgId ?? room?.divider_msg_id ?? ''
+  );
+  const recentLines = segment
+    .filter((m) => {
+      if (!m) return false;
+      const st = m.senderType ?? m.sender_type;
+      return st === 'user' || st === 'agent';
+    })
+    .slice(-5)
+    .map((m) => {
+      const st = m.senderType ?? m.sender_type;
+      const who = st === 'user' ? '用户' : (m.roleId ?? m.role_id ?? m.senderName ?? 'agent');
+      const snippet = String(m.content || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+      return `[${who}]: ${snippet}`;
+    })
+    .join('\n');
+
+  const systemPrompt = [
+    '你是 Kuro Hub 多人频道的群管家发言裁判，只负责决定由哪些在线成员回复用户。',
+    '规则：',
+    '1. 开放式团队问题 / 头脑风暴 / 需要多视角讨论 -> 选 chief 或 2~3 位互补角色。',
+    '2. 明确的专业领域问题 -> 选最匹配的 1 位专家角色。',
+    '3. 群内寒暄打招呼 / 问大家在不在 -> 选 chief + 2~3 位代表成员。',
+    '4. 普通闲聊 / 意图不明确 -> 返回 ["chief"]。',
+    '严格只输出 JSON，不要输出任何额外文字或解释：{"speakers":["role_id"],"reason":"15字以内中文理由"}',
+  ].join('\n');
+
+  const userPrompt = [
+    `[频道在线成员列表]\n${rosterLines}`,
+    recentLines ? `[最近对话上下文]\n${recentLines}` : '',
+    `[用户最新消息]\n${String(content || '').trim().slice(0, 400)}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const controller = new AbortController();
+  let timer = null;
+  try {
+    const disabledSet = db && db.db ? new Set(getDisabledModelIds(db)) : new Set();
+    const judgeTask = (async () => {
+      const model = await resolveGatewayChatModel(dsh, '', '', disabledSet, {
+        tier: 'fast',
+        avoidPaidApi: true,
+      });
+      if (controller.signal.aborted) return null;
+      return await dsh.chatCompletionViaGateway({
+        model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+        temperature: 0.1,
+        reasoningEffort: 'low',
+        maxTokens: 160,
+        timeoutMs: judgeTimeoutMs,
+      });
+    })();
+    judgeTask.catch(() => {});
+
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error('judge_timeout'));
+      }, judgeTimeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    });
+
+    const res = await Promise.race([judgeTask, timeoutPromise]);
+    const rawText = String(res?.content || '').trim();
+    if (!rawText) return fallbackRouting;
+
+    const stripped = rawText
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(stripped);
+    } catch {
+      const match = stripped.match(/\{[\s\S]*\}/);
+      if (match) {
+        try {
+          parsed = JSON.parse(match[0]);
+        } catch {
+          parsed = null;
+        }
+      }
+    }
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.speakers)) {
+      return fallbackRouting;
+    }
+
+    const validIds = new Set(availableRoles.map((r) => r.id));
+    const targetRoleIds = [];
+    const seen = new Set();
+    for (const rawId of parsed.speakers) {
+      const cleanId = String(rawId || '').trim();
+      if (cleanId && validIds.has(cleanId) && !seen.has(cleanId)) {
+        seen.add(cleanId);
+        targetRoleIds.push(cleanId);
+        if (targetRoleIds.length >= 4) break;
+      }
+    }
+    if (targetRoleIds.length === 0) {
+      return fallbackRouting;
+    }
+
+    const cleanReason =
+      String(parsed.reason || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 32) || '已按语境分派合适成员响应';
+
+    return {
+      ...fallbackRouting,
+      targetRoleIds,
+      primaryRoleId: targetRoleIds[0],
+      routeMode: 'llm_judge',
+      reason: 'llm_judge',
+      routeReason: `群管家裁判：${cleanReason}`,
+      needsLlmJudge: false,
+    };
+  } catch {
+    return fallbackRouting;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 // =============================================================================
@@ -4948,6 +5268,7 @@ async function dispatchRoleMessagesInRoom({
       pageContext: effectivePageContextForRole,
       pageSnapshotText: effectivePageSnapshotForRole?.summaryText || '',
       proactiveBrainText,
+      routeMode: routing?.routeMode || '',
       nowMs,
     });
     const promptContext = roleContext.promptContext;
@@ -4976,6 +5297,8 @@ async function dispatchRoleMessagesInRoom({
 
     const isLiveChiefSmartTier = Boolean(liveReady && gatewayAvailable && !isDemoMode && targetRoleId === 'chief' && !useTeam);
     const effectiveIsChitchat = isChitchat && !inlineDirective;
+    const isGroupSocialRoute = GROUP_SOCIAL_ROUTE_MODES.has(String(routing?.routeMode || ''));
+    const isSocialFastChat = Boolean(effectiveIsChitchat || isGroupSocialRoute);
     // Dynamic model & thought level decision via selectAcpTier (assistant-driven baseline)
     const tierPlan = selectAcpTier(effectiveUserContent, {
       roleId: isLiveChiefSmartTier ? '' : targetRoleId,
@@ -5295,7 +5618,8 @@ async function dispatchRoleMessagesInRoom({
             : useModelGateway
               ? `${displaySenderName} 正在通过模型网关思考回复…`
               : `${displaySenderName} 正在思考与执行…`;
-    const suppressInitialDispatchTrace = isUnconfigured || (isChitchat && !liveReady);
+    const suppressInitialDispatchTrace =
+      isUnconfigured || (isSocialFastChat && (useModelGateway || !liveReady));
     let initialTraces = suppressInitialDispatchTrace
       ? []
       : [
@@ -5471,6 +5795,8 @@ async function dispatchRoleMessagesInRoom({
       scheduleModelGatewayExecution(db, dsh, {
         roomId,
         room: updatedRoom,
+        roles,
+        routeMode: routing?.routeMode || '',
         messageId: agentMsgId,
         role: roleObj,
         displaySenderName,
@@ -5514,7 +5840,7 @@ async function dispatchRoleMessagesInRoom({
         preloadedSnapshot: effectivePageSnapshotForRole,
         demoMode: isDemoMode,
         isAssistantRoom,
-        isChitchat,
+        isChitchat: isSocialFastChat,
       });
     } else if (!liveReady && !isUnconfigured) {
       scheduleDemoExecution(db, {
@@ -5533,7 +5859,7 @@ async function dispatchRoleMessagesInRoom({
         pageContext: effectivePageContextForRole,
         preloadedSnapshot: effectivePageSnapshotForRole,
         isAssistantRoom,
-        isChitchat,
+        isChitchat: isSocialFastChat,
       });
     }
   }
@@ -9294,6 +9620,8 @@ function scheduleModelGatewayExecution(
   {
     roomId,
     room = null,
+    roles = [],
+    routeMode = '',
     messageId,
     role,
     displaySenderName = '',
@@ -9316,6 +9644,8 @@ function scheduleModelGatewayExecution(
   }
 ) {
   const speakerName = displaySenderName || resolveDisplaySenderName(role, room);
+  const isGroupSocialRoute = GROUP_SOCIAL_ROUTE_MODES.has(String(routeMode || ''));
+  const isSocialFastChat = Boolean(isChitchat || isGroupSocialRoute);
 
   void (async () => {
     try {
@@ -9335,9 +9665,9 @@ function scheduleModelGatewayExecution(
           ? `${baseUserText}\n（补充上下文：${guidedNotes.map((g) => g.text).join('；')}）`
           : baseUserText;
 
-      // Gather real panel snapshots on demand (skip for casual greetings/chitchat)
+      // Gather real panel snapshots on demand (skip for casual greetings/chitchat & group social routes)
       const snapshots = [];
-      if (!isChitchat && copilotCtx) {
+      if (!isSocialFastChat && copilotCtx) {
         const targetViews = inferQueriedPanelViews(effectiveContent, pageContext);
         for (const v of targetViews.slice(0, 2)) {
           if (activePageSnapshot && activePageSnapshot.view === v && activePageSnapshot.summaryText) {
@@ -9373,7 +9703,33 @@ function scheduleModelGatewayExecution(
       sysLines.push(
         '请使用自然、清晰、简洁的中文直接回复用户；不要编造未执行的工具调用或虚构实时指标。'
       );
-      const wantGenUi = !isChitchat && shouldInjectGenUiPrompt(effectiveContent, { panelCards });
+      if (room?.kind === 'channel' && room?.id !== ASSISTANT_ROOM_ID) {
+        const gwRoleList = Array.isArray(roles) && roles.length > 0 ? roles : BUILTIN_DSH_ROLES;
+        const rawGwMembers = room.memberRoleIds ?? room.member_role_ids;
+        const gwAvailableRoles =
+          rawGwMembers === null || rawGwMembers === undefined
+            ? gwRoleList.filter((r) => r && r.enabled !== false)
+            : (() => {
+                const mSet = new Set(
+                  (Array.isArray(rawGwMembers) ? rawGwMembers : [])
+                    .map((id) => String(id || '').trim())
+                    .filter(Boolean)
+                );
+                return gwRoleList.filter((r) => r && r.enabled !== false && mSet.has(r.id));
+              })();
+        if (gwAvailableRoles.length > 1) {
+          const channelMemberNames = gwAvailableRoles.map((r) => r.name || r.id);
+          sysLines.push(
+            `[群聊真实认知] 本频道当前共有 ${channelMemberNames.length} 位在线成员（${channelMemberNames.join('、')}），全员均在线待命，由群管家按话题分批安排发言。严禁编造“这里只有我在线”“其他人在潜水/离线”等与事实不符的话术！`
+          );
+          if (isGroupSocialRoute) {
+            sysLines.push(
+              '当前为多人频道群聊招呼/集体互动，请以你的角色身份用 1~2 句自然简短的话回应即可（不堆砌长文、不编造工具调用）；如你是群管家，简短欢迎并介绍一下在场团队即可。'
+            );
+          }
+        }
+      }
+      const wantGenUi = !isSocialFastChat && shouldInjectGenUiPrompt(effectiveContent, { panelCards });
       if (wantGenUi) {
         sysLines.push(GEN_UI_SYSTEM_PROMPT);
       }
@@ -9416,7 +9772,7 @@ function scheduleModelGatewayExecution(
       ) {
         recentHistory.pop();
       }
-      if (snapshots.length === 0 && recentHistory.length === 0 && !isChitchat && promptContext) {
+      if (snapshots.length === 0 && recentHistory.length === 0 && !isSocialFastChat && promptContext) {
         // Only attach compact room header when no turn history is passed (avoids duplicating history & GenUI prompt)
         const compactRoomHeader = String(promptContext).split('\n\n')[0] || '';
         if (compactRoomHeader) sysLines.push(compactRoomHeader.slice(0, 600));
@@ -9445,7 +9801,7 @@ function scheduleModelGatewayExecution(
       const disabledGwSet = new Set(getDisabledModelIds(db));
       const baseEffort = VALID_GATEWAY_EFFORTS.has(String(thoughtLevel || '').toLowerCase())
         ? String(thoughtLevel).toLowerCase()
-        : isChitchat
+        : isSocialFastChat
           ? 'low'
           : tier === 'fast'
             ? 'low'
@@ -9582,11 +9938,13 @@ function scheduleModelGatewayExecution(
         output: `model_switch: ${sw.fromModel} (${sw.fromThought || '-'}) → ${sw.toModel} (${sw.toThought || '-'}) · ${sw.reason}`,
         at: sw.at,
       }));
+      const suppressGatewayChatTrace =
+        isSocialFastChat && snapshotTraces.length === 0 && failoverTraces.length === 0;
       const mergedTraces = [
         ...existingTraces,
         ...snapshotTraces,
         ...failoverTraces,
-        ...(isChitchat && failoverTraces.length === 0
+        ...(suppressGatewayChatTrace
           ? []
           : [
               {
@@ -14046,8 +14404,8 @@ export async function handleAgentChatRoutes(ctx) {
         }
       }
 
-      // Step 2: Resolve routing
-      const routing = resolveRouting({
+      // Step 2: Resolve routing (+ optional lightweight Flash Speaker Judge for unmatched #channel messages)
+      let routing = resolveRouting({
         room: { ...room, dividerMsgId: currentDividerId },
         content,
         roles,
@@ -14059,6 +14417,28 @@ export async function handleAgentChatRoutes(ctx) {
         pageContext,
         nowMs,
       });
+      if (routing?.needsLlmJudge && room.kind === 'channel') {
+        const rawMembersForJudge = room.memberRoleIds ?? room.member_role_ids;
+        const judgeMemberSet = new Set(
+          rawMembersForJudge === null || rawMembersForJudge === undefined
+            ? roles.map((r) => r.id)
+            : Array.isArray(rawMembersForJudge)
+              ? rawMembersForJudge.map((id) => String(id || '').trim()).filter(Boolean)
+              : []
+        );
+        const availableRolesForJudge = roles.filter(
+          (r) => r.enabled !== false && judgeMemberSet.has(r.id)
+        );
+        routing = await judgeGroupChatSpeakers({
+          dsh,
+          db,
+          room: { ...room, dividerMsgId: currentDividerId },
+          content,
+          messages: existingMessages,
+          availableRoles: availableRolesForJudge,
+          fallbackRouting: routing,
+        });
+      }
 
       // Step 2b: Auto-Join dynamically routed specialist roles into #channel if not yet members
       const autoJoinedRoleIds = [];
@@ -14493,6 +14873,196 @@ export async function handleAgentChatRoutes(ctx) {
       affectedMsgId: overallAffectedMsgId,
       activeSubagents: getActiveSubagents(finalMessages),
       contextStats,
+    });
+    return true;
+  }
+
+  // 8c. POST /api/agent-chat/rooms/:id/messages/:msgId/fork (fork single-chat / assistant session from any message)
+  const forkMsgMatch = pathname.match(/^\/api\/agent-chat\/rooms\/([^/]+)\/messages\/([^/]+)\/fork$/);
+  if (forkMsgMatch && method === 'POST') {
+    const roomId = safeDecodeURIComponent(forkMsgMatch[1]).trim();
+    const targetMsgId = safeDecodeURIComponent(forkMsgMatch[2]).trim();
+    const srcRoomRow = db.db.prepare('SELECT * FROM agent_chat_rooms WHERE id = ?').get(roomId);
+    if (!srcRoomRow) {
+      return sendError(res, 404, `房间 ${roomId} 不存在`);
+    }
+    const srcRoom = mapRoomRow(srcRoomRow);
+    if (srcRoom.kind !== 'assistant' && srcRoom.kind !== 'dm') {
+      return sendError(res, 400, '仅支持在单聊或主助理会话中分叉（Fork）');
+    }
+
+    const rawMsgRows = db.db
+      .prepare('SELECT * FROM agent_chat_messages WHERE room_id = ? ORDER BY created_at ASC, rowid ASC')
+      .all(roomId);
+    const targetIdx = rawMsgRows.findIndex((r) => r.id === targetMsgId);
+    if (targetIdx < 0) {
+      return sendError(res, 404, `消息 ${targetMsgId} 不存在`);
+    }
+    const targetRow = rawMsgRows[targetIdx];
+    if (targetRow.sender_type === 'divider') {
+      return sendError(res, 400, '分割线消息不支持分叉');
+    }
+
+    let body = {};
+    try {
+      body = await readJsonBody(req);
+    } catch {
+      body = {};
+    }
+
+    const sliceRows = rawMsgRows.slice(0, targetIdx + 1).filter((r) => {
+      if (r.sender_type === 'agent' && ['running', 'queued'].includes(String(r.status || '')) && !String(r.content || '').trim()) {
+        return false;
+      }
+      return true;
+    });
+
+    const roleId = srcRoom.defaultRoleId || 'chief';
+    const sessionGroupId =
+      srcRoom.sessionGroupId || (srcRoom.kind === 'assistant' ? ASSISTANT_ROOM_ID : `room-dm-${roleId}`);
+    const newRoomId =
+      srcRoom.kind === 'assistant'
+        ? `room-chief-s-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`
+        : `room-dm-${roleId}-s-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+
+    const customName = sanitizeChannelName(body?.name).slice(0, 64);
+    const firstUserRow = sliceRows.find((r) => r.sender_type === 'user' && String(r.content || '').trim());
+    const baseLabel =
+      (srcRoom.name && !/^主助理|私聊|新对话$/.test(srcRoom.name) ? srcRoom.name.replace(/^分支\s*·\s*/, '') : '') ||
+      (firstUserRow ? String(firstUserRow.content || '').replace(/\s+/g, ' ').trim().slice(0, 18) : '') ||
+      srcRoom.name ||
+      '对话';
+    const forkedName = customName || `分支 · ${baseLabel}`.slice(0, 64);
+    const ts = nowIso();
+    const baseMs = Date.now();
+
+    const idMap = new Map();
+    for (let i = 0; i < sliceRows.length; i += 1) {
+      const oldRow = sliceRows[i];
+      idMap.set(oldRow.id, `msg-${baseMs.toString(36)}-${i}-${crypto.randomBytes(3).toString('hex')}`);
+    }
+    const newDividerMsgId =
+      srcRoomRow.divider_msg_id && idMap.has(srcRoomRow.divider_msg_id) ? idMap.get(srcRoomRow.divider_msg_id) : '';
+
+    db.db.exec('BEGIN');
+    try {
+      db.db
+        .prepare(`
+          INSERT INTO agent_chat_rooms (
+            id, name, description, default_role_id, member_role_ids_json,
+            auto_egm_review, team_mode, context_budget_tokens, continuous_window_sec,
+            idle_split_minutes, last_active_role_id, last_user_msg_at, divider_msg_id,
+            dsh_conversation_id, pinned, kind, origin, parent_room_id, spawned_by_msg_id,
+            archived, session_group_id, last_read_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'fork', ?, ?, 0, ?, ?, ?, ?)
+        `)
+        .run(
+          newRoomId,
+          forkedName,
+          `从「${srcRoom.name || '原会话'}」分叉的独立对话分支`,
+          roleId,
+          srcRoomRow.member_role_ids_json || JSON.stringify([roleId]),
+          Number(srcRoomRow.auto_egm_review || 0),
+          Number(srcRoomRow.context_budget_tokens || 12000),
+          Number(srcRoomRow.continuous_window_sec || 180),
+          Number(srcRoomRow.idle_split_minutes || 30),
+          roleId,
+          srcRoomRow.last_user_msg_at || ts,
+          newDividerMsgId,
+          `conv-${newRoomId}`,
+          srcRoom.kind,
+          roomId,
+          targetMsgId,
+          sessionGroupId,
+          ts,
+          ts,
+          ts
+        );
+
+      const insertMsgStmt = db.db.prepare(`
+        INSERT INTO agent_chat_messages (
+          id, room_id, sender_type, sender_id, sender_name, role_id, subagent_seq,
+          content, status, reply_to_msg_id, reply_quote_json, route_mode, route_reason,
+          dsh_task_id, dsh_team, review_mode, traces_json, approval_json, review_card_json,
+          usage_json, meta_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, 'null', ?, ?, ?, ?, ?)
+      `);
+
+      for (const oldRow of sliceRows) {
+        const newMsgId = idMap.get(oldRow.id);
+        const mappedReplyTo =
+          oldRow.reply_to_msg_id && idMap.has(oldRow.reply_to_msg_id) ? idMap.get(oldRow.reply_to_msg_id) : '';
+        let nextMeta = {};
+        try {
+          nextMeta = JSON.parse(oldRow.meta_json || '{}') || {};
+        } catch {
+          nextMeta = {};
+        }
+        nextMeta.forkedFromMsgId = oldRow.id;
+        if (nextMeta.triggerMessageId && idMap.has(nextMeta.triggerMessageId)) {
+          nextMeta.triggerMessageId = idMap.get(nextMeta.triggerMessageId);
+        }
+        if (nextMeta.userMessageId && idMap.has(nextMeta.userMessageId)) {
+          nextMeta.userMessageId = idMap.get(nextMeta.userMessageId);
+        }
+        const safeStatus =
+          oldRow.sender_type === 'agent' && ['running', 'queued'].includes(String(oldRow.status || ''))
+            ? 'completed'
+            : String(oldRow.status || 'completed');
+
+        insertMsgStmt.run(
+          newMsgId,
+          newRoomId,
+          oldRow.sender_type,
+          oldRow.sender_id || '',
+          oldRow.sender_name || '',
+          oldRow.role_id || '',
+          Number(oldRow.subagent_seq || 1),
+          oldRow.content || '',
+          safeStatus,
+          mappedReplyTo,
+          oldRow.reply_quote_json || 'null',
+          oldRow.route_mode || '',
+          oldRow.route_reason || '',
+          oldRow.review_mode || '',
+          oldRow.traces_json || '[]',
+          oldRow.review_card_json || 'null',
+          oldRow.usage_json || 'null',
+          JSON.stringify(nextMeta),
+          oldRow.created_at || ts,
+          oldRow.updated_at || ts
+        );
+      }
+      db.db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+
+    db.addAudit({
+      actor,
+      module: 'agent_chat',
+      action: 'fork_session',
+      target: newRoomId,
+      detail: `Forked ${srcRoom.kind} session from ${roomId}/${targetMsgId} (${sliceRows.length} msgs) -> "${forkedName}"`,
+    });
+
+    emitAgentChatEvent('room_updated', { roomId: newRoomId, action: 'forked', at: ts });
+    emitAgentChatEvent('rooms_changed', { roomId: newRoomId, action: 'forked', at: ts });
+
+    const createdRoomRow = db.db.prepare('SELECT * FROM agent_chat_rooms WHERE id = ?').get(newRoomId);
+    const createdRoom = enrichRoomCounts(db, mapRoomRow(createdRoomRow), 0);
+
+    sendJson(res, 201, {
+      ok: true,
+      room: createdRoom,
+      forkedMessageCount: sliceRows.length,
+      sourceRoomId: roomId,
+      sourceMessageId: targetMsgId,
     });
     return true;
   }

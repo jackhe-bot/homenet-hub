@@ -7338,20 +7338,38 @@ select.ac-input option {
   border-top: 1px solid var(--ios-divider);
 }
 
-/* 4-Tab Compact Right Inspector */
-.ac-right-4tabs {
+/* 3-Tab / 4-Tab Differentiated Compact Right Inspector */
+.ac-right-4tabs,
+.ac-right-tabs {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 2px;
+  width: 100%;
 }
 
-.ac-right-4tabs .ac-seg-btn {
-  padding: 0 3px;
+.ac-right-tabs.ac-right-tabs-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.ac-right-tabs.ac-right-tabs-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.ac-right-4tabs .ac-seg-btn,
+.ac-right-tabs .ac-seg-btn {
+  min-width: 0;
+  padding: 0 4px;
   font-size: 11.5px;
+  line-height: 1;
   justify-content: center;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ac-right-tabs.ac-right-tabs-3 .ac-seg-btn {
+  padding: 0 8px;
+  font-size: 12px;
 }
 
 .ac-tele-sub-row {
@@ -19648,4 +19666,81 @@ select.ac-input option {
 .ac-older-seg-btn:hover {
   color: var(--accent, #2563eb);
   background: rgba(37, 99, 235, 0.06);
+}
+
+
+/* Sleek SVG icon-only message footer actions (Copy / Reply / Retry / Fork / Edit) */
+.ac-msg-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.ac-act-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted, #64748b);
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+.ac-act-icon-btn:hover:not(:disabled) {
+  color: var(--text-primary, #0f172a);
+  background: rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 23, 42, 0.08);
+}
+
+.ac-act-icon-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.ac-act-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}
+
+.ac-act-icon-btn.is-copied {
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.1);
+  border-color: rgba(16, 185, 129, 0.22);
+}
+
+.ac-act-icon-btn.is-busy .ac-ico {
+  animation: acIconSpin 0.85s linear infinite;
+}
+
+.ac-act-btn.is-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #dc2626;
+}
+
+@keyframes acIconSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+[data-theme='dark'] .ac-act-icon-btn {
+  color: #94a3b8;
+}
+
+[data-theme='dark'] .ac-act-icon-btn:hover:not(:disabled) {
+  color: #f8fafc;
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+[data-theme='dark'] .ac-act-icon-btn.is-copied {
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.3);
 }

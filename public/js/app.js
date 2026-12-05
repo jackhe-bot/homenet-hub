@@ -46,7 +46,7 @@ import {
   renderSpawnedChannelCardHtml,
   renderPanelCardsHtml,
   extractLegacyPanelSnapshot,
-} from './views/agent-chat.js?v=20261206v41';
+} from './views/agent-chat.js?v=20261206v42';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from './gen-ui.js?v=20261205v9';
 
 const THEME_STORAGE_KEY = 'homenet-theme';
@@ -98,6 +98,8 @@ const ALERT_ICO_SVG = `<svg class="ac-ico" width="14" height="14" viewBox="0 0 2
 const SHIELD_ICO_SVG = `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`;
 const SPARKLE_HERO_SVG = `<svg class="ac-ico chat-hero-sparkle" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>`;
 const BELL_ICO_SVG = `<svg class="topbar-notif-bell-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>`;
+const TREE_CHEVRON_SVG = `<svg class="sidebar-tree-chev-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg>`;
+const ARCHIVE_ICO_SVG = `<svg class="ac-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>`;
 
 const HOME_NAV_ITEM = {
   id: 'home',
@@ -257,11 +259,11 @@ const QUICK_ASK_SCENARIO_CHIPS = {
 
 const VIEW_LOADERS = {
   home: () => import('./views/home.js?v=20261206v39'),
-  'agent-chat': () => import('./views/agent-chat.js?v=20261206v41'),
-  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v41'),
-  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v41'),
-  'agent-usage': () => import('./views/agent-usage.js?v=20261206v41'),
-  'agent-settings': () => import('./views/agent-settings.js?v=20261206v41'),
+  'agent-chat': () => import('./views/agent-chat.js?v=20261206v42'),
+  'agent-schedules': () => import('./views/agent-schedules.js?v=20261206v42'),
+  'agent-artifacts': () => import('./views/agent-artifacts.js?v=20261206v42'),
+  'agent-usage': () => import('./views/agent-usage.js?v=20261206v42'),
+  'agent-settings': () => import('./views/agent-settings.js?v=20261206v42'),
   homepage: () => import('./views/homepage.js?v=20261205v9'),
   iconhub: () => import('./views/iconhub.js?v=20261205v9'),
   notes: () => import('./views/notes.js?v=20261205v15'),
@@ -312,6 +314,9 @@ let sidebarRenamingDraft = '';
 let sidebarRenamingBusy = false;
 let sidebarRolesFetching = false;
 let sidebarDmOpeningRoleId = '';
+let sidebarAssistantTreeExpanded = null; // null = auto; boolean = explicit user toggle
+const sidebarDmTreeExpanded = new Map(); // roleId -> boolean explicit user toggle
+let sidebarSessionBusy = false;
 
 /* ============================================================================
  * Right Floating Forest Xiaohei Assistant Drawer State (`Ctrl+J` in Work Mode)
@@ -521,12 +526,20 @@ function renderSidebarChannelRowHtml(room, state, spawned = false) {
 
 function resolveDmRoleForRoom(room, state = store.get()) {
   const roles = Array.isArray(state?.rolesList) && state.rolesList.length ? state.rolesList : adRoles;
+  const rawSg = String(room?.sessionGroupId || '').trim();
   const targetRoleId =
     room?.dmRoleId ||
     room?.targetRoleId ||
     room?.defaultRoleId ||
+    (rawSg.startsWith('room-dm-') ? rawSg.slice('room-dm-'.length) : '') ||
     (Array.isArray(room?.members) && room.members.length === 1 ? room.members[0] : '') ||
-    (String(room?.id || '').startsWith('room-dm-') ? String(room.id).slice('room-dm-'.length) : '');
+    (String(room?.id || '').startsWith('room-dm-')
+      ? String(room.id)
+          .slice('room-dm-'.length)
+          .split('-s-')[0]
+          .split('--')[0]
+          .split('-sess-')[0]
+      : '');
   const found = roles.find((r) => r.id === targetRoleId);
   if (found) return found;
   return {
@@ -534,6 +547,359 @@ function resolveDmRoleForRoom(room, state = store.get()) {
     name: String(room?.name || targetRoleId || '角色').replace(/^💬\s*/, '').replace(/\s*·\s*私聊$/, ''),
     avatar: targetRoleId || 'custom',
   };
+}
+
+function sortSidebarSessions(arr) {
+  return [...(Array.isArray(arr) ? arr : [])].sort((a, b) => {
+    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+    const ta = Date.parse(a.updatedAt || a.createdAt || '') || 0;
+    const tb = Date.parse(b.updatedAt || b.createdAt || '') || 0;
+    return tb - ta;
+  });
+}
+
+function getSidebarSessionTitle(room, roleObj = null) {
+  if (!room) return '新对话';
+  const nm = String(room.name || '').trim();
+  if (room.id === ASSISTANT_ROOM_ID) {
+    return !nm || nm === '主助理 · 小黑' ? '默认会话' : nm;
+  }
+  if (isDmRoom(room)) {
+    const rName = String(roleObj?.name || '').trim();
+    const expectedPrimaryId = roleObj?.id ? `room-dm-${roleObj.id}` : '';
+    if (!nm) return '新对话';
+    if (
+      expectedPrimaryId &&
+      room.id === expectedPrimaryId &&
+      rName &&
+      (nm === rName ||
+        nm === `💬 ${rName} · 私聊` ||
+        nm === `${rName} · 私聊` ||
+        nm === `💬 ${rName}`)
+    ) {
+      return '默认会话';
+    }
+    return nm;
+  }
+  return nm || '新对话';
+}
+
+function getActiveAssistantSessions(state = store.get()) {
+  return sortSidebarSessions(
+    getEffectiveChannelsList(state).filter((r) => isAssistantRoom(r) && !r.archived)
+  );
+}
+
+function getActiveDmSessionsForRole(roleId, state = store.get()) {
+  const cleanId = String(roleId || '').trim();
+  if (!cleanId) return [];
+  return sortSidebarSessions(
+    getEffectiveChannelsList(state).filter((r) => {
+      if (!isDmRoom(r) || r.archived) return false;
+      const dmRole = resolveDmRoleForRoom(r, state);
+      return dmRole?.id === cleanId || r.sessionGroupId === `room-dm-${cleanId}` || r.id === `room-dm-${cleanId}`;
+    })
+  );
+}
+
+function isAssistantCurrentlyActive(state = store.get()) {
+  if (state.currentView !== 'agent-chat') return false;
+  const activeRm = getEffectiveChannelsList(state).find((r) => r.id === state.activeChannelId);
+  return (
+    state.activeChannelId === ASSISTANT_ROOM_ID ||
+    !state.activeChannelId ||
+    String(state.activeChannelId || '').startsWith('room-chief-s-') ||
+    isAssistantRoom(activeRm)
+  );
+}
+
+function isRoleDmCurrentlyActive(roleId, sessions = [], state = store.get()) {
+  if (state.currentView !== 'agent-chat') return false;
+  const cleanId = String(roleId || '').trim();
+  if (!cleanId) return false;
+  if (Array.isArray(sessions) && sessions.some((r) => r.id === state.activeChannelId)) {
+    return true;
+  }
+  if (
+    state.activeChannelId === `room-dm-${cleanId}` ||
+    String(state.activeChannelId || '').startsWith(`room-dm-${cleanId}-s-`)
+  ) {
+    return true;
+  }
+  const activeChannelObj = getEffectiveChannelsList(state).find((r) => r.id === state.activeChannelId);
+  return Boolean(
+    activeChannelObj &&
+      isDmRoom(activeChannelObj) &&
+      (activeChannelObj.defaultRoleId === cleanId ||
+        activeChannelObj.dmRoleId === cleanId ||
+        activeChannelObj.sessionGroupId === `room-dm-${cleanId}`)
+  );
+}
+
+function isAssistantTreeExpanded(assistantSessions, isAssistantActive) {
+  if (!Array.isArray(assistantSessions) || assistantSessions.length === 0) return false;
+  if (sidebarAssistantTreeExpanded !== null) return Boolean(sidebarAssistantTreeExpanded);
+  return assistantSessions.length > 1 || Boolean(isAssistantActive);
+}
+
+function isDmRoleTreeExpanded(roleId, sessions, isActive) {
+  if (!Array.isArray(sessions) || sessions.length === 0) return false;
+  if (sidebarDmTreeExpanded.has(roleId)) return Boolean(sidebarDmTreeExpanded.get(roleId));
+  return sessions.length > 1 || Boolean(isActive);
+}
+
+function renderSidebarSessionItemHtml(room, state, { roleObj = null } = {}) {
+  const isChatView = state.currentView === 'agent-chat';
+  const isCurrent = isChatView && state.activeChannelId === room.id;
+  const runningCount = Number(room.runningCount || 0);
+  const unreadCount = isCurrent ? 0 : Math.max(0, Number(room.unreadCount || 0));
+  const title = getSidebarSessionTitle(room, roleObj);
+  const preview = String(room.lastMessagePreview || '').replace(/\s+/g, ' ').trim();
+  const tooltip = preview ? `${title} · ${preview.slice(0, 60)}` : title;
+
+  return `
+    <div
+      class="sidebar-session-item ${isCurrent ? 'active' : ''} ${runningCount > 0 ? 'is-running' : ''} ${unreadCount > 0 ? 'has-unread' : ''}"
+      data-sidebar-session-row="${esc(room.id)}"
+      role="listitem"
+    >
+      <button
+        type="button"
+        class="sidebar-session-main"
+        data-select-sidebar-session="${esc(room.id)}"
+        title="${esc(tooltip)}"
+      >
+        ${
+          runningCount > 0
+            ? `<span class="sidebar-session-run-dot" title="运行中"><span class="space-pulse-dot"></span></span>`
+            : `<span class="sidebar-session-dot" aria-hidden="true"></span>`
+        }
+        <span class="sidebar-session-title">${esc(title)}</span>
+        ${
+          unreadCount > 0
+            ? `<span class="chat-sb-unread mono sidebar-session-unread" title="${unreadCount} 条未读消息">${esc(formatUnreadBadge(unreadCount))}</span>`
+            : ''
+        }
+      </button>
+      <button
+        type="button"
+        class="sidebar-session-arch-btn"
+        data-archive-sidebar-session="${esc(room.id)}"
+        title="归档此会话"
+        aria-label="归档会话 ${esc(title)}"
+        ${sidebarSessionBusy ? 'disabled' : ''}
+      >${ARCHIVE_ICO_SVG}</button>
+    </div>
+  `;
+}
+
+function renderSidebarAssistantTreeHtml(state = store.get()) {
+  const assistantSessions = getActiveAssistantSessions(state);
+  const isAct = isAssistantCurrentlyActive(state);
+  const expanded = isAssistantTreeExpanded(assistantSessions, isAct);
+  if (!expanded || !assistantSessions.length) return '';
+  return `
+    <div class="sidebar-session-tree is-assistant-tree" id="sidebarAssistantTree" role="list" aria-label="小黑活跃会话">
+      ${assistantSessions.map((r) => renderSidebarSessionItemHtml(r, state)).join('')}
+    </div>
+  `;
+}
+
+function bindSidebarSessionTreeEvents(container) {
+  if (!container) return;
+
+  container.querySelectorAll('[data-select-sidebar-session]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const roomId = btn.getAttribute('data-select-sidebar-session') || '';
+      if (!roomId) return;
+      handleSelectChannelFromShell(roomId, {
+        focusComposer: true,
+        explicitSession: true,
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-archive-sidebar-session]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const roomId = btn.getAttribute('data-archive-sidebar-session') || '';
+      if (!roomId) return;
+      handleArchiveSidebarSession(roomId);
+    });
+  });
+}
+
+function refreshSidebarAssistantTreeDom(state = store.get()) {
+  const assistantSessions = getActiveAssistantSessions(state);
+  const isAct = isAssistantCurrentlyActive(state);
+  const expanded = isAssistantTreeExpanded(assistantSessions, isAct);
+
+  const toggleBtn = document.getElementById('btnToggleAssistantTree');
+  if (toggleBtn) {
+    toggleBtn.style.display = assistantSessions.length >= 1 ? '' : 'none';
+    toggleBtn.classList.toggle('is-expanded', expanded);
+    toggleBtn.setAttribute('aria-expanded', String(expanded));
+    toggleBtn.title = expanded ? '收起小黑会话列表' : '展开小黑会话列表';
+  }
+
+  const addBtn = document.getElementById('btnNewAssistantSession');
+  if (addBtn) {
+    addBtn.disabled = sidebarSessionBusy;
+  }
+
+  const host = document.getElementById('sidebarAssistantTreeHost');
+  if (!host) return;
+  const prevScroll = host.querySelector('#sidebarAssistantTree')?.scrollTop ?? null;
+  host.innerHTML = renderSidebarAssistantTreeHtml(state);
+  bindSidebarSessionTreeEvents(host);
+  const nextTree = host.querySelector('#sidebarAssistantTree');
+  if (nextTree && prevScroll !== null) {
+    nextTree.scrollTop = prevScroll;
+  }
+}
+
+async function createSidebarSessionCore({ kind, roleId = '', silentToast = false, focusComposer = true } = {}) {
+  const effectiveKind = kind === 'dm' && roleId && roleId !== 'chief' ? 'dm' : 'assistant';
+  const payload =
+    effectiveKind === 'dm'
+      ? { kind: 'dm', roleId: String(roleId).trim() }
+      : { kind: 'assistant' };
+  const res = await apiPost('/api/agent-chat/sessions', payload);
+  const curRooms = getEffectiveChannelsList(store.get());
+  const byId = new Map(curRooms.map((r) => [r.id, r]));
+
+  if (Array.isArray(res?.sessions)) {
+    for (const raw of res.sessions) {
+      const norm = normalizeRoomContract(raw);
+      if (norm && norm.id) {
+        byId.set(norm.id, { ...(byId.get(norm.id) || {}), ...norm });
+      }
+    }
+  }
+  const newRoom = res?.room ? normalizeRoomContract(res.room) : null;
+  if (newRoom && newRoom.id) {
+    byId.set(newRoom.id, { ...(byId.get(newRoom.id) || {}), ...newRoom });
+  }
+  const nextRooms = normalizeRoomsList(Array.from(byId.values()));
+
+  if (effectiveKind === 'assistant') {
+    sidebarAssistantTreeExpanded = true;
+  } else if (roleId) {
+    sidebarDmTreeExpanded.set(String(roleId).trim(), true);
+  }
+
+  store.set({ channelsList: nextRooms });
+  window.dispatchEvent(
+    new CustomEvent('homenet:channels-sync', {
+      detail: {
+        rooms: nextRooms,
+        ...(newRoom ? { room: newRoom } : {}),
+        source: 'shell',
+      },
+    })
+  );
+
+  if (newRoom && newRoom.id) {
+    if (!silentToast) {
+      toast(`已新建空白会话「${newRoom.name || '新对话'}」`, 'ok');
+    }
+    handleSelectChannelFromShell(newRoom.id, {
+      focusComposer,
+      explicitSession: true,
+    });
+    return newRoom;
+  }
+  return null;
+}
+
+async function handleCreateSidebarSession({ kind, roleId = '' } = {}) {
+  if (sidebarSessionBusy) return null;
+  sidebarSessionBusy = true;
+  refreshSidebarAssistantTreeDom();
+  refreshSidebarChannelsDom();
+  try {
+    return await createSidebarSessionCore({ kind, roleId, silentToast: false, focusComposer: true });
+  } catch (err) {
+    toast(err?.message || '新建独立会话失败', 'danger');
+    return null;
+  } finally {
+    sidebarSessionBusy = false;
+    refreshSidebarAssistantTreeDom();
+    refreshSidebarChannelsDom();
+  }
+}
+
+async function handleArchiveSidebarSession(sessionId) {
+  const cleanId = String(sessionId || '').trim();
+  if (!cleanId || sidebarSessionBusy) return;
+  const startState = store.get();
+  const startRooms = getEffectiveChannelsList(startState);
+  const targetRoom = startRooms.find((r) => r.id === cleanId);
+  if (!targetRoom) return;
+
+  const isAsst = isAssistantRoom(targetRoom);
+  const isDm = isDmRoom(targetRoom);
+  const dmRoleId = isDm ? resolveDmRoleForRoom(targetRoom, startState)?.id || '' : '';
+  const wasActive = startState.activeChannelId === cleanId;
+
+  sidebarSessionBusy = true;
+  refreshSidebarAssistantTreeDom();
+  refreshSidebarChannelsDom();
+  try {
+    const updated = await patchChannelRoom(cleanId, { archived: true });
+    const latestState = store.get();
+    const latestRooms = getEffectiveChannelsList(latestState);
+    const nextRooms = normalizeRoomsList(
+      latestRooms.map((r) => (r.id === cleanId ? { ...r, ...(updated || {}), archived: true } : r))
+    );
+
+    store.set({ channelsList: nextRooms });
+    window.dispatchEvent(
+      new CustomEvent('homenet:channels-sync', {
+        detail: {
+          rooms: nextRooms,
+          ...(updated ? { room: updated } : {}),
+          source: 'shell',
+        },
+      })
+    );
+    toast('会话已归档', 'ok');
+
+    if (wasActive && (isAsst || isDm)) {
+      const remaining = isAsst
+        ? sortSidebarSessions(nextRooms.filter((r) => isAssistantRoom(r) && !r.archived && r.id !== cleanId))
+        : sortSidebarSessions(
+            nextRooms.filter(
+              (r) =>
+                isDmRoom(r) &&
+                !r.archived &&
+                r.id !== cleanId &&
+                resolveDmRoleForRoom(r, latestState)?.id === dmRoleId
+            )
+          );
+      const shouldFocus = latestState.currentView === 'agent-chat';
+      if (remaining.length > 0) {
+        handleSelectChannelFromShell(remaining[0].id, {
+          focusComposer: shouldFocus,
+          explicitSession: true,
+        });
+      } else {
+        await createSidebarSessionCore({
+          kind: isAsst ? 'assistant' : 'dm',
+          roleId: dmRoleId,
+          silentToast: true,
+          focusComposer: shouldFocus,
+        });
+      }
+    }
+  } catch (err) {
+    toast(err?.message || '归档会话失败', 'danger');
+  } finally {
+    sidebarSessionBusy = false;
+    refreshSidebarAssistantTreeDom();
+    refreshSidebarChannelsDom();
+  }
 }
 
 function formatUnreadBadge(count) {
@@ -622,16 +988,26 @@ async function handleSidebarOpenRoleDm(roleId) {
   const cleanRoleId = String(roleId || '').trim();
   if (!cleanRoleId || sidebarDmOpeningRoleId) return;
   const curState = store.get();
-  const rooms = getEffectiveChannelsList(curState);
-  const existingDm = rooms.find((r) => {
-    if (!isDmRoom(r) || r.archived) return false;
-    const dmRole = resolveDmRoleForRoom(r, curState);
-    return dmRole?.id === cleanRoleId || r.id === `room-dm-${cleanRoleId}`;
-  });
-  if (existingDm) {
-    handleSelectChannelFromShell(existingDm.id, { focusComposer: true });
+  const sessions = getActiveDmSessionsForRole(cleanRoleId, curState);
+  const isAct = isRoleDmCurrentlyActive(cleanRoleId, sessions, curState);
+
+  if (isAct && sessions.length > 1) {
+    const curExpanded = isDmRoleTreeExpanded(cleanRoleId, sessions, true);
+    sidebarDmTreeExpanded.set(cleanRoleId, !curExpanded);
+    refreshSidebarChannelsDom();
     return;
   }
+
+  if (sessions.length > 0) {
+    if (sidebarDmTreeExpanded.get(cleanRoleId) === false) {
+      sidebarDmTreeExpanded.set(cleanRoleId, true);
+    }
+    const preferred = sessions.find((r) => r.id === curState.activeChannelId) || sessions[0];
+    handleSelectChannelFromShell(preferred.id, { focusComposer: true });
+    return;
+  }
+
+  const rooms = getEffectiveChannelsList(curState);
   sidebarDmOpeningRoleId = cleanRoleId;
   try {
     const res = await apiPost('/api/agent-chat/dm', { roleId: cleanRoleId });
@@ -640,14 +1016,15 @@ async function handleSidebarOpenRoleDm(roleId) {
       toast('发起 1v1 私聊失败', 'danger');
       return;
     }
-    const nextRooms = [...rooms.filter((r) => r.id !== dmRoom.id), dmRoom];
+    const nextRooms = normalizeRoomsList([...rooms.filter((r) => r.id !== dmRoom.id), dmRoom]);
+    sidebarDmTreeExpanded.set(cleanRoleId, true);
     store.set({ channelsList: nextRooms });
     window.dispatchEvent(
       new CustomEvent('homenet:channels-sync', {
         detail: { rooms: nextRooms, room: dmRoom, source: 'shell' },
       })
     );
-    handleSelectChannelFromShell(dmRoom.id, { focusComposer: true });
+    handleSelectChannelFromShell(dmRoom.id, { focusComposer: true, explicitSession: true });
   } catch (err) {
     toast(err?.message || '发起 1v1 私聊失败', 'danger');
   } finally {
@@ -655,29 +1032,25 @@ async function handleSidebarOpenRoleDm(roleId) {
   }
 }
 
-function renderSidebarRoleDmRowHtml(role, dmRoom, state) {
+function renderSidebarRoleDmRowHtml(role, dmSessions, state) {
   const isChatView = state.currentView === 'agent-chat';
-  const expectedDmId = dmRoom?.id || `room-dm-${role.id}`;
-  const activeChannelObj = getEffectiveChannelsList(state).find((r) => r.id === state.activeChannelId);
-  const isActive =
-    isChatView &&
-    (state.activeChannelId === expectedDmId ||
-      String(state.activeChannelId || '').startsWith(`room-dm-${role.id}-s-`) ||
-      (activeChannelObj &&
-        isDmRoom(activeChannelObj) &&
-        (activeChannelObj.defaultRoleId === role.id ||
-          activeChannelObj.dmRoleId === role.id ||
-          activeChannelObj.sessionGroupId === `room-dm-${role.id}`)));
-  const runningCount = Number(dmRoom?.runningCount || 0);
-  const pendingCount = Number(dmRoom?.pendingApprovalCount || 0);
-  const unreadCount = isActive ? 0 : Math.max(0, Number(dmRoom?.unreadCount || 0));
+  const sessions = Array.isArray(dmSessions) ? dmSessions : dmSessions ? [dmSessions] : [];
+  const primaryDm = sessions.find((r) => r.id === state.activeChannelId) || sessions[0] || null;
+  const isActive = isRoleDmCurrentlyActive(role.id, sessions, state);
+  const runningCount = sessions.reduce((acc, r) => acc + Number(r.runningCount || 0), 0);
+  const pendingCount = sessions.reduce((acc, r) => acc + Number(r.pendingApprovalCount || 0), 0);
+  const unreadCount = sessions.reduce((acc, r) => {
+    const isCur = isChatView && r.id === state.activeChannelId;
+    return acc + (isCur ? 0 : Math.max(0, Number(r.unreadCount || 0)));
+  }, 0);
+  const expanded = isDmRoleTreeExpanded(role.id, sessions, isActive);
   const dispName = role.name || role.id;
-  const rawPreview = String(dmRoom?.lastMessagePreview || '')
+  const rawPreview = String(primaryDm?.lastMessagePreview || '')
     .replace(/\s+/g, ' ')
     .trim();
   const subText = rawPreview
-    ? rawPreview.length > 26
-      ? `${rawPreview.slice(0, 26)}…`
+    ? rawPreview.length > 24
+      ? `${rawPreview.slice(0, 24)}…`
       : rawPreview
     : String(role.title || role.roleDesc || role.desc || '').trim() || '1v1 专属对话';
   const rawColor = String(role?.color || '').trim();
@@ -685,35 +1058,74 @@ function renderSidebarRoleDmRowHtml(role, dmRoom, state) {
 
   return `
     <div
-      class="sidebar-channel-row sidebar-dm-row sidebar-dm-role-row ${isActive ? 'active' : ''} ${unreadCount > 0 ? 'has-unread' : ''}"
-      data-dm-role-row="${esc(role.id)}"
+      class="sidebar-dm-role-group ${expanded ? 'is-expanded' : ''} ${sessions.length > 1 ? 'has-multi-sessions' : ''}"
+      data-dm-role-group="${esc(role.id)}"
     >
-      <button
-        type="button"
-        class="sidebar-channel-main"
-        data-sidebar-dm-role="${esc(role.id)}"
-        title="${esc(`${dispName}${subText ? ' · ' + subText : ''}`)}"
+      <div
+        class="sidebar-channel-row sidebar-dm-row sidebar-dm-role-row ${isActive ? 'active' : ''} ${unreadCount > 0 ? 'has-unread' : ''} ${runningCount > 0 ? 'is-running' : ''}"
+        data-dm-role-row="${esc(role.id)}"
       >
-        <span class="sidebar-dm-role-av">
-          ${renderRoleAvatar(role, 'xs')}
-          <span class="sidebar-dm-role-dot" style="background:${dotColor};" aria-hidden="true"></span>
-        </span>
-        <span class="sidebar-dm-role-meta">
-          <span class="sidebar-dm-role-top">
-            <span class="sidebar-dm-role-name">${esc(dispName)}</span>
-            ${
-              unreadCount > 0
-                ? `<span class="chat-sb-unread mono" title="${unreadCount} 条未读消息">${esc(formatUnreadBadge(unreadCount))}</span>`
-                : runningCount > 0
-                  ? `<span class="ch-live-pill" title="运行中"><span class="space-pulse-dot"></span></span>`
-                  : pendingCount > 0
-                    ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
-                    : `<span class="sidebar-dm-role-arrow" aria-hidden="true">›</span>`
-            }
+        <button
+          type="button"
+          class="sidebar-channel-main"
+          data-sidebar-dm-role="${esc(role.id)}"
+          title="${esc(`${dispName}${subText ? ' · ' + subText : ''}`)}"
+        >
+          <span class="sidebar-dm-role-av">
+            ${renderRoleAvatar(role, 'xs')}
+            <span class="sidebar-dm-role-dot" style="background:${dotColor};" aria-hidden="true"></span>
           </span>
-          <span class="sidebar-dm-role-sub">${esc(subText)}</span>
-        </span>
-      </button>
+          <span class="sidebar-dm-role-meta">
+            <span class="sidebar-dm-role-top">
+              <span class="sidebar-dm-role-name">${esc(dispName)}</span>
+              ${
+                sessions.length > 1
+                  ? `<span class="sidebar-session-count mono" title="${sessions.length} 个活跃会话">${sessions.length}</span>`
+                  : ''
+              }
+              ${
+                unreadCount > 0
+                  ? `<span class="chat-sb-unread mono" title="${unreadCount} 条未读消息">${esc(formatUnreadBadge(unreadCount))}</span>`
+                  : runningCount > 0
+                    ? `<span class="ch-live-pill" title="${runningCount} 个会话运行中"><span class="space-pulse-dot"></span>${runningCount > 1 ? `<span>${runningCount}</span>` : ''}</span>`
+                    : pendingCount > 0
+                      ? `<span class="ch-warn-pill" title="${pendingCount} 项待审批">${pendingCount}</span>`
+                      : ''
+              }
+            </span>
+            <span class="sidebar-dm-role-sub">${esc(subText)}</span>
+          </span>
+        </button>
+        <div class="sidebar-dm-role-actions">
+          ${
+            sessions.length >= 1
+              ? `<button
+                  type="button"
+                  class="sidebar-session-chevron ${expanded ? 'is-expanded' : ''}"
+                  data-toggle-dm-tree="${esc(role.id)}"
+                  title="${expanded ? '收起会话列表' : '展开会话列表'}"
+                  aria-label="${expanded ? '收起' : '展开'} ${esc(dispName)} 会话"
+                  aria-expanded="${String(expanded)}"
+                >${TREE_CHEVRON_SVG}</button>`
+              : ''
+          }
+          <button
+            type="button"
+            class="sidebar-session-add-btn"
+            data-new-dm-session="${esc(role.id)}"
+            title="与该角色新建独立会话（不污染上下文）"
+            aria-label="与 ${esc(dispName)} 新建独立会话"
+            ${sidebarSessionBusy ? 'disabled' : ''}
+          >${PLUS_ICO_SVG}</button>
+        </div>
+      </div>
+      ${
+        expanded && sessions.length >= 1
+          ? `<div class="sidebar-session-tree is-dm-tree" role="list" aria-label="${esc(dispName)} 活跃会话">
+              ${sessions.map((s) => renderSidebarSessionItemHtml(s, state, { roleObj: role })).join('')}
+            </div>`
+          : ''
+      }
     </div>
   `;
 }
@@ -732,13 +1144,7 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
     ensureSidebarRolesLoaded();
   }
 
-  const sortChannels = (arr) =>
-    [...arr].sort((a, b) => {
-      if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
-      const ta = Date.parse(a.updatedAt || '') || 0;
-      const tb = Date.parse(b.updatedAt || '') || 0;
-      return tb - ta;
-    });
+  const sortChannels = (arr) => sortSidebarSessions(arr);
 
   const matchesQuery = (r) => {
     if (!q) return true;
@@ -751,17 +1157,29 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
     );
   };
 
-  const activeDms = sortChannels(
-    nonAssistant.filter((r) => !r.archived && isDmRoom(r) && matchesQuery(r))
+  const allActiveDms = sortChannels(
+    nonAssistant.filter((r) => !r.archived && isDmRoom(r))
   );
-  const dmByRoleId = new Map();
+  const allDmSessionsByRoleId = new Map();
+  for (const dm of allActiveDms) {
+    const dmRole = resolveDmRoleForRoom(dm, state);
+    if (!dmRole?.id) continue;
+    if (!allDmSessionsByRoleId.has(dmRole.id)) {
+      allDmSessionsByRoleId.set(dmRole.id, []);
+    }
+    allDmSessionsByRoleId.get(dmRole.id).push(dm);
+  }
+  const activeDms = q ? allActiveDms.filter(matchesQuery) : allActiveDms;
+  const dmSessionsByRoleId = new Map();
   for (const dm of activeDms) {
     const dmRole = resolveDmRoleForRoom(dm, state);
     if (!dmRole?.id) continue;
-    if (!dmByRoleId.has(dmRole.id) || dm.id === state.activeChannelId) {
-      dmByRoleId.set(dmRole.id, dm);
+    if (!dmSessionsByRoleId.has(dmRole.id)) {
+      dmSessionsByRoleId.set(dmRole.id, []);
     }
+    dmSessionsByRoleId.get(dmRole.id).push(dm);
   }
+
   const directRoles = knownRoles.filter((r) => {
     if (!r || !r.id || r.id === 'chief' || r.enabled === false) return false;
     if (!q) return true;
@@ -769,7 +1187,8 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
       String(r.name || '').toLowerCase().includes(q) ||
       String(r.id || '').toLowerCase().includes(q) ||
       String(r.title || '').toLowerCase().includes(q) ||
-      String(r.roleDesc || r.desc || '').toLowerCase().includes(q)
+      String(r.roleDesc || r.desc || '').toLowerCase().includes(q) ||
+      dmSessionsByRoleId.has(r.id)
     );
   });
   const directRoleIdSet = new Set(directRoles.map((r) => r.id));
@@ -818,7 +1237,15 @@ function renderSidebarChannelsInnerHtml(state = store.get()) {
             <span class="sidebar-dm-count mono">${directRoles.length + extraDms.length}</span>
           </div>
           <div class="sidebar-dm-role-list">
-            ${directRoles.map((role) => renderSidebarRoleDmRowHtml(role, dmByRoleId.get(role.id) || null, state)).join('')}
+            ${directRoles
+              .map((role) =>
+                renderSidebarRoleDmRowHtml(
+                  role,
+                  dmSessionsByRoleId.get(role.id) || (q ? allDmSessionsByRoleId.get(role.id) || [] : []),
+                  state
+                )
+              )
+              .join('')}
             ${extraDms.map((r) => renderSidebarDmRowHtml(r, state)).join('')}
           </div>
         </div>

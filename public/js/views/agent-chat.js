@@ -53,6 +53,10 @@ const AC_ICONS = Object.freeze({
   shield: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
   lock: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
   copy: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`,
+  check: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`,
+  reply: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>`,
+  gitBranch: `<svg class="ac-ico" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>`,
+  stopSquare: `<svg class="ac-ico" width="12.5" height="12.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>`,
   alert: `<svg class="ac-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`,
   play: `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg>`,
   pause: `<svg class="ac-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="4" height="16" x="6" y="4"/><rect width="4" height="16" x="14" y="4"/></svg>`,
@@ -297,6 +301,10 @@ const ROUTE_MODE_LABELS = {
   topic_return: { text: '跨话题回切', cls: 'teal' },
   schedule: { text: '定时调度触发', cls: 'amber' },
   team_egm: { text: '团队 + EGM 自动审核', cls: 'indigo' },
+  group_greeting: { text: '智能群响', cls: 'indigo' },
+  broadcast_all: { text: '全员响应', cls: 'indigo' },
+  break_sticky: { text: '群管家重派', cls: 'ok' },
+  llm_judge: { text: '群管家裁判', cls: 'indigo' },
 };
 
 export function fmtClock(isoOrMs) {
@@ -2273,7 +2281,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let composerHtml = '';
   let composerAttachments = []; // Array<{ id, title, mimeType, category, previewUrl, sizeBytes }>
   let teamEgmMode = false;
-  let forceSpawnChannel = false;
   let replyToMessages = []; // Array<{ id, sender, excerpt, time, roleId }>
   let sending = false;
   let lastRenderedRoomId = '';
@@ -2591,6 +2598,71 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     return rooms.find((r) => r.id === activeRoomId) || rooms[0] || null;
   }
 
+  function getRoomTypeForInspector(roomObj = activeRoom()) {
+    if (isAssistantRoom(roomObj) || (!roomObj && activeRoomId === ASSISTANT_ROOM_ID) || roomObj?.id === ASSISTANT_ROOM_ID) {
+      return 'assistant';
+    }
+    if (isDmRoom(roomObj)) return 'dm';
+    return 'channel';
+  }
+
+  function getAllowedRightTabsForRoom(roomObj = activeRoom()) {
+    const kind = getRoomTypeForInspector(roomObj);
+    if (kind === 'assistant') return ['brain', 'tasks', 'artifacts', 'context'];
+    if (kind === 'dm') return ['tasks', 'artifacts', 'context'];
+    return ['members', 'tasks', 'artifacts', 'context'];
+  }
+
+  function ensureValidRightTabForRoom(roomObj = activeRoom()) {
+    const kind = getRoomTypeForInspector(roomObj);
+    const allowed = getAllowedRightTabsForRoom(roomObj);
+    if (allowed.includes(rightTab)) return rightTab;
+    if (kind === 'assistant') {
+      rightTab = 'brain';
+    } else if (kind === 'dm') {
+      rightTab = 'tasks';
+    } else {
+      rightTab = 'members';
+    }
+    if (rightTab !== 'members') {
+      inspectRoleId = '';
+    }
+    return rightTab;
+  }
+
+  function unmountBrainPane() {
+    if (!brainPaneHandle) return;
+    try {
+      brainPaneHandle.destroy?.();
+    } catch {
+      // ignore
+    }
+    brainPaneHandle = null;
+  }
+
+  function syncBrainPaneMount(scopeEl = hostEl) {
+    const curRoom = activeRoom();
+    const inAsst = getRoomTypeForInspector(curRoom) === 'assistant';
+    if (pageMode === 'chat' && inAsst && rightTab === 'brain') {
+      const brainHost = scopeEl?.querySelector?.('#acBrainPaneHost');
+      if (brainHost) {
+        unmountBrainPane();
+        brainPaneHandle = mountAssistantBrainPane(brainHost, {
+          toast,
+          onCountChange: (counts) => {
+            if (destroyed || getRoomTypeForInspector(activeRoom()) !== 'assistant') return;
+            const nextCount = Number(counts?.totalAttention ?? 0);
+            brainAttentionCount = nextCount;
+            const tabBtn = hostEl.querySelector('.ac-right-tabs [data-right-tab="brain"]');
+            if (tabBtn) tabBtn.textContent = `记忆${nextCount > 0 ? `(${nextCount})` : ''}`;
+          },
+        });
+      }
+    } else {
+      unmountBrainPane();
+    }
+  }
+
   function syncGlobalAiSummary() {
     if (!ctx?.store) return;
     const curState = ctx.store.get();
@@ -2822,6 +2894,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         usageTab = 'models';
         touched = true;
       }
+    }
+    if (pageMode === 'chat' && rooms.length) {
+      const targetRm = (pendingRoomId && rooms.find((r) => r.id === pendingRoomId)) || activeRoom();
+      if (targetRm) ensureValidRightTabForRoom(targetRm);
     }
     return touched;
   }
@@ -3406,6 +3482,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
     const changed = activeRoomId !== targetRoomId;
     activeRoomId = targetRoomId;
+    ensureValidRightTabForRoom(activeRoom());
+    if (getRoomTypeForInspector(activeRoom()) !== 'assistant' || rightTab !== 'brain') {
+      unmountBrainPane();
+    }
     // Optimistically zero unread badge on target room immediately
     rooms = rooms.map((r) => (r.id === targetRoomId ? { ...r, unreadCount: 0 } : r));
     if (changed) {
@@ -3416,7 +3496,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       editingHeaderRoomId = '';
       editingHeaderDraftName = '';
       editingSpawnCardKey = '';
-      forceSpawnChannel = false;
       inspectRoleId = '';
       highlightedCtxRoleId = '';
       roomSwapAnimPending = true;
@@ -3475,11 +3554,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
       if (rooms.some((r) => r.id === pendingRoomId) && activeRoomId !== pendingRoomId) {
         activeRoomId = pendingRoomId;
+        ensureValidRightTabForRoom(activeRoom());
+        if (getRoomTypeForInspector(activeRoom()) !== 'assistant' || rightTab !== 'brain') {
+          unmountBrainPane();
+        }
         replyToMessages = [];
         editingHeaderRoomId = '';
         editingHeaderDraftName = '';
         editingSpawnCardKey = '';
-        forceSpawnChannel = false;
         inspectRoleId = '';
         highlightedCtxRoleId = '';
         composerText = '';
@@ -3568,6 +3650,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           data.defaultRoomId ||
           rooms[0]?.id ||
           ASSISTANT_ROOM_ID;
+      }
+      ensureValidRightTabForRoom(activeRoom());
+      if (getRoomTypeForInspector(activeRoom()) !== 'assistant' || rightTab !== 'brain') {
+        unmountBrainPane();
       }
       loading = false;
       broadcastChannelsSync('agent-chat');
@@ -4738,6 +4824,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             await apiDelete(`/api/agent-chat/rooms/${encodeURIComponent(roomId)}`);
             if (destroyed) return;
             rooms = rooms.filter((r) => r.id !== roomId);
+            broadcastChannelsSync('agent-chat');
             const fallbackId = rooms.find((r) => isAssistantRoom(r))?.id || ASSISTANT_ROOM_ID;
             activeRoomId = '';
             close();
@@ -5138,7 +5225,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     composerHtml = '';
     composerAttachments = [];
     replyToMessages = [];
-    forceSpawnChannel = false;
     mentionOpen = false;
     skillMenuOpen = false;
     if (composerEl) composerEl.innerHTML = '';
@@ -5362,7 +5448,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (idx >= 0) rooms[idx] = { ...rooms[idx], ...s };
         else if (!s.archived || s.id === activeRoomId) rooms = [...rooms, s];
       }
-      syncLeftRailEnhancements();
+      broadcastChannelsSync('agent-chat');
     } catch (err) {
       if (!destroyed && !silent) toast(err?.message || '加载会话列表失败', 'danger');
     } finally {
@@ -6393,7 +6479,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const curRoom = activeRoom();
     const inAssistant = isAssistantRoom(curRoom) || activeRoomId === ASSISTANT_ROOM_ID;
     const inDm = isDmRoom(curRoom);
-    const shouldForceSpawn = inAssistant && Boolean(forceSpawnChannel);
     const effectiveTeamEgm = !inAssistant && !inDm && Boolean(teamEgmMode);
 
     // If sending in an archived session, reactivate it immediately
@@ -6421,7 +6506,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     composerHtml = '';
     composerAttachments = [];
     replyToMessages = [];
-    forceSpawnChannel = false;
     if (composerEl) composerEl.innerHTML = '';
     hostEl.querySelector('#acMentionPop')?.classList.remove('open');
     hostEl.querySelector('#acSkillPop')?.classList.remove('open');
@@ -6444,7 +6528,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ...(explicitRoleIds.length ? { explicitRoleIds } : {}),
             ...(activeSkillObjs.length ? { skills: activeSkillObjs.map((sk) => sk.command) } : {}),
             ...(attachmentIds.length ? { attachmentIds } : {}),
-            ...(shouldForceSpawn ? { forceSpawnChannel: true } : {}),
             inFlightPolicy: 'auto',
           }
         : {
@@ -6505,7 +6588,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       composerHtml = prevHtml;
       composerAttachments = prevAttachments;
       replyToMessages = prevQuotes;
-      if (shouldForceSpawn) forceSpawnChannel = true;
       if (composerEl) composerEl.innerHTML = prevHtml;
       syncComposerAttachTrayInPlace();
       syncComposerQuoteBarInPlace();
@@ -6575,7 +6657,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     if (!activeRoomId || !msgId) return;
     if (triggerBtn) {
       triggerBtn.disabled = true;
-      triggerBtn.textContent = '↻ 重试中…';
+      triggerBtn.classList.add('is-busy');
     }
     try {
       await apiPost(
@@ -6590,11 +6672,60 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (!destroyed) {
         if (triggerBtn) {
           triggerBtn.disabled = false;
-          triggerBtn.textContent = '↻ 重新回答';
+          triggerBtn.classList.remove('is-busy');
         }
         toast(err?.message || '重新发起回答失败', 'danger');
       }
     }
+  }
+
+  async function handleForkMessage(msgId, triggerBtn = null) {
+    if (!activeRoomId || !msgId) return;
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.classList.add('is-busy');
+    }
+    try {
+      const res = await apiPost(
+        `/api/agent-chat/rooms/${encodeURIComponent(activeRoomId)}/messages/${encodeURIComponent(msgId)}/fork`,
+        {}
+      );
+      if (destroyed) return;
+      const forkedRoom = res?.room;
+      const msgCount = Number(res?.forkedMessageCount || 0);
+      if (forkedRoom?.id) {
+        rooms = normalizeRoomsList([forkedRoom, ...rooms.filter((r) => r.id !== forkedRoom.id)]);
+        await switchToRoom(forkedRoom.id, { focusComposer: true });
+        toast(`已从此消息分叉新会话（保留 ${msgCount} 条上下文）`, 'ok');
+      } else {
+        toast('已分叉新会话', 'ok');
+      }
+    } catch (err) {
+      if (!destroyed) {
+        toast(err?.message || '分叉会话失败', 'danger');
+      }
+    } finally {
+      if (!destroyed && triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.classList.remove('is-busy');
+      }
+    }
+  }
+
+  function flashCopyIconFeedback(btn) {
+    if (!btn || !btn.classList.contains('ac-act-icon-btn')) return;
+    const origHtml = btn.dataset.origHtml || btn.innerHTML;
+    btn.dataset.origHtml = origHtml;
+    btn.innerHTML = AC_ICONS.check;
+    btn.classList.add('is-copied');
+    clearTimeout(Number(btn.dataset.copyTimer || 0));
+    const t = setTimeout(() => {
+      if (btn.isConnected) {
+        btn.innerHTML = origHtml;
+        btn.classList.remove('is-copied');
+      }
+    }, 1500);
+    btn.dataset.copyTimer = String(t);
   }
 
   async function handleUndoDivider(msgId) {
@@ -9281,59 +9412,85 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             ${approvalHtml}
           </div>
           <div class="ac-msg-actions">
-            ${
-              isUser
-                ? `
+            ${(() => {
+              const canForkHere = Boolean(inAssistant || isDmRoom(curRoom));
+              const isInFlight = !isUser && (m.status === 'running' || m.status === 'queued');
+              const copyPayload = String(m.content || '');
+              const hasCopyable = Boolean(copyPayload.trim());
+              if (isUser) {
+                return `
+                  ${
+                    hasCopyable
+                      ? `<button type="button" class="ac-act-icon-btn" data-ac-copy="${esc(copyPayload)}" data-ac-copy-msg="已复制问题内容" title="复制" aria-label="复制问题内容">${AC_ICONS.copy}</button>`
+                      : ''
+                  }
+                  <button type="button" class="ac-act-icon-btn" data-edit-user-msg="${esc(m.id)}" title="再次编辑" aria-label="填回输入框再次编辑">${AC_ICONS.pencil}</button>
+                  <button type="button" class="ac-act-icon-btn" data-retry-msg="${esc(m.id)}" title="重新回答" aria-label="重新回答此问题">${AC_ICONS.refresh}</button>
                   <button
                     type="button"
-                    class="ac-act-btn"
-                    data-retry-msg="${esc(m.id)}"
-                    title="重新回答此问题"
-                  >↻ 重新回答</button>
-                  <button
-                    type="button"
-                    class="ac-act-btn"
-                    data-edit-user-msg="${esc(m.id)}"
-                    title="填回输入框再次编辑并发送"
-                  >✎ 再次编辑</button>
-                  <button
-                    type="button"
-                    class="ac-act-btn"
-                    data-ac-copy="${esc(String(m.content || ''))}"
-                    data-ac-copy-msg="已复制问题内容"
-                    title="复制问题内容"
-                  >复制</button>
-                `
-                : ''
-            }
-            <button
-              type="button"
-              class="ac-act-btn"
-              data-reply-msg="${esc(m.id)}"
-              data-reply-sender="${esc(senderName + (m.subagentSeq > 1 ? ` #${m.subagentSeq}` : ''))}"
-              data-reply-excerpt="${esc(excerpt)}"
-              data-reply-time="${esc(fmtClock(m.createdAt))}"
-              data-reply-role="${esc(m.roleId || '')}"
-            >↩ 引用回复</button>
-            ${
-              !isUser && revealStates.has(m.id) && revealStates.get(m.id).targetText.length > 180
-                ? `<button type="button" class="ac-act-btn ac-skip-reveal-btn" data-finish-reveal="${esc(m.id)}">⚡ 立即显示全部</button>`
-                : ''
-            }
-            ${
-              !isUser &&
-              role &&
-              !inAssistant &&
-              !isDmRoom(curRoom) &&
-              getMentionableRolesForCurrentRoom().some((mr) => mr.id === role.id)
-                ? `<button type="button" class="ac-act-btn" data-insert-at="@${esc(role.name)}">@${esc(role.name)}</button>`
-                : ''
-            }
-            ${
-              !isUser && (m.status === 'running' || m.status === 'queued')
-                ? `<button type="button" class="ac-act-btn" data-cancel-msg="${esc(m.id)}">${isConcurrentSubagentMsg ? '⏹ 停止子代理' : '⏹ 停止生成'}</button>`
-                : ''
-            }
+                    class="ac-act-icon-btn"
+                    data-reply-msg="${esc(m.id)}"
+                    data-reply-sender="${esc(senderName)}"
+                    data-reply-excerpt="${esc(excerpt)}"
+                    data-reply-time="${esc(fmtClock(m.createdAt))}"
+                    data-reply-role="${esc(m.roleId || '')}"
+                    title="引用回复"
+                    aria-label="引用回复"
+                  >${AC_ICONS.reply}</button>
+                  ${
+                    canForkHere
+                      ? `<button type="button" class="ac-act-icon-btn" data-fork-msg="${esc(m.id)}" title="从此消息分叉新会话 (Fork)" aria-label="从此消息分叉新会话">${AC_ICONS.gitBranch}</button>`
+                      : ''
+                  }
+                `;
+              }
+              return `
+                ${
+                  hasCopyable
+                    ? `<button type="button" class="ac-act-icon-btn" data-ac-copy="${esc(copyPayload)}" data-ac-copy-msg="已复制回复内容" title="复制回复" aria-label="复制回复内容">${AC_ICONS.copy}</button>`
+                    : ''
+                }
+                <button
+                  type="button"
+                  class="ac-act-icon-btn"
+                  data-reply-msg="${esc(m.id)}"
+                  data-reply-sender="${esc(senderName + (m.subagentSeq > 1 ? ` #${m.subagentSeq}` : ''))}"
+                  data-reply-excerpt="${esc(excerpt)}"
+                  data-reply-time="${esc(fmtClock(m.createdAt))}"
+                  data-reply-role="${esc(m.roleId || '')}"
+                  title="引用回复"
+                  aria-label="引用回复"
+                >${AC_ICONS.reply}</button>
+                ${
+                  !isInFlight
+                    ? `<button type="button" class="ac-act-icon-btn" data-retry-msg="${esc(m.id)}" title="重新回答" aria-label="重新回答">${AC_ICONS.refresh}</button>`
+                    : ''
+                }
+                ${
+                  canForkHere && !isInFlight
+                    ? `<button type="button" class="ac-act-icon-btn" data-fork-msg="${esc(m.id)}" title="从此回复分叉新会话 (Fork)" aria-label="从此回复分叉新会话">${AC_ICONS.gitBranch}</button>`
+                    : ''
+                }
+                ${
+                  revealStates.has(m.id) && revealStates.get(m.id).targetText.length > 180
+                    ? `<button type="button" class="ac-act-btn ac-skip-reveal-btn" data-finish-reveal="${esc(m.id)}" title="立即显示全部">${AC_ICONS.zap}<span>立即显示</span></button>`
+                    : ''
+                }
+                ${
+                  role &&
+                  !inAssistant &&
+                  !isDmRoom(curRoom) &&
+                  getMentionableRolesForCurrentRoom().some((mr) => mr.id === role.id)
+                    ? `<button type="button" class="ac-act-icon-btn" data-insert-at="@${esc(role.name)}" title="@${esc(role.name)}" aria-label="@${esc(role.name)}">${AC_ICONS.atSign}</button>`
+                    : ''
+                }
+                ${
+                  isInFlight
+                    ? `<button type="button" class="ac-act-btn is-stop" data-cancel-msg="${esc(m.id)}" title="${isConcurrentSubagentMsg ? '停止子代理' : '停止生成'}">${AC_ICONS.stopSquare}<span>${isConcurrentSubagentMsg ? '停止子代理' : '停止生成'}</span></button>`
+                    : ''
+                }
+              `;
+            })()}
           </div>
         </div>
       </div>
@@ -10435,20 +10592,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       sendBtn.disabled = Boolean(sending);
       sendBtn.innerHTML = `<span>${sending ? '派发中…' : '发送'}</span>${sending ? '' : AC_ICONS.send}`;
     }
-    const spawnBtn = hostEl.querySelector('#acBtnSpawnChannel');
-    if (spawnBtn) {
-      spawnBtn.classList.toggle('primary', forceSpawnChannel);
-      spawnBtn.classList.toggle('subtle', !forceSpawnChannel);
-      const span = spawnBtn.querySelector('span');
-      if (span) span.textContent = forceSpawnChannel ? '派生多角色频道 · 已开' : '派生多角色频道';
-    }
-    const compSpawnBtn = hostEl.querySelector('#acBtnForceSpawnComposer');
-    if (compSpawnBtn) {
-      compSpawnBtn.classList.toggle('primary', forceSpawnChannel);
-      compSpawnBtn.classList.toggle('subtle', !forceSpawnChannel);
-      const span = compSpawnBtn.querySelector('span');
-      if (span) span.textContent = forceSpawnChannel ? '多角色建频道 · 已开' : '多角色建频道';
-    }
   }
 
   function computeStreamSignature() {
@@ -10507,6 +10650,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const rMap = roleMap();
     const inAssistant = isAssistantRoom(room) || activeRoomId === ASSISTANT_ROOM_ID;
     const inDm = isDmRoom(room);
+    ensureValidRightTabForRoom(room);
     const isSpawned = isSpawnedChannel(room);
     const isHeaderEditing = !inAssistant && !inDm && Boolean(room?.id && editingHeaderRoomId === room.id);
 
@@ -11406,7 +11550,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       `;
     };
 
-    if (rightTab === 'brain') {
+    if (rightTab === 'brain' && inAssistant) {
       rightHtml = `<div class="ac-brain-pane-host" id="acBrainPaneHost"></div>`;
     } else if (rightTab === 'context') {
       const anyCompactable = roleCtxItems.some((x) => x.canCompact) || usedTok > 600;
@@ -11765,12 +11909,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           <div class="ac-stage-ctx-slot" id="acStageCtxSlot">${stageCtxStripHtml}</div>
           <div class="ac-stage-head-actions">
             ${sessionActionBtnsHtml}
-            <button
-              type="button"
-              class="ac-btn ${forceSpawnChannel ? 'primary' : 'subtle'} sm"
-              id="acBtnSpawnChannel"
-              title="下一条消息拉起多角色协作频道"
-            >${AC_ICONS.users}<span>${forceSpawnChannel ? '派生频道 · 已开' : '派生频道'}</span></button>
             <span class="ac-stage-act-sep" aria-hidden="true"></span>
             ${renderStageRightToolsHtml()}
           </div>
@@ -11930,12 +12068,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   ${
                     inAssistant
                       ? `
-                    <button
-                      type="button"
-                      class="ac-btn ${forceSpawnChannel ? 'primary' : 'subtle'} sm"
-                      id="acBtnForceSpawnComposer"
-                      title="本条消息新建多角色协作频道"
-                    >${AC_ICONS.users}<span>${forceSpawnChannel ? '多角色建频道 · 已开' : '多角色建频道'}</span></button>
                     <button type="button" class="ac-btn ${skillMenuOpen ? 'primary' : 'subtle'} sm" id="acBtnSkill" title="调用 /指令 与 Skill">${AC_ICONS.sparkles}<span>指令/技能</span></button>
                   `
                       : inDm
@@ -11956,15 +12088,31 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           </div>
         </section>
 
-        <!-- Right: Persistent Collapsible 4-Tab Inspector (Never Unmounted, Smooth Grid Slide!) -->
+        <!-- Right: Persistent Collapsible Room-Differentiated Inspector (Never Unmounted, Smooth Grid Slide!) -->
         <aside class="ac-pane ac-pane-right ac-right" aria-hidden="${inspectorCollapsed ? 'true' : 'false'}">
           <div class="ac-pane-head" style="padding:8px 9px;">
-            <div class="ac-seg ac-right-4tabs" style="width:100%;">
-              <button type="button" class="ac-seg-btn ${rightTab === 'brain' ? 'active' : ''}" data-rt="brain" data-right-tab="brain">大脑${brainAttentionCount > 0 ? `(${brainAttentionCount})` : ''}</button>
+            <div class="ac-seg ac-right-tabs ac-right-4tabs ${inDm ? 'ac-right-tabs-3' : 'ac-right-tabs-4'}" style="width:100%;">
+              ${
+                inAssistant
+                  ? `
+              <button type="button" class="ac-seg-btn ${rightTab === 'brain' ? 'active' : ''}" data-rt="brain" data-right-tab="brain">记忆${brainAttentionCount > 0 ? `(${brainAttentionCount})` : ''}</button>
               <button type="button" class="ac-seg-btn ${rightTab === 'tasks' ? 'active' : ''}" data-rt="tasks" data-right-tab="tasks">任务${todoSummary.total > 0 ? `(${todoSummary.done}/${todoSummary.total})` : ''}</button>
               <button type="button" class="ac-seg-btn ${rightTab === 'artifacts' ? 'active' : ''}" data-rt="artifacts" data-right-tab="artifacts">产物${deliverableTotal > 0 ? `(${deliverableTotal})` : ''}</button>
-              <button type="button" class="ac-seg-btn ${rightTab === 'members' ? 'active' : ''}" data-rt="members" data-right-tab="members">角色(${roomMembers.length})</button>
               <button type="button" class="ac-seg-btn ${rightTab === 'context' ? 'active' : ''}" data-rt="context" data-right-tab="context">上下文</button>
+            `
+                  : inDm
+                    ? `
+              <button type="button" class="ac-seg-btn ${rightTab === 'tasks' ? 'active' : ''}" data-rt="tasks" data-right-tab="tasks">任务${todoSummary.total > 0 ? `(${todoSummary.done}/${todoSummary.total})` : ''}</button>
+              <button type="button" class="ac-seg-btn ${rightTab === 'artifacts' ? 'active' : ''}" data-rt="artifacts" data-right-tab="artifacts">产物${deliverableTotal > 0 ? `(${deliverableTotal})` : ''}</button>
+              <button type="button" class="ac-seg-btn ${rightTab === 'context' ? 'active' : ''}" data-rt="context" data-right-tab="context">上下文</button>
+            `
+                    : `
+              <button type="button" class="ac-seg-btn ${rightTab === 'members' ? 'active' : ''}" data-rt="members" data-right-tab="members">角色(${roomMembers.length})</button>
+              <button type="button" class="ac-seg-btn ${rightTab === 'tasks' ? 'active' : ''}" data-rt="tasks" data-right-tab="tasks">任务${todoSummary.total > 0 ? `(${todoSummary.done}/${todoSummary.total})` : ''}</button>
+              <button type="button" class="ac-seg-btn ${rightTab === 'artifacts' ? 'active' : ''}" data-rt="artifacts" data-right-tab="artifacts">产物${deliverableTotal > 0 ? `(${deliverableTotal})` : ''}</button>
+              <button type="button" class="ac-seg-btn ${rightTab === 'context' ? 'active' : ''}" data-rt="context" data-right-tab="context">上下文</button>
+            `
+              }
             </div>
           </div>
           <div class="ac-right-body ${rightPaneAnimCls}">${rightHtml}</div>
@@ -16215,7 +16363,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     scopeEl.querySelectorAll('[data-open-role-detail]').forEach((card) => {
       const openDetail = () => {
         const rid = card.getAttribute('data-open-role-detail') || '';
-        if (!rid) return;
+        if (!rid || !getAllowedRightTabsForRoom(activeRoom()).includes('members')) return;
         inspectRoleId = rid;
         rightTab = 'members';
         updateRightInspectorInPlace({ animate: true });
@@ -16293,36 +16441,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
     });
 
-    if (rightTab === 'brain') {
-      const brainHost = scopeEl.querySelector('#acBrainPaneHost');
-      if (brainHost) {
-        try {
-          brainPaneHandle?.destroy?.();
-        } catch {
-          // ignore
-        }
-        brainPaneHandle = mountAssistantBrainPane(brainHost, {
-          toast,
-          onCountChange: (counts) => {
-            const nextCount = Number(counts?.totalAttention ?? 0);
-            brainAttentionCount = nextCount;
-            const tabBtn = hostEl.querySelector('.ac-right-4tabs [data-right-tab="brain"]');
-            if (tabBtn) tabBtn.textContent = `大脑${nextCount > 0 ? `(${nextCount})` : ''}`;
-          },
-        });
-      }
-    } else if (brainPaneHandle) {
-      try {
-        brainPaneHandle.destroy?.();
-      } catch {
-        // ignore
-      }
-      brainPaneHandle = null;
-    }
+    syncBrainPaneMount(scopeEl);
   }
 
   function updateRightInspectorInPlace({ animate = true, scrollRoleCtxId = '' } = {}) {
     if (destroyed || pageMode !== 'chat') return false;
+    const curRoom = activeRoom();
+    const inAsst = getRoomTypeForInspector(curRoom) === 'assistant';
+    ensureValidRightTabForRoom(curRoom);
     const rightBody = hostEl.querySelector('.ac-right-body');
     if (!rightBody) {
       render({ preserveFocus: true });
@@ -16330,12 +16456,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     }
     const { rightHtml, todoSummary, deliverableTotal, roomMembersCount } = renderChatWorkspace({ rightOnly: true });
 
-    // Update 5-tab active state & counters in-place (zero shell rebuild!)
-    hostEl.querySelectorAll('.ac-right-4tabs [data-right-tab]').forEach((tabBtn) => {
+    // Update room-differentiated tab active state & counters in-place (zero shell rebuild!)
+    hostEl.querySelectorAll('.ac-right-tabs [data-right-tab]').forEach((tabBtn) => {
       const key = tabBtn.getAttribute('data-right-tab');
       tabBtn.classList.toggle('active', key === rightTab);
       if (key === 'brain') {
-        tabBtn.textContent = `大脑${brainAttentionCount > 0 ? `(${brainAttentionCount})` : ''}`;
+        tabBtn.textContent = `记忆${brainAttentionCount > 0 ? `(${brainAttentionCount})` : ''}`;
       } else if (key === 'tasks') {
         tabBtn.textContent = `任务${todoSummary.total > 0 ? `(${todoSummary.done}/${todoSummary.total})` : ''}`;
       } else if (key === 'artifacts') {
@@ -16348,7 +16474,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     });
 
     // If Brain tab is already mounted in rightBody and animate=false (background poll), keep it undisturbed!
-    if (rightTab === 'brain' && !animate && rightBody.querySelector('#acBrainPaneHost') && brainPaneHandle) {
+    if (inAsst && rightTab === 'brain' && !animate && rightBody.querySelector('#acBrainPaneHost') && brainPaneHandle) {
       return true;
     }
 
@@ -16467,6 +16593,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       btn.addEventListener('click', () => handleRetryMessage(btn.getAttribute('data-retry-msg'), btn));
     });
 
+    streamEl.querySelectorAll('[data-fork-msg]').forEach((btn) => {
+      if (btn.dataset.forkBound) return;
+      btn.dataset.forkBound = '1';
+      btn.addEventListener('click', () => handleForkMessage(btn.getAttribute('data-fork-msg'), btn));
+    });
+
     streamEl.querySelectorAll('[data-edit-user-msg]').forEach((btn) => {
       if (btn.dataset.editMsgBound) return;
       btn.dataset.editMsgBound = '1';
@@ -16479,6 +16611,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       btn.addEventListener('click', () => {
         const msg = btn.getAttribute('data-ac-copy-msg') || '已复制到剪贴板';
         copyTextSafe(btn.getAttribute('data-ac-copy') || '', msg);
+        flashCopyIconFeedback(btn);
       });
     });
     hydrateHtmlPreviewCards(streamEl);
@@ -17781,30 +17914,6 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       openDisbandCurrentRoomModal(rm);
     });
 
-    // Assistant main header & composer forceSpawnChannel bindings
-    hostEl.querySelector('#acBtnSpawnChannel')?.addEventListener('click', () => {
-      if (composerText.trim()) {
-        forceSpawnChannel = true;
-        handleSend();
-        return;
-      }
-      forceSpawnChannel = !forceSpawnChannel;
-      toast(
-        forceSpawnChannel
-          ? '已开启「派生多角色 #频道」：输入复杂需求发送后将自动拉起新 #频道协同'
-          : '已恢复由主助理小黑自动判断是否新建 #频道',
-        'info'
-      );
-      render({ preserveFocus: false });
-      hostEl.querySelector('#acComposer')?.focus();
-    });
-
-    hostEl.querySelector('#acBtnForceSpawnComposer')?.addEventListener('click', () => {
-      forceSpawnChannel = !forceSpawnChannel;
-      render({ preserveFocus: false });
-      hostEl.querySelector('#acComposer')?.focus();
-    });
-
     // Spawned channel card interactions (inline rename + jump into #channel)
     hostEl.querySelectorAll('[data-enter-spawn-channel]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -17947,7 +18056,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     hostEl.querySelectorAll('[data-right-tab], [data-rt]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const nextRt = btn.getAttribute('data-right-tab') || btn.getAttribute('data-rt') || 'tasks';
+        const requestedRt = btn.getAttribute('data-right-tab') || btn.getAttribute('data-rt') || 'tasks';
+        const allowedTabs = getAllowedRightTabsForRoom(activeRoom());
+        const nextRt = allowedTabs.includes(requestedRt) ? requestedRt : allowedTabs[0] || 'tasks';
         if (nextRt !== 'members') {
           inspectRoleId = '';
         }
@@ -17959,6 +18070,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         updateRightInspectorInPlace({ animate: changedTab });
       });
     });
+
+    syncBrainPaneMount(hostEl);
 
     // Real persistent TodoList CRUD events
     const todoQuickInp = hostEl.querySelector('#acTodoQuickInput');
@@ -18030,7 +18143,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     hostEl.querySelectorAll('[data-open-role-detail]').forEach((card) => {
       const openDetail = () => {
         const rid = card.getAttribute('data-open-role-detail') || '';
-        if (!rid) return;
+        if (!rid || !getAllowedRightTabsForRoom(activeRoom()).includes('members')) return;
         inspectRoleId = rid;
         rightTab = 'members';
         updateRightInspectorInPlace({ animate: true });
@@ -18300,6 +18413,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       btn.addEventListener('click', () => handleRetryMessage(btn.getAttribute('data-retry-msg'), btn));
     });
 
+    hostEl.querySelectorAll('[data-fork-msg]').forEach((btn) => {
+      if (btn.dataset.forkBound) return;
+      btn.dataset.forkBound = '1';
+      btn.addEventListener('click', () => handleForkMessage(btn.getAttribute('data-fork-msg'), btn));
+    });
+
     hostEl.querySelectorAll('[data-edit-user-msg]').forEach((btn) => {
       if (btn.dataset.editMsgBound) return;
       btn.dataset.editMsgBound = '1';
@@ -18312,6 +18431,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       btn.addEventListener('click', () => {
         const msg = btn.getAttribute('data-ac-copy-msg') || '已复制到剪贴板';
         copyTextSafe(btn.getAttribute('data-ac-copy') || '', msg);
+        flashCopyIconFeedback(btn);
       });
     });
     hydrateHtmlPreviewCards(hostEl);
@@ -18768,6 +18888,8 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       });
       return;
     }
+
+    unmountBrainPane();
 
     if (pageMode === 'chat') {
       hostEl.innerHTML = `
