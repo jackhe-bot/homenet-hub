@@ -7,10 +7,11 @@ import path from 'node:path';
 
 import { loadConfig } from '../server/config.mjs';
 import { createApp } from '../server/index.mjs';
-import { DshAdapter } from '../server/adapters/dsh.mjs';
+import { DshAdapter, parseAgyUsageOutput } from '../server/adapters/dsh.mjs';
 import {
   ASSISTANT_ROOM_ID,
   extractDshAnswerText,
+  isPaidApiGatewayModel,
   shouldInjectGenUiPrompt,
   shouldUseFastGatewayStreaming,
 } from '../server/routes/agent-chat.mjs';
@@ -158,6 +159,45 @@ function openSseClient(port, cookieHeader) {
     req.end();
   });
 }
+
+test('parseAgyUsageOutput supports official agy >= 1.5.22 usage --json multi-pool buckets and isPaidApiGatewayModel filters paid APIs', () => {
+  const nowMs = Date.parse('2026-12-05T15:00:00Z');
+  const officialJson = JSON.stringify({
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        groups: [
+          {
+            name: 'Claude and GPT models',
+            buckets: [
+              { id: 'cg-5h', name: '5-hour', window: '5h', remaining_fraction: 1.0, reset_time: '' },
+              { id: 'cg-wk', name: 'Weekly', window: 'weekly', remaining_fraction: 1.0, reset_time: '' },
+            ],
+          },
+          {
+            name: 'Gemini Models',
+            buckets: [
+              { id: 'gem-5h', name: '5-hour', window: '5h', remaining_fraction: 0.88, reset_time: '2026-12-05T19:00:00Z' },
+              { id: 'gem-wk', name: 'Weekly', window: 'weekly', remaining_fraction: 0.30, reset_time: '2026-12-08T06:00:00Z' },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  const parsed = parseAgyUsageOutput(officialJson, nowMs);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.groups.length, 2);
+  assert.equal(parsed.fiveHour.remainingPct, 88);
+  assert.equal(parsed.weekly.remainingPct, 30);
+  assert.equal(parsed.fiveHour.resetAt, '2026-12-05T19:00:00.000Z');
+
+  assert.equal(isPaidApiGatewayModel('deepseek-flash'), true);
+  assert.equal(isPaidApiGatewayModel('openai-api/gpt-5.4'), true);
+  assert.equal(isPaidApiGatewayModel('antigravity/gemini-4-hydrogen'), false);
+  assert.equal(isPaidApiGatewayModel('codex/gpt-6-luna'), false);
+});
 
 test('extractDshAnswerText extracts nested string task.result.result from real DSH 12 ACP responses', () => {
   assert.equal(

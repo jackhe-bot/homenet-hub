@@ -777,13 +777,16 @@ function fallbackCopyExec(str, toastMsg) {
 
 function renderFamilyBrandSvg(family) {
   if (family === 'gemini') {
-    return `<svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="acFamGem" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#6366F1"/><stop offset="100%" stop-color="#38BDF8"/></linearGradient></defs><path d="M12 2C12.8 7.4 16.6 11.2 22 12C16.6 12.8 12.8 16.6 12 22C11.2 16.6 7.4 12.8 2 12C7.4 11.2 11.2 7.4 12 2Z" fill="url(#acFamGem)"/></svg>`;
-  }
-  if (family === 'deepseek') {
-    return `<svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="acFamDs" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0EA5E9"/><stop offset="100%" stop-color="#10B981"/></linearGradient></defs><path d="M3 13.5C5.6 9.2 9.4 7.5 13.8 8.6C16.8 9.4 19 8.2 21 6.2C20.2 11.4 17.5 15.6 12.2 16.8C8.6 17.6 5.2 16.4 3 13.5Z" fill="url(#acFamDs)"/><path d="M4.5 18.2C7.6 19.6 12.4 19.5 17.5 17" fill="none" stroke="url(#acFamDs)" stroke-width="2" stroke-linecap="round"/></svg>`;
+    // Official Google Antigravity arch emblem (blue -> indigo -> cyan/coral gradient A-ribbon)
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="acBrandAgL" x1="4" y1="21" x2="14" y2="3" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#34A853"/><stop offset="48%" stop-color="#4285F4"/><stop offset="100%" stop-color="#6366F1"/></linearGradient><linearGradient id="acBrandAgR" x1="11" y1="3" x2="20" y2="21" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#4285F4"/><stop offset="55%" stop-color="#EA4335"/><stop offset="100%" stop-color="#FBBC05"/></linearGradient></defs><path d="M5.2 20.2C4.2 20.2 3.6 19.2 4.1 18.3L10.4 4.8C11.1 3.3 12.9 3.3 13.6 4.8L19.9 18.3C20.4 19.2 19.8 20.2 18.8 20.2C18.1 20.2 17.5 19.8 17.2 19.1L14.9 14.3C13.9 12.2 10.1 12.2 9.1 14.3L6.8 19.1C6.5 19.8 5.9 20.2 5.2 20.2Z" fill="url(#acBrandAgL)"/><path d="M12 3.7C12.7 3.7 13.3 4.1 13.6 4.8L19.9 18.3C20.4 19.2 19.8 20.2 18.8 20.2C18.1 20.2 17.5 19.8 17.2 19.1L14.2 12.8C13.6 11.5 12.8 10.6 12 10.2V3.7Z" fill="url(#acBrandAgR)" opacity="0.88"/></svg>`;
   }
   if (family === 'codex') {
-    return `<svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="acFamCdx" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#F59E0B"/><stop offset="100%" stop-color="#FB7185"/></linearGradient></defs><rect x="3" y="4.5" width="18" height="15" rx="4" fill="none" stroke="url(#acFamCdx)" stroke-width="1.9"/><path d="M7.5 9.5L10.5 12L7.5 14.5M12.5 14.5H16.5" fill="none" stroke="url(#acFamCdx)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    // Official OpenAI / Codex 6-petal rosette mark
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855-5.833-3.387L15.119 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667zm2.01-3.023-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08L8.704 5.46a.795.795 0 0 0-.393.681zm1.097-2.365 2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5z"/></svg>`;
+  }
+  if (family === 'deepseek') {
+    // Official DeepSeek cobalt-blue whale mark (#4D6BFE)
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="acBrandDs" x1="3" y1="5" x2="21" y2="19" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#4D6BFE"/><stop offset="100%" stop-color="#2563EB"/></linearGradient></defs><path fill="url(#acBrandDs)" d="M21.4 7.6c-.4-.3-.9-.1-1.3.3-.6.7-1.4 1.2-2.2 1.1-.4-.1-.8-.3-1.1-.7-.9-1.3-2.4-2.3-4.5-2.6-3.7-.6-7.3 1.3-9 4.5-1.4 2.7-.8 6 1.5 7.9 2.3 1.9 5.9 2.3 9.2 1.2 2.4-.8 4.3-2.4 5.4-4.5.8-1.5 1.3-3.2 1.6-4.8.2-.9.8-1.8.4-2.4zm-11.2 4.9c-.6 0-1.1-.5-1.1-1.1s.5-1.1 1.1-1.1 1.1.5 1.1 1.1-.5 1.1-1.1 1.1zm5.1 2.9c-1.7.9-3.9 1-5.6.2-.5-.2-.7-.8-.5-1.3.2-.5.8-.7 1.3-.5 1.2.6 2.8.5 4-.1.5-.3 1.1-.1 1.3.4.3.5.1 1-.5 1.3z"/></svg>`;
   }
   return `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="none" stroke="var(--text-secondary)" stroke-width="1.9"/><circle cx="12" cy="12" r="3" fill="var(--text-secondary)"/></svg>`;
 }
@@ -10831,100 +10834,124 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         const ts = Date.parse(resetAt);
         if (Number.isFinite(ts)) {
           const diffMs = ts - Date.now();
-          if (diffMs > 60000) {
-            const totalMin = Math.round(diffMs / 60000);
-            const hours = Math.floor(totalMin / 60);
-            const mins = totalMin % 60;
-            if (hours >= 24 * 3) {
-              const days = Math.round(hours / 24);
-              return `↻ ${days} 天后刷新`;
-            }
-            if (hours > 0) {
-              return `↻ ${hours}h ${mins}m 后刷新`;
-            }
-            return `↻ ${mins}m 后刷新`;
+          if (diffMs <= 60000) {
+            return '已到重置时间';
           }
+          const totalMin = Math.round(diffMs / 60000);
+          const days = Math.floor(totalMin / (60 * 24));
+          const hours = Math.floor((totalMin % (60 * 24)) / 60);
+          const mins = totalMin % 60;
+          if (days >= 1) {
+            return hours > 0 ? `↻ ${days} 天 ${hours} 小时后重置` : `↻ ${days} 天后重置`;
+          }
+          if (hours > 0) {
+            return mins > 0 ? `↻ ${hours} 小时 ${mins} 分钟后重置` : `↻ ${hours} 小时后重置`;
+          }
+          return `↻ ${mins} 分钟后重置`;
         }
       }
       const lbl = String(resetLabel || '').trim();
-      if (!lbl || lbl === '正常计费周期') return '';
-      return lbl.startsWith('↻') ? lbl : `↻ ${lbl}`;
+      if (!lbl || lbl === '正常计费周期' || lbl === '正常周期') return '随时可用';
+      return lbl.startsWith('↻') || lbl.startsWith('已到') ? lbl : `↻ ${lbl}`;
     };
 
-    const renderLimitRow = ({ label, remainingPct, resetText = '' }) => {
+    const normalizeAgPoolTitle = (rawName) => {
+      const s = String(rawName || '').trim();
+      if (!s) return 'Antigravity';
+      if (/^gemini\b/i.test(s)) return 'Gemini Models';
+      if (/claude|gpt/i.test(s)) return 'Claude & GPT Models';
+      return s;
+    };
+
+    const renderQuotaTile = ({ poolName, windowBadge, remainingPct, resetText = '', accent = 'ag' }) => {
       const pctNum = Math.min(100, Math.max(0, Number(remainingPct ?? 0)));
       const tone = quotaToneClass(pctNum) || 'ok';
       return `
-        <div class="ac-limit-row">
-          <div class="ac-limit-row-head">
-            <span class="ac-limit-row-lbl">${esc(label)}</span>
-            <div class="ac-limit-row-right">
-              <strong class="ac-limit-row-pct mono is-${tone}">${esc(fmtPctClean(pctNum))} 剩余</strong>
-              ${resetText ? `<span class="ac-limit-row-reset mono">${esc(resetText)}</span>` : ''}
-            </div>
+        <div class="ac-quota-tile is-${accent} is-tone-${tone}">
+          <div class="ac-quota-tile-top">
+            <span class="ac-quota-tile-name">${esc(poolName)}</span>
+            ${windowBadge ? `<span class="ac-quota-win-badge">${esc(windowBadge)}</span>` : ''}
           </div>
-          <div class="ac-limit-track">
-            <div class="ac-limit-fill is-${tone}" style="width:${Math.max(pctNum > 0 ? 2 : 0, pctNum).toFixed(1)}%;"></div>
+          <div class="ac-quota-tile-metric">
+            <div class="ac-quota-pct-wrap">
+              <strong class="ac-quota-pct-num mono is-${tone}">${esc(fmtPctClean(pctNum))}</strong>
+              <span class="ac-quota-pct-unit">剩余</span>
+            </div>
+            ${resetText ? `<span class="ac-quota-tile-reset mono">${esc(resetText)}</span>` : ''}
+          </div>
+          <div class="ac-limit-track is-striped" role="progressbar" aria-valuenow="${Math.round(pctNum)}" aria-valuemin="0" aria-valuemax="100">
+            <div class="ac-limit-fill is-${tone}" style="width:${Math.max(pctNum > 0 ? 3 : 0, pctNum).toFixed(1)}%;"></div>
           </div>
         </div>
       `;
     };
 
-    // 1. Antigravity Subscription Limits (supports geminiQuota.groups + fiveHour/weekly fallback)
+    // 1. Antigravity Subscription Limits — Aligned with Official `agy usage --json` (Gemini Models & Claude/GPT pools, 5-hour + Weekly)
     const oq = data.geminiQuota || agFam.officialQuota || {};
-    const agRows = [];
+    const agTiles = [];
     const rawGroups = Array.isArray(oq.groups) ? oq.groups : [];
     if (rawGroups.length > 0) {
-      for (const g of rawGroups) {
+      // Order Gemini Models first, then Claude & GPT Models
+      const orderedGroups = [...rawGroups].sort((a, b) => {
+        const aGem = /gemini/i.test(String(a?.name || a?.label || '')) ? 0 : 1;
+        const bGem = /gemini/i.test(String(b?.name || b?.label || '')) ? 0 : 1;
+        return aGem - bGem;
+      });
+      for (const g of orderedGroups) {
         if (!g || typeof g !== 'object') continue;
-        const gName = String(g.label || g.name || g.title || g.group || '额度组').trim();
+        const poolName = normalizeAgPoolTitle(g.label || g.name || g.title || g.group);
         if (g.fiveHour || g.weekly) {
           if (g.fiveHour) {
             const p = g.fiveHour.remainingPct ?? g.fiveHour.remainingPercent ?? (g.fiveHour.usedPercent !== undefined ? 100 - Number(g.fiveHour.usedPercent) : 0);
-            agRows.push({
-              label: `${gName} · 5 小时窗口`,
+            agTiles.push({
+              poolName,
+              windowBadge: '5 小时窗口',
               remainingPct: p,
-              resetText: fmtResetChinese(g.fiveHour.resetAt, g.fiveHour.resetLabel),
+              resetText: fmtResetChinese(g.fiveHour.resetAt || g.fiveHour.resetAtUtc, g.fiveHour.resetLabel),
             });
           }
           if (g.weekly) {
             const p = g.weekly.remainingPct ?? g.weekly.remainingPercent ?? (g.weekly.usedPercent !== undefined ? 100 - Number(g.weekly.usedPercent) : 0);
-            agRows.push({
-              label: `${gName} · 周额度`,
+            agTiles.push({
+              poolName,
+              windowBadge: '周额度',
               remainingPct: p,
-              resetText: fmtResetChinese(g.weekly.resetAt, g.weekly.resetLabel),
+              resetText: fmtResetChinese(g.weekly.resetAt || g.weekly.resetAtUtc, g.weekly.resetLabel),
             });
           }
         } else {
-          const wLbl = g.windowLabel ? `${gName} · ${g.windowLabel}` : gName;
           const p =
             g.remainingPct ??
             g.remainingPercent ??
             (g.usedPercent !== undefined && g.usedPercent !== null ? 100 - Number(g.usedPercent) : 0);
-          agRows.push({
-            label: wLbl,
+          agTiles.push({
+            poolName,
+            windowBadge: g.windowLabel || '',
             remainingPct: p,
-            resetText: fmtResetChinese(g.resetAt, g.resetLabel),
+            resetText: fmtResetChinese(g.resetAt || g.resetAtUtc, g.resetLabel),
           });
         }
       }
     } else {
       if (oq.fiveHour) {
-        agRows.push({
-          label: 'Gemini · 5 小时窗口',
+        agTiles.push({
+          poolName: 'Gemini Models',
+          windowBadge: '5 小时窗口',
           remainingPct: oq.fiveHour.remainingPct ?? oq.fiveHour.remainingPercent ?? 0,
-          resetText: fmtResetChinese(oq.fiveHour.resetAt, oq.fiveHour.resetLabel),
+          resetText: fmtResetChinese(oq.fiveHour.resetAt || oq.fiveHour.resetAtUtc, oq.fiveHour.resetLabel),
         });
       }
       if (oq.weekly) {
-        agRows.push({
-          label: 'Gemini · 周额度',
+        agTiles.push({
+          poolName: 'Gemini Models',
+          windowBadge: '周额度',
           remainingPct: oq.weekly.remainingPct ?? oq.weekly.remainingPercent ?? 0,
-          resetText: fmtResetChinese(oq.weekly.resetAt, oq.weekly.resetLabel),
+          resetText: fmtResetChinese(oq.weekly.resetAt || oq.weekly.resetAtUtc, oq.weekly.resetLabel),
         });
       }
     }
     const agStaleMd = oq.stale && oq.fetchedAt ? fmtShortMdHm(oq.fetchedAt).slice(0, 5) : '';
+    const agUpdatedHm = !oq.stale && oq.fetchedAt ? fmtShortMdHm(oq.fetchedAt) : '';
 
     // 2. Codex / OpenAI Subscription Limits (from gptQuota.windows)
     const gq = data.gptQuota || cdxFam.gptQuota || null;
@@ -10932,7 +10959,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     const gqWindows = gqReady && Array.isArray(gq.windows) ? gq.windows : [];
     const gqPlanLabel = gqReady ? formatGptPlanLabel(gq.plan) : '';
     const gqHasCredits = Boolean(gqReady && (gq.unlimited || (gq.credits !== undefined && gq.credits !== null && Number.isFinite(Number(gq.credits)))));
-    const cdxRows = gqWindows.map((w) => {
+    const cdxTiles = gqWindows.map((w) => {
       const remRaw =
         w.remainingPercent !== undefined && w.remainingPercent !== null
           ? Number(w.remainingPercent)
@@ -10941,10 +10968,13 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             : w.usedPercent !== undefined && w.usedPercent !== null
               ? 100 - Number(w.usedPercent)
               : 0;
+      const rawLbl = String(w.windowLabel || w.label || w.group || '月度额度').trim();
       return {
-        label: w.windowLabel || w.label || w.group || '月度额度',
+        poolName: w.group && w.group !== rawLbl ? `${w.group}` : 'Codex 订阅窗口',
+        windowBadge: rawLbl,
         remainingPct: remRaw,
         resetText: fmtResetChinese(w.resetAt, w.resetLabel),
+        accent: 'codex',
       };
     });
 
@@ -10958,70 +10988,82 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       <div class="ac-usage ac-quota-viewport">
         ${subbarHtml}
 
-        <!-- Primary Section: Clean Subscription Limits & Balance Cards (Zero Cryptic Engineering KPIs) -->
+        <!-- Primary Section: Balanced 3-Column Bento Provider Quota Cards (Official Icons + Official Antigravity Pools) -->
         <div class="ac-limits-board">
-          <div class="ac-limit-card is-primary">
+          <section class="ac-limit-card is-antigravity">
             <div class="ac-limit-card-head">
               <div class="ac-limit-brand">
-                <span class="ac-limit-brand-ic">${renderFamilyBrandSvg('gemini')}</span>
-                <strong>Antigravity</strong>
-                ${oq.planTier ? `<span class="ac-pill indigo">${esc(oq.planTier)}</span>` : ''}
+                <span class="ac-limit-brand-ic is-ag">${renderFamilyBrandSvg('gemini')}</span>
+                <div class="ac-limit-brand-txt">
+                  <strong>Antigravity</strong>
+                  <span class="ac-limit-brand-sub">Google 官方订阅配额</span>
+                </div>
               </div>
               <div class="ac-tags">
                 ${
                   oq.stale
-                    ? `<span class="ac-pill warn" title="来自 12 号机缓存快照">快照于 ${esc(agStaleMd || '近期')} · 12 号机 Google CLI 待刷新</span>`
-                    : `<span class="ac-pill ok">实时额度</span>`
+                    ? `<span class="ac-pill warn" title="来自 12 号机缓存快照">快照 ${esc(agStaleMd || '近期')} · 待刷新</span>`
+                    : `<span class="ac-pill ok" title="${agUpdatedHm ? `更新于 ${esc(agUpdatedHm)}` : '实时同步'}">● 官方实时</span>`
                 }
               </div>
             </div>
-            <div class="ac-limit-rows ${agRows.length >= 3 ? 'is-grid2' : ''}">
+            <div class="ac-quota-tile-grid ${agTiles.length >= 3 ? 'is-grid2' : ''}">
               ${
-                agRows.length
-                  ? agRows.map(renderLimitRow).join('')
+                agTiles.length
+                  ? agTiles.map((t) => renderQuotaTile({ ...t, accent: 'ag' })).join('')
                   : `<div class="ac-limit-empty">${esc(oq.reason || '点击右上「刷新官方额度」获取 5 小时与周剩余额度')}</div>`
               }
             </div>
-          </div>
+          </section>
 
-          <div class="ac-limit-side-col">
-            <div class="ac-limit-card">
-              <div class="ac-limit-card-head">
-                <div class="ac-limit-brand">
-                  <span class="ac-limit-brand-ic">${renderFamilyBrandSvg('codex')}</span>
+          <section class="ac-limit-card is-codex">
+            <div class="ac-limit-card-head">
+              <div class="ac-limit-brand">
+                <span class="ac-limit-brand-ic is-cdx">${renderFamilyBrandSvg('codex')}</span>
+                <div class="ac-limit-brand-txt">
                   <strong>Codex</strong>
-                  ${gqPlanLabel ? `<span class="ac-pill teal">${esc(gqPlanLabel)}</span>` : ''}
+                  <span class="ac-limit-brand-sub">${esc(gqPlanLabel || 'OpenAI 订阅通道')}</span>
                 </div>
-                ${
-                  gqHasCredits
-                    ? `<span class="ac-pill ok mono">${gq.unlimited ? '无限额度' : `积分 ${esc(formatCreditsNum(gq.credits))}`}</span>`
-                    : ''
-                }
               </div>
-              <div class="ac-limit-rows">
-                ${
-                  cdxRows.length
-                    ? cdxRows.map(renderLimitRow).join('')
-                    : `<div class="ac-limit-empty">${gqReady ? '额度状态正常' : '暂未读取到 Codex 订阅窗口'}</div>`
-                }
-              </div>
+              ${
+                gqHasCredits
+                  ? `<span class="ac-pill ok mono">${gq.unlimited ? '无限额度' : `积分 ${esc(formatCreditsNum(gq.credits))}`}</span>`
+                  : ''
+              }
             </div>
+            <div class="ac-quota-tile-grid">
+              ${
+                cdxTiles.length
+                  ? cdxTiles.map((t) => renderQuotaTile(t)).join('')
+                  : `<div class="ac-limit-empty">${gqReady ? '额度状态正常' : '暂未读取到 Codex 订阅窗口'}</div>`
+              }
+            </div>
+            ${
+              gqReady
+                ? `<div class="ac-limit-foot"><span>OpenAI OAuth 订阅</span><span class="mono">${gq.stale ? '缓存快照' : '自动同步'}</span></div>`
+                : ''
+            }
+          </section>
 
-            <div class="ac-limit-card is-balance">
-              <div class="ac-limit-card-head">
-                <div class="ac-limit-brand">
-                  <span class="ac-limit-brand-ic">${renderFamilyBrandSvg('deepseek')}</span>
+          <section class="ac-limit-card is-deepseek">
+            <div class="ac-limit-card-head">
+              <div class="ac-limit-brand">
+                <span class="ac-limit-brand-ic is-ds">${renderFamilyBrandSvg('deepseek')}</span>
+                <div class="ac-limit-brand-txt">
                   <strong>DeepSeek</strong>
-                  <span class="ac-pill">账户余额</span>
+                  <span class="ac-limit-brand-sub">API 账户余额</span>
                 </div>
-                <span class="ac-pill ${dsBalanceText ? 'ok' : ''}">${dsBalanceText ? '按量计费' : '待同步'}</span>
               </div>
+              <span class="ac-pill ${dsBalanceText ? 'ok' : ''}">${dsBalanceText ? '按量计费' : '待同步'}</span>
+            </div>
+            <div class="ac-balance-stage">
               <div class="ac-balance-hero">
                 <span class="ac-balance-val mono">${esc(dsBalanceText || '—')}</span>
                 <span class="ac-balance-sub">${dsBalanceText ? '当前可用账户余额' : '暂未获取到账户余额'}</span>
               </div>
+              <div class="ac-balance-note">日常对话默认优先走订阅通道，仅在显式选用 API 模型时消耗余额</div>
             </div>
-          </div>
+          </section>
         </div>
 
         <!-- Secondary Row: Human-Readable Trend & Role Consumption -->

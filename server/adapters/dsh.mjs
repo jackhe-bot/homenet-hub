@@ -558,9 +558,76 @@ export function parseAgyUsageOutput(rawOutput, nowMs = Date.now()) {
   let planTier = '';
   let fiveHour = null;
   let weekly = null;
+  let groups = [];
 
   if (jsonObj && typeof jsonObj === 'object') {
-    let quotaObj = getPropCI(jsonObj, ['quota']);
+    // Official `agy usage --json` (>= 1.5.22) format:
+    // { status: "SUCCESS", command: { name: "usage", data: { groups: [{ name, buckets: [{ id, name, window: "5h"|"weekly", remaining_fraction, reset_time }] }] } } }
+    const cmdDataGroups = jsonObj?.command?.data?.groups;
+    if (
+      String(jsonObj?.status || '').toUpperCase() === 'SUCCESS' &&
+      Array.isArray(cmdDataGroups) &&
+      cmdDataGroups.length > 0
+    ) {
+      for (const rawGrp of cmdDataGroups) {
+        if (!rawGrp || typeof rawGrp !== 'object') continue;
+        const grpName = String(rawGrp.name || '').trim() || 'Antigravity';
+        let g5h = null;
+        let gWk = null;
+        const rawBuckets = Array.isArray(rawGrp.buckets) ? rawGrp.buckets : [];
+        const normalizedBuckets = [];
+        for (const b of rawBuckets) {
+          if (!b || typeof b !== 'object') continue;
+          const frac = Number(b.remaining_fraction);
+          if (!Number.isFinite(frac)) continue;
+          const pct = Math.round(Math.max(0, Math.min(1, frac)) * 10000) / 100;
+          const resetIso = b.reset_time ? String(b.reset_time).trim() : '';
+          const parsedResetMs = resetIso ? Date.parse(resetIso) : NaN;
+          const hasValidReset = Number.isFinite(parsedResetMs) && parsedResetMs > 0;
+          const resetInSec = hasValidReset ? Math.max(0, Math.round((parsedResetMs - nowMs) / 1000)) : null;
+          const resetLabel = hasValidReset
+            ? resetInSec > 60
+              ? formatResetCountdownLabel(resetInSec)
+              : '已到重置时间'
+            : '正常周期';
+          const bucketObj = {
+            id: String(b.id || ''),
+            name: String(b.name || ''),
+            window: String(b.window || '').toLowerCase(),
+            remainingPct: pct,
+            usedPct: Math.round((100 - pct) * 100) / 100,
+            remainingPercent: pct,
+            usedPercent: Math.round((100 - pct) * 100) / 100,
+            resetAt: hasValidReset ? new Date(parsedResetMs).toISOString() : '',
+            resetAtUtc: hasValidReset ? new Date(parsedResetMs).toISOString() : '',
+            resetInSeconds: resetInSec,
+            resetLabel,
+            resetText: resetLabel,
+          };
+          normalizedBuckets.push(bucketObj);
+          const winKey = bucketObj.window;
+          if (winKey === '5h' || winKey === 'five_hour' || winKey === 'five-hour') {
+            g5h = bucketObj;
+          } else if (winKey === 'weekly' || winKey === '7d' || winKey === 'seven_day') {
+            gWk = bucketObj;
+          }
+        }
+        if (g5h || gWk || normalizedBuckets.length > 0) {
+          groups.push({ name: grpName, fiveHour: g5h, weekly: gWk, buckets: normalizedBuckets });
+          if (/gemini/i.test(grpName)) {
+            if (!fiveHour && g5h) fiveHour = g5h;
+            if (!weekly && gWk) weekly = gWk;
+          }
+        }
+      }
+      if (!fiveHour && groups[0]?.fiveHour) fiveHour = groups[0].fiveHour;
+      if (!weekly && groups[0]?.weekly) weekly = groups[0].weekly;
+      if (!planTier && (fiveHour || weekly || groups.length > 0)) {
+        planTier = 'Antigravity';
+      }
+    }
+
+    let quotaObj = !fiveHour && !weekly ? getPropCI(jsonObj, ['quota']) : null;
     let container = jsonObj;
     if (!quotaObj) {
       const resNode = getPropCI(jsonObj, ['result', 'data']);
@@ -612,10 +679,11 @@ export function parseAgyUsageOutput(rawOutput, nowMs = Date.now()) {
   }
 
   return {
-    ok: Boolean(fiveHour || weekly),
+    ok: Boolean(fiveHour || weekly || groups.length > 0),
     planTier,
     fiveHour,
     weekly,
+    ...(groups.length > 0 ? { groups } : {}),
     fetchedAt,
   };
 }
@@ -623,7 +691,7 @@ export function parseAgyUsageOutput(rawOutput, nowMs = Date.now()) {
 function defaultExecAgyUsage() {
   return new Promise((resolve, reject) => {
     const cmd = process.platform === 'win32' ? 'agy.exe' : 'agy';
-    const args = ['-p', '/usage', '--output-format', 'json', '--print-timeout', '20s'];
+    const args = ['usage', '--json'];
     execFile(
       cmd,
       args,
@@ -736,6 +804,7 @@ export async function fetchGeminiOfficialQuota({
       planTier: parsed.planTier || '',
       fiveHour: parsed.fiveHour,
       weekly: parsed.weekly,
+      ...(Array.isArray(parsed.groups) && parsed.groups.length > 0 ? { groups: parsed.groups } : {}),
       fetchedAt: parsed.fetchedAt,
       reason: '',
       cached: false,
@@ -2045,6 +2114,7 @@ export class DshAdapter {
     const isReasoningModel =
       /^codex\//i.test(requestedModel) ||
       /(?:^|\/)(?:o1|o3|o4|gpt-5|gpt-6)/i.test(requestedModel);
+    const isAntigravityModel = /^antigravity\//i.test(requestedModel);
     const cleanEffort = String(reasoningEffort || '').trim().toLowerCase();
     const validEffort = ['none', 'low', 'medium', 'high'].includes(cleanEffort) ? cleanEffort : '';
     const safeTemp = Number.isFinite(Number(temperature))
@@ -2071,6 +2141,9 @@ export class DshAdapter {
         }
       } else {
         payload.temperature = safeTemp;
+        if (isAntigravityModel && validEffort) {
+          payload.reasoning_effort = validEffort;
+        }
       }
       return payload;
     };
@@ -2784,41 +2857,81 @@ export class DshAdapter {
     const g = summary?.google;
     const gData = g?.data;
     if (gData && Array.isArray(gData.groups) && gData.groups.length > 0) {
-      const first = gData.groups[0];
-      const fivePct = first?.five_hour?.remaining_pct;
-      const weekPct = first?.weekly?.remaining_pct;
+      const nowMs = Date.now();
       const toWindow = (w) => {
-        if (!w || w.remaining_pct === undefined || w.remaining_pct === null) return null;
-        const remain = Math.round(Math.max(0, Math.min(100, Number(w.remaining_pct))) * 100) / 100;
+        if (!w || typeof w !== 'object') return null;
+        let remain = null;
+        if (w.remaining_pct !== undefined && w.remaining_pct !== null) {
+          remain = Number(w.remaining_pct);
+        } else if (w.remaining_fraction !== undefined && w.remaining_fraction !== null) {
+          remain = Number(w.remaining_fraction) * 100;
+        }
+        if (remain === null || !Number.isFinite(remain)) return null;
+        remain = Math.round(Math.max(0, Math.min(100, remain)) * 100) / 100;
         const used = Math.round((100 - remain) * 100) / 100;
-        const resetLabel = w.refresh ? `${w.refresh} 后刷新` : '正常周期';
+        const rawResetIso = String(w.reset_time || w.reset_at || w.resetAt || '').trim();
+        const resetMs = rawResetIso ? Date.parse(rawResetIso) : NaN;
+        const hasValidReset = Number.isFinite(resetMs) && resetMs > 0;
+        const resetAt = hasValidReset ? new Date(resetMs).toISOString() : '';
+        const resetInSec = hasValidReset ? Math.max(0, Math.round((resetMs - nowMs) / 1000)) : null;
+        const resetLabel = hasValidReset
+          ? resetInSec > 60
+            ? formatResetCountdownLabel(resetInSec)
+            : '已到重置时间'
+          : w.refresh
+            ? `${w.refresh} 后刷新`
+            : '正常周期';
         return {
           remainingPct: remain,
           usedPct: used,
           remainingPercent: remain,
           usedPercent: used,
+          resetAt,
+          resetAtUtc: resetAt,
+          resetInSeconds: resetInSec,
           resetLabel,
           resetText: resetLabel,
         };
       };
-      return {
-        status: 'ready',
-        stale: g.status === 'stale',
-        source: 'host12-quota',
-        planTier: g.status === 'stale' ? 'Antigravity（缓存快照）' : 'Antigravity',
-        fiveHour: toWindow(first.five_hour),
-        weekly: toWindow(first.weekly),
-        groups: gData.groups.map((grp) => ({
-          name: String(grp.name || ''),
-          fiveHour: toWindow(grp.five_hour),
-          weekly: toWindow(grp.weekly),
-        })),
-        fetchedAt: String(g.as_of || gData.observed_at || summary.updated || new Date().toISOString()),
-        reason: g.status === 'stale' ? '来自 12 号机最近一次成功采集的额度快照' : '',
-        cached: false,
-        cooldownBlocked: false,
-        cooldownRemainingSec: 0,
-      };
+
+      const normalizedGroups = gData.groups
+        .map((grp) => {
+          if (!grp || typeof grp !== 'object') return null;
+          let g5h = toWindow(grp.five_hour);
+          let gWk = toWindow(grp.weekly);
+          if ((!g5h || !gWk) && Array.isArray(grp.buckets)) {
+            for (const b of grp.buckets) {
+              const wk = String(b?.window || '').toLowerCase();
+              if (!g5h && (wk === '5h' || wk === 'five_hour')) g5h = toWindow(b);
+              if (!gWk && (wk === 'weekly' || wk === '7d')) gWk = toWindow(b);
+            }
+          }
+          if (!g5h && !gWk) return null;
+          return {
+            name: String(grp.name || 'Antigravity').trim(),
+            fiveHour: g5h,
+            weekly: gWk,
+          };
+        })
+        .filter(Boolean);
+
+      if (normalizedGroups.length > 0) {
+        const geminiGrp = normalizedGroups.find((x) => /gemini/i.test(x.name)) || normalizedGroups[0];
+        return {
+          status: 'ready',
+          stale: g.status === 'stale',
+          source: gData.source || 'host12-quota',
+          planTier: g.status === 'stale' ? 'Antigravity（缓存快照）' : 'Antigravity',
+          fiveHour: geminiGrp.fiveHour,
+          weekly: geminiGrp.weekly,
+          groups: normalizedGroups,
+          fetchedAt: String(g.as_of || gData.observed_at || summary.updated || new Date().toISOString()),
+          reason: g.status === 'stale' ? '来自 12 号机最近一次成功采集的额度快照' : '',
+          cached: false,
+          cooldownBlocked: false,
+          cooldownRemainingSec: 0,
+        };
+      }
     }
     return localRes;
   }

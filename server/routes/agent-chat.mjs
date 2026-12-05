@@ -7674,11 +7674,34 @@ async function resolveGatewayChatModel(
           );
           if (sameFam) return sameFam.modelName;
         }
-        // Subscription-first streaming selection (prioritizes zero-API-cost Codex / Antigravity OAuth channels)
+        // Subscription-first streaming selection:
+        // Prefer 12-node warm ACP Gemini subscription models first, then Codex subscription models (never auto-pick paid API)
         const preferPatterns =
-          tier === 'deep'
-            ? [/^codex\/gpt-6-luna$/i, /^codex\//i, /^antigravity\//i]
-            : [/^codex\/gpt-6-luna$/i, /^codex\/gpt-5\.6-luna$/i, /^codex\//i, /^antigravity\//i];
+          tier === 'fast'
+            ? [
+                /^antigravity\/gemini-4-hydrogen$/i,
+                /^antigravity\/gemini-4-neon$/i,
+                /^codex\/gpt-6-luna$/i,
+                /^codex\/gpt-5\.6-luna$/i,
+                /^antigravity\//i,
+                /^codex\//i,
+              ]
+            : tier === 'deep'
+              ? [
+                  /^antigravity\/gemini-4-carbon$/i,
+                  /^antigravity\/gemini-4-neon$/i,
+                  /^codex\/gpt-6-luna$/i,
+                  /^antigravity\//i,
+                  /^codex\//i,
+                ]
+              : [
+                  /^antigravity\/gemini-4-hydrogen$/i,
+                  /^antigravity\/gemini-4-neon$/i,
+                  /^codex\/gpt-6-luna$/i,
+                  /^codex\/gpt-5\.6-luna$/i,
+                  /^antigravity\//i,
+                  /^codex\//i,
+                ];
         for (const pat of preferPatterns) {
           const hit = pool.find((m) => pat.test(String(m.modelName || '')));
           if (hit) return hit.modelName;
