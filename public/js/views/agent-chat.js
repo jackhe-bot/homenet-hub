@@ -10,7 +10,7 @@ import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from '../api.js?v=202612
 import { closeDrawer, closeModal, confirmAction, esc, fmtRelative, openDrawer, openModal, safeUrl, toast } from '../components.js?v=20261205v9';
 import { ASSISTANT_ROOM_ID, isAssistantRoom, isDmRoom, isSpawnedChannel } from '../state.js?v=20261205v9';
 import { renderGenUiBlocksHtml, bindGenUiInteractions } from '../gen-ui.js?v=20261205v9';
-import { mountAssistantBrainPane, mountProactiveSettingsSection } from '../kuro-proactive-ui.js?v=20261206v1';
+import { mountAssistantBrainPane, mountProactiveSettingsSection } from '../kuro-proactive-ui.js?v=20261206v39';
 
 export function renderHashLabel(text, { tone = '', prefix = '#', extraCls = '' } = {}) {
   const clean = String(text || '').replace(/^#\s*/, '').trim();
@@ -2291,6 +2291,60 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
   let openTraceIds = new Set();
   const expandedLongMsgIds = new Set();
   const expandedSegmentIds = new Set();
+  const visibleSegmentCountByRoom = new Map();
+  let lastSegmentRevealAt = 0;
+
+  function getRoomVisibleSegmentCount(roomId) {
+    return Math.max(1, Number(visibleSegmentCountByRoom.get(roomId) || 1));
+  }
+
+  function countRoomDividerSegments() {
+    let n = 0;
+    for (const m of messages || []) {
+      if (m && m.senderType === 'divider') n += 1;
+    }
+    return n;
+  }
+
+  function ensureSegmentDividerVisible(dividerId) {
+    if (!dividerId || !activeRoomId) return false;
+    const divIds = [];
+    for (const m of messages || []) {
+      if (m && m.senderType === 'divider') divIds.push(m.id);
+    }
+    const idx = divIds.indexOf(dividerId);
+    if (idx < 0) return false;
+    const needed = divIds.length - idx;
+    const cur = getRoomVisibleSegmentCount(activeRoomId);
+    if (needed > cur) {
+      visibleSegmentCountByRoom.set(activeRoomId, needed);
+      return true;
+    }
+    return false;
+  }
+
+  function revealNextOlderSegmentInPlace() {
+    if (!activeRoomId) return false;
+    const total = countRoomDividerSegments();
+    const cur = getRoomVisibleSegmentCount(activeRoomId);
+    if (cur >= total) return false;
+    const now = Date.now();
+    if (now - lastSegmentRevealAt < 420) return false;
+    lastSegmentRevealAt = now;
+    const streamEl = hostEl.querySelector('#acStream');
+    const prevHeight = streamEl ? streamEl.scrollHeight : 0;
+    const prevTop = streamEl ? streamEl.scrollTop : 0;
+    visibleSegmentCountByRoom.set(activeRoomId, Math.min(total, cur + 1));
+    updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+    const nextStreamEl = hostEl.querySelector('#acStream');
+    if (nextStreamEl && prevHeight > 0) {
+      const added = Math.max(0, nextStreamEl.scrollHeight - prevHeight);
+      if (added > 0) {
+        nextStreamEl.scrollTop = prevTop + added;
+      }
+    }
+    return true;
+  }
   const DEFAULT_VISIBLE_HISTORY = 20;
   const EXPAND_HISTORY_STEP = 30;
   const visibleHistoryLimitByRoom = new Map();
@@ -2653,9 +2707,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       const idx = messages.findIndex((m) => m.id === targetMsgId);
       if (idx >= 0) {
         let needsRerender = false;
-        // If message sits inside a collapsed /clear segment, auto-expand that segment
+        // If message sits inside a collapsed /clear segment, auto-reveal & expand that segment
         for (let i = idx + 1; i < messages.length; i += 1) {
           if (messages[i]?.senderType === 'divider') {
+            if (ensureSegmentDividerVisible(messages[i].id)) {
+              needsRerender = true;
+            }
             if (!expandedSegmentIds.has(messages[i].id)) {
               expandedSegmentIds.add(messages[i].id);
               needsRerender = true;
@@ -3370,14 +3427,25 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       skillMenuOpen = false;
       sessionPopOpen = false;
       expandedSegmentIds.clear();
+      visibleSegmentCountByRoom.set(targetRoomId, 1);
       if (expandSegmentDividerId) expandedSegmentIds.add(expandSegmentDividerId);
       resetBtwState();
       broadcastChannelsSync('agent-chat');
       await fetchRoomMessages({ silent: false, scrollBottom: !jumpMsgId, markRead: true });
+      if (expandSegmentDividerId && ensureSegmentDividerVisible(expandSegmentDividerId)) {
+        updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
+      }
       schedulePoll();
     } else {
-      if (expandSegmentDividerId && !expandedSegmentIds.has(expandSegmentDividerId)) {
-        expandedSegmentIds.add(expandSegmentDividerId);
+      let segChanged = false;
+      if (expandSegmentDividerId) {
+        if (ensureSegmentDividerVisible(expandSegmentDividerId)) segChanged = true;
+        if (!expandedSegmentIds.has(expandSegmentDividerId)) {
+          expandedSegmentIds.add(expandSegmentDividerId);
+          segChanged = true;
+        }
+      }
+      if (segChanged) {
         updateChatStageInPlace({ forceStream: true, scrollBottom: false, stickIfNearBottom: false });
       }
       broadcastChannelsSync('agent-chat');
@@ -3421,6 +3489,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         skillMenuOpen = false;
         sessionPopOpen = false;
         expandedSegmentIds.clear();
+        visibleSegmentCountByRoom.set(activeRoomId, 1);
         resetBtwState();
         roomSwapAnimPending = true;
         switchedRoom = true;
@@ -5090,6 +5159,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       if (res?.contextStats) contextStats = res.contextStats;
       if (res?.dividerMsgId) expandedSegmentIds.delete(res.dividerMsgId);
       if (res?.divider?.id) expandedSegmentIds.delete(res.divider.id);
+      visibleSegmentCountByRoom.set(activeRoomId, 1);
       toast('已清空上下文，上方旧对话已折叠归档', 'ok');
       await fetchRoomMessages({ silent: false, scrollBottom: true });
     } catch (err) {
@@ -10407,8 +10477,9 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       .join('~');
     const traceOpenSig = Array.from(openTraceIds).sort().join(',');
     const segOpenSig = Array.from(expandedSegmentIds).sort().join(',');
+    const visSegCount = getRoomVisibleSegmentCount(activeRoomId);
     const visLim = getRoomVisibleHistoryLimit(activeRoomId);
-    return `${activeRoomId}#${messages.length}#lim=${visLim}#seg=${segOpenSig}#${traceOpenSig}#${editingSpawnCardKey}#${msgSig}`;
+    return `${activeRoomId}#${messages.length}#lim=${visLim}#segVis=${visSegCount}#seg=${segOpenSig}#${traceOpenSig}#${editingSpawnCardKey}#${msgSig}`;
   }
 
   function addReplyQuoteInPlace(quoteObj) {
@@ -11494,7 +11565,22 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
           }
           const liveMsgs = curBucket;
 
-          const segmentsHtml = segments
+          // Only show the most recent collapsed divider by default; reveal older ones progressively when scrolling to top
+          const visSegCount = Math.min(segments.length, getRoomVisibleSegmentCount(activeRoomId));
+          const hiddenOlderSegCount = Math.max(0, segments.length - visSegCount);
+          const visibleSegments = hiddenOlderSegCount > 0 ? segments.slice(hiddenOlderSegCount) : segments;
+          const olderSegHintHtml =
+            hiddenOlderSegCount > 0
+              ? `
+                <div class="ac-older-seg-bar">
+                  <button type="button" class="ac-older-seg-btn" data-reveal-older-seg="1" title="上滑到顶部或点击查看上一次折叠历史">
+                    <span>↑ 上滑或点击查看更早的折叠记录（还有 ${hiddenOlderSegCount} 次）</span>
+                  </button>
+                </div>
+              `
+              : '';
+
+          const segmentsHtml = olderSegHintHtml + visibleSegments
             .map(({ divider: div, msgs: segMsgs }) => {
               const firstUser = segMsgs.find((x) => x.senderType === 'user' && String(x.content || '').trim());
               const rawFirstUser = firstUser ? String(firstUser.content || '').replace(/\s+/g, ' ').trim() : '';
@@ -18254,6 +18340,55 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     const acStreamEl = hostEl.querySelector('#acStream');
     if (acStreamEl) {
+      if (!acStreamEl.dataset.segScrollBound) {
+        acStreamEl.dataset.segScrollBound = '1';
+        let prevScrollTop = acStreamEl.scrollTop;
+        let touchStartY = 0;
+        acStreamEl.addEventListener(
+          'scroll',
+          () => {
+            const curTop = acStreamEl.scrollTop;
+            // User scrolled up from below and hit the top edge -> reveal 1 older collapsed segment
+            if (prevScrollTop > 18 && curTop <= 6) {
+              revealNextOlderSegmentInPlace();
+            }
+            prevScrollTop = curTop;
+          },
+          { passive: true }
+        );
+        acStreamEl.addEventListener(
+          'wheel',
+          (e) => {
+            if (e.deltaY < -8 && acStreamEl.scrollTop <= 8) {
+              revealNextOlderSegmentInPlace();
+            }
+          },
+          { passive: true }
+        );
+        acStreamEl.addEventListener(
+          'touchstart',
+          (e) => {
+            touchStartY = e.touches?.[0]?.clientY || 0;
+          },
+          { passive: true }
+        );
+        acStreamEl.addEventListener(
+          'touchend',
+          (e) => {
+            const endY = e.changedTouches?.[0]?.clientY || 0;
+            if (acStreamEl.scrollTop <= 8 && endY - touchStartY > 42) {
+              revealNextOlderSegmentInPlace();
+            }
+          },
+          { passive: true }
+        );
+        acStreamEl.addEventListener('click', (e) => {
+          const revealBtn = e.target?.closest?.('[data-reveal-older-seg]');
+          if (revealBtn) {
+            revealNextOlderSegmentInPlace();
+          }
+        });
+      }
       bindGenUiInteractions(acStreamEl, {
         onNavigate: (view) => {
           if (view) ctx?.navigate?.(view);

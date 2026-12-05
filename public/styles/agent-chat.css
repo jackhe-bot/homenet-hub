@@ -19624,3 +19624,28 @@ select.ac-input option {
     max-width: 100%;
   }
 }
+
+
+/* Subtle progressive reveal hint when older collapsed /clear segments exist above */
+.ac-older-seg-bar {
+  display: flex;
+  justify-content: center;
+  padding: 2px 0 6px;
+}
+
+.ac-older-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted, #94a3b8);
+  font-size: 11.5px;
+  line-height: 1.4;
+  padding: 2px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: color 0.16s ease, background-color 0.16s ease;
+}
+
+.ac-older-seg-btn:hover {
+  color: var(--accent, #2563eb);
+  background: rgba(37, 99, 235, 0.06);
+}
