@@ -10473,10 +10473,76 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         return { key: 'other', label: '其他通道', color: '#64748b', shortName };
       };
 
-      const allUnifiedModels = Array.from(unifiedMap.values()).map((m) => ({
-        ...m,
-        providerMeta: resolveModelProviderMeta(m),
-      }));
+      // Collapse effort-suffixed variants (e.g. gemini-4-hydrogen-low/medium/high/xhigh) into clean base models,
+      // mirroring T3 Code's AntigravityProvider model-vs-thought_level capability architecture.
+      const foldedMap = new Map();
+      for (const m of unifiedMap.values()) {
+        const parsed = parseModelEffortVariant(m.id);
+        const key = parsed.baseId.toLowerCase();
+        const isBare = !parsed.effortSuffix;
+        if (!foldedMap.has(key)) {
+          foldedMap.set(key, {
+            ...m,
+            id: parsed.baseId,
+            preferredTargetId: isBare ? m.id : '',
+            variantIds: [m.id],
+            variantSet: new Set([m.id]),
+            effortSet: new Set(parsed.effortSuffix ? [parsed.effortSuffix] : []),
+            hasBareBase: isBare,
+            hasEnabledMember: Boolean(m.enabled && !m.disabled),
+            hasAvailableMember: Boolean(m.enabled && !m.disabled && m.available),
+          });
+          continue;
+        }
+        const entry = foldedMap.get(key);
+        if (!entry.variantSet.has(m.id)) {
+          entry.variantSet.add(m.id);
+          entry.variantIds.push(m.id);
+        }
+        if (parsed.effortSuffix) {
+          entry.effortSet.add(parsed.effortSuffix);
+        }
+        if (isBare) {
+          entry.hasBareBase = true;
+          entry.preferredTargetId = m.id;
+          if (m.gm) entry.gm = m.gm;
+          if (m.gatewaySynced !== null && m.gatewaySynced !== undefined) {
+            entry.gatewaySynced = m.gatewaySynced;
+          }
+        } else if (!entry.gm && m.gm) {
+          entry.gm = m.gm;
+        }
+        if (m.isAcp) entry.isAcp = true;
+        if (m.enabled && !m.disabled) entry.hasEnabledMember = true;
+        if (m.enabled && !m.disabled && m.available) entry.hasAvailableMember = true;
+      }
+
+      const allUnifiedModels = Array.from(foldedMap.values()).map((entry) => {
+        const efforts = VALID_EFFORT_KEYS.filter((k) => entry.effortSet.has(k));
+        let targetId = entry.preferredTargetId;
+        if (!targetId) {
+          const preferSuffixes = ['medium', 'high', 'low', 'xhigh', 'minimal'];
+          for (const sfx of preferSuffixes) {
+            const hit = entry.variantIds.find((vid) => vid.toLowerCase().endsWith(`-${sfx}`));
+            if (hit) {
+              targetId = hit;
+              break;
+            }
+          }
+          if (!targetId) targetId = entry.variantIds[0] || entry.id;
+        }
+        const enabled = entry.hasEnabledMember;
+        const available = entry.hasAvailableMember;
+        return {
+          ...entry,
+          preferredTargetId: targetId,
+          efforts,
+          enabled,
+          disabled: !enabled,
+          available,
+          providerMeta: resolveModelProviderMeta({ ...entry, id: entry.id }),
+        };
+      });
 
       // Build dynamic provider filter chips in stable priority order
       const PROVIDER_ORDER = ['antigravity', 'opencode', 'gemini', 'openai', 'anthropic', 'deepseek', 'qwen', 'glm', 'kimi'];
@@ -10518,12 +10584,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         if (rows.length) {
           const hasAcp = rows.some((r) => r.isAcp);
           const hasGw = rows.some((r) => !r.isAcp);
-          const allProvIds = allUnifiedModels.filter((x) => x.providerMeta.key === pf.key).map((x) => x.id);
-          const enabledInProv = allUnifiedModels.filter((x) => x.providerMeta.key === pf.key && x.enabled && x.available).length;
+          const provModels = allUnifiedModels.filter((x) => x.providerMeta.key === pf.key);
+          const allProvIds = [...new Set(provModels.flatMap((x) => (Array.isArray(x.variantIds) && x.variantIds.length ? x.variantIds : [x.id])))];
+          const totalBaseInProv = provModels.length;
+          const enabledInProv = provModels.filter((x) => x.enabled && x.available).length;
           groupedByProvider.push({
             provider: pf,
             rows,
             allProvIds,
+            totalBaseInProv,
             enabledInProv,
             channelSummary: hasAcp && hasGw ? 'ACP + 网关' : hasAcp ? 'ACP' : '网关',
           });
@@ -10531,12 +10600,18 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
       }
 
       const renderManagedModelRow = (m) => {
-        const isDefault = config?.defaultAcpModel === m.id;
-        const boundRoles = roles.filter((r) => r.defaultModel === m.id);
+        const vIds = Array.isArray(m.variantIds) && m.variantIds.length ? m.variantIds : [m.id];
+        const targetId = m.preferredTargetId || m.id;
+        const isDefault = config?.defaultAcpModel === m.id || vIds.includes(config?.defaultAcpModel);
+        const boundRoles = roles.filter((r) => r.defaultModel === m.id || vIds.includes(r.defaultModel));
         const gm = m.gm;
         const isDeleting = gm && gwConfirmDeleteId === gm.id;
         const pm = m.providerMeta;
         const isEnabled = Boolean(m.enabled && !m.disabled);
+        const effortSummary =
+          Array.isArray(m.efforts) && m.efforts.length > 0
+            ? m.efforts.map((k) => formatThoughtShort(k) || k).join(' / ')
+            : '';
 
         return `
           <tr class="${isEnabled && m.available ? '' : 'is-disabled-row'}">
@@ -10549,6 +10624,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   </span>
                   <span class="mono" style="font-weight:700;font-size:12px;" title="${esc(m.id)}">${esc(pm.shortName)}</span>
                   <span class="ac-pill ${m.isAcp ? 'indigo' : 'teal'}">${m.isAcp ? 'ACP' : '网关'}</span>
+                  ${effortSummary ? `<span class="ac-pill" title="已自动归并 ${vIds.length} 个思考强度变体，对话时可按需切换思考强度">思考强度：${esc(effortSummary)}</span>` : ''}
                   ${m.aliasOf ? `<span class="ac-pill mono">→ ${esc(m.aliasOf)}</span>` : ''}
                   ${boundRoles.slice(0, 3).map((r) => `<span class="ac-pill">${esc(r.name)}</span>`).join('')}
                   ${boundRoles.length > 3 ? `<span class="ac-pill">+${boundRoles.length - 3}</span>` : ''}
@@ -10567,9 +10643,10 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   role="switch"
                   aria-checked="${String(isEnabled)}"
                   class="ac-ios-switch ${isEnabled ? 'is-on' : ''}"
-                  data-toggle-model-enabled="${esc(m.id)}"
+                  data-toggle-model-enabled="${esc(vIds.join(','))}"
+                  data-toggle-model-label="${esc(pm.shortName)}"
                   data-next-enabled="${isEnabled ? '0' : '1'}"
-                  title="${isEnabled ? '点击停用此模型' : '点击启用此模型'}"
+                  title="${isEnabled ? `点击停用 ${esc(pm.shortName)}${vIds.length > 1 ? `（联动 ${vIds.length} 个强度档位）` : ''}` : `点击启用 ${esc(pm.shortName)}`}"
                   ${togglingModelBusy ? 'disabled' : ''}
                 ><span class="ac-ios-switch-thumb"></span></button>
                 <div class="ac-tags">
@@ -10598,12 +10675,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                   ${
                     isDefault
                       ? `<span class="ac-pill indigo ac-fallback-active-pill" title="未单独指定模型的角色将默认使用此模型">✦ 当前全局兜底</span>`
-                      : `<button type="button" class="ac-btn subtle sm ac-fallback-ghost-btn" data-set-default-model="${esc(m.id)}" title="未单独指定模型的角色将默认使用此模型">全局兜底</button>`
+                      : `<button type="button" class="ac-btn subtle sm ac-fallback-ghost-btn" data-set-default-model="${esc(targetId)}" title="未单独指定模型的角色将默认使用此模型">全局兜底</button>`
                   }
                   <button
                     type="button"
                     class="ac-btn subtle sm ac-role-assign-btn"
-                    data-open-role-assign="${esc(m.id)}"
+                    data-open-role-assign="${esc(targetId)}"
                     aria-haspopup="menu"
                     aria-expanded="false"
                   >
@@ -10749,14 +10826,14 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 <tbody>
                   ${groupedByProvider
                     .map(
-                      ({ provider, rows, allProvIds, enabledInProv, channelSummary }) => `
+                      ({ provider, rows, allProvIds, totalBaseInProv, enabledInProv, channelSummary }) => `
                     <tr class="ac-model-group-row">
                       <td colspan="4">
                         <div class="ac-model-group-head">
                           <div class="ac-model-group-left">
                             <i class="ac-prov-dot is-lg" style="background:${esc(provider.color)};"></i>
                             <strong>${esc(provider.label)}</strong>
-                            <span class="mono ac-model-group-cnt">${enabledInProv}/${allProvIds.length}</span>
+                            <span class="mono ac-model-group-cnt">${enabledInProv}/${totalBaseInProv}</span>
                             <span class="ac-pill">${esc(channelSummary)}</span>
                           </div>
                           <div class="ac-model-group-right">
@@ -10766,7 +10843,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                               data-toggle-provider-models="${esc(allProvIds.join(','))}"
                               data-provider-label="${esc(provider.label)}"
                               data-provider-enabled="1"
-                              ${togglingModelBusy || enabledInProv === allProvIds.length ? 'disabled' : ''}
+                              ${togglingModelBusy || enabledInProv === totalBaseInProv ? 'disabled' : ''}
                               title="一键启用 ${esc(provider.label)} 全部模型"
                             >全开</button>
                             <button
@@ -14505,9 +14582,15 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
 
     hostEl.querySelectorAll('[data-toggle-model-enabled]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const modelId = btn.getAttribute('data-toggle-model-enabled') || '';
+        const raw = btn.getAttribute('data-toggle-model-enabled') || '';
+        const modelIds = raw.split(',').map((s) => s.trim()).filter(Boolean);
+        const label = btn.getAttribute('data-toggle-model-label') || '';
         const nextEn = btn.getAttribute('data-next-enabled') === '1';
-        if (modelId) handleToggleModelEnabled({ modelId, enabled: nextEn });
+        if (modelIds.length > 1) {
+          handleToggleModelEnabled({ modelIds, enabled: nextEn, label });
+        } else if (modelIds.length === 1) {
+          handleToggleModelEnabled({ modelId: modelIds[0], enabled: nextEn, label });
+        }
       });
     });
 
