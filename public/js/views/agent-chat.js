@@ -10606,11 +10606,22 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         return `<span class="ac-prov-dot is-lg" style="background:${esc(providerCountsMap.get(provKey)?.color || '#64748b')};"></span>`;
       };
 
+      const hasAnyDbModel = filteredModels.some((m) => Boolean(m.gm?.dbModel));
+      const enabledBaseForDefault = allUnifiedModels.filter((m) => m.enabled && m.available);
+      const currentDefaultId = String(config?.defaultAcpModel || 'antigravity/gemini-4-neon').trim();
+      const defaultSelectGroups = providerFilters
+        .map((pf) => ({
+          label: pf.label,
+          items: enabledBaseForDefault
+            .filter((m) => m.providerMeta.key === pf.key)
+            .sort((a, b) => a.providerMeta.shortName.localeCompare(b.providerMeta.shortName)),
+        }))
+        .filter((g) => g.items.length > 0);
+
       const renderManagedModelRow = (m) => {
         const vIds = Array.isArray(m.variantIds) && m.variantIds.length ? m.variantIds : [m.id];
         const targetId = m.preferredTargetId || m.id;
-        const isDefault = config?.defaultAcpModel === m.id || vIds.includes(config?.defaultAcpModel);
-        const boundRoles = roles.filter((r) => r.defaultModel === m.id || vIds.includes(r.defaultModel));
+        const isDefault = currentDefaultId === m.id || vIds.includes(currentDefaultId);
         const gm = m.gm;
         const isDeleting = gm && gwConfirmDeleteId === gm.id;
         const pm = m.providerMeta;
@@ -10618,47 +10629,29 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
         const upstreamHint = gm?.providerModel
           ? `${m.id} → ${gm.providerModel}${gm.apiBase ? ` (${gm.apiBase})` : ''}`
           : m.id;
-        const visibleRoles = boundRoles.slice(0, 2);
-        const extraRolesCount = Math.max(0, boundRoles.length - visibleRoles.length);
 
         return `
           <tr class="ac-mg-row ${isEnabled && m.available ? '' : 'is-disabled-row'} ${isDefault ? 'is-default-row' : ''}">
             <td class="ac-mg-col-model">
               <div class="ac-mg-model-cell" title="${esc(upstreamHint)}">
+                ${
+                  isEnabled && m.available
+                    ? `<button
+                        type="button"
+                        role="radio"
+                        aria-checked="${String(isDefault)}"
+                        class="ac-mg-star-radio ${isDefault ? 'is-active' : ''}"
+                        ${isDefault ? 'disabled' : `data-set-default-model="${esc(targetId)}"`}
+                        title="${isDefault ? '当前全局默认兜底模型' : `将 ${esc(pm.shortName)} 设为全局默认兜底模型`}"
+                      >${isDefault ? '★' : '☆'}</button>`
+                    : `<span class="ac-mg-star-placeholder" aria-hidden="true"></span>`
+                }
                 <span class="ac-mg-model-name mono">${esc(pm.shortName)}</span>
                 <span class="ac-mg-chan-tag ${m.isAcp ? 'is-acp' : 'is-gw'}">${m.isAcp ? 'ACP' : '网关'}</span>
-                ${isDefault ? `<span class="ac-mg-default-tag" title="未单独指定模型的角色将默认使用此模型">★ 默认</span>` : ''}
+                ${isDefault ? `<span class="ac-mg-default-tag">默认兜底</span>` : ''}
                 ${m.aliasOf ? `<span class="ac-mg-alias mono">→ ${esc(m.aliasOf)}</span>` : ''}
                 ${isEnabled && !m.available ? `<span class="ac-pill danger" title="${esc(m.reason || '上游不可用')}">不可用</span>` : ''}
               </div>
-            </td>
-            <td class="ac-mg-col-roles">
-              ${
-                isEnabled && m.available
-                  ? `
-                <button
-                  type="button"
-                  class="ac-mg-role-trigger ${boundRoles.length ? 'has-roles' : ''}"
-                  data-open-role-assign="${esc(targetId)}"
-                  aria-haspopup="menu"
-                  aria-expanded="false"
-                  title="${boundRoles.length ? `已绑定：${boundRoles.map((r) => r.name).join('、')}（点击修改）` : '点击为角色分配此模型'}"
-                >
-                  ${
-                    boundRoles.length
-                      ? `
-                        <span class="ac-mg-role-chips">
-                          ${visibleRoles.map((r) => `<span class="ac-mg-role-chip">${esc(r.name)}</span>`).join('')}
-                          ${extraRolesCount > 0 ? `<span class="ac-mg-role-more">+${extraRolesCount}</span>` : ''}
-                        </span>
-                        <span class="ac-mg-role-caret" aria-hidden="true">▾</span>
-                      `
-                      : `<span class="ac-mg-role-empty">+ 分配角色</span>`
-                  }
-                </button>
-              `
-                  : `<span class="ac-mg-muted">—</span>`
-              }
             </td>
             <td class="ac-mg-col-switch">
               <button
@@ -10673,32 +10666,31 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                 ${togglingModelBusy ? 'disabled' : ''}
               ><span class="ac-ios-switch-thumb"></span></button>
             </td>
+            ${
+              hasAnyDbModel
+                ? `
             <td class="ac-mg-col-actions">
               <div class="ac-mg-actions">
                 ${
-                  isEnabled && m.available && !isDefault
-                    ? `<button type="button" class="ac-mg-act-btn" data-set-default-model="${esc(targetId)}" title="设为全局默认兜底模型">设为兜底</button>`
-                    : ''
-                }
-                ${
-                  gm
-                    ? gm.dbModel
-                      ? isDeleting
-                        ? `
-                          <span class="ac-gw-del-confirm">
-                            <button type="button" class="ac-btn danger sm" data-gw-delete-confirm="${esc(gm.id)}">确认删</button>
-                            <button type="button" class="ac-btn subtle sm" data-gw-delete-cancel="1">取消</button>
-                          </span>
-                        `
-                        : `
-                          <button type="button" class="ac-mg-act-btn" data-gw-edit="${esc(gm.id)}">编辑</button>
-                          <button type="button" class="ac-mg-act-btn is-danger" data-gw-delete-ask="${esc(gm.id)}">删除</button>
-                        `
-                      : `<button type="button" class="ac-mg-act-btn" data-gw-clone="${esc(gm.id)}" title="基于此 YAML 模板克隆新建动态模型">克隆</button>`
+                  gm?.dbModel
+                    ? isDeleting
+                      ? `
+                        <span class="ac-gw-del-confirm">
+                          <button type="button" class="ac-btn danger sm" data-gw-delete-confirm="${esc(gm.id)}">确认删</button>
+                          <button type="button" class="ac-btn subtle sm" data-gw-delete-cancel="1">取消</button>
+                        </span>
+                      `
+                      : `
+                        <button type="button" class="ac-mg-act-btn" data-gw-edit="${esc(gm.id)}">编辑</button>
+                        <button type="button" class="ac-mg-act-btn is-danger" data-gw-delete-ask="${esc(gm.id)}">删除</button>
+                      `
                     : ''
                 }
               </div>
             </td>
+            `
+                : ''
+            }
           </tr>
         `;
       };
@@ -10766,7 +10758,27 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
             <div class="ac-usage-card-head">
               <div class="ac-usage-card-title">
                 <span class="ac-title-with-ico">${AC_ICONS.layers}<span>模型目录</span></span>
-                <span class="ac-pill indigo" title="未单独指定模型的角色将默认使用此模型">默认：${esc(shortModelName(config?.defaultAcpModel || 'antigravity/gemini-4-neon'))}</span>
+                <label class="ac-mg-default-picker" title="全局默认兜底模型（单选，未单独指定模型的角色将使用此模型）">
+                  <span class="ac-mg-default-picker-lbl">★ 默认兜底</span>
+                  <select id="acDefaultModelSelect" class="ac-mg-default-select mono" aria-label="全局默认兜底模型">
+                    ${defaultSelectGroups
+                      .map(
+                        (g) => `
+                      <optgroup label="${esc(g.label)}">
+                        ${g.items
+                          .map((m) => {
+                            const tid = m.preferredTargetId || m.id;
+                            const vIds = Array.isArray(m.variantIds) && m.variantIds.length ? m.variantIds : [m.id];
+                            const sel = currentDefaultId === m.id || vIds.includes(currentDefaultId);
+                            return `<option value="${esc(tid)}" ${sel ? 'selected' : ''}>${esc(m.providerMeta.shortName)}</option>`;
+                          })
+                          .join('')}
+                      </optgroup>
+                    `
+                      )
+                      .join('')}
+                  </select>
+                </label>
               </div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <button
@@ -10792,13 +10804,12 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
               </div>
             </div>
             <div class="ac-models-table-scroll">
-              <table class="ac-model-table ac-mg-table">
+              <table class="ac-model-table ac-mg-table ${hasAnyDbModel ? '' : 'is-two-col'}">
                 <thead>
                   <tr>
-                    <th class="ac-mg-col-model">模型</th>
-                    <th class="ac-mg-col-roles">绑定角色</th>
+                    <th class="ac-mg-col-model">模型 <span class="ac-mg-th-hint">（点击星标单选默认兜底）</span></th>
                     <th class="ac-mg-col-switch">启用</th>
-                    <th class="ac-mg-col-actions">操作</th>
+                    ${hasAnyDbModel ? `<th class="ac-mg-col-actions">管理</th>` : ''}
                   </tr>
                 </thead>
                 <tbody>
@@ -10806,7 +10817,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                     .map(
                       ({ provider, rows, allProvIds, totalBaseInProv, enabledInProv }) => `
                     <tr class="ac-model-group-row">
-                      <td colspan="4">
+                      <td colspan="${hasAnyDbModel ? 3 : 2}">
                         <div class="ac-model-group-head">
                           <div class="ac-model-group-left">
                             <span class="ac-mg-prov-ic">${renderProviderIconSmall(provider.key)}</span>
@@ -10842,7 +10853,7 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
                     .join('')}
                   ${
                     filteredModels.length === 0
-                      ? `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:20px;">当前筛选下暂无模型</td></tr>`
+                      ? `<tr><td colspan="${hasAnyDbModel ? 3 : 2}" style="text-align:center;color:var(--text-muted);padding:20px;">当前筛选下暂无模型</td></tr>`
                       : ''
                   }
                 </tbody>
@@ -14544,6 +14555,11 @@ export async function renderAgentHubView(hostEl, ctx, options = {}) {
     hostEl.querySelector('#acBtnUsageRefresh')?.addEventListener('click', () => fetchUsage({ days: usageDays }));
     hostEl.querySelector('#acBtnProbeGateway')?.addEventListener('click', handleProbeGateway);
     hostEl.querySelector('#acBtnRefreshGeminiQuota')?.addEventListener('click', handleRefreshGeminiQuota);
+
+    hostEl.querySelector('#acDefaultModelSelect')?.addEventListener('change', (ev) => {
+      const m = String(ev.target?.value || '').trim();
+      if (m) handleSetModelBinding({ model: m });
+    });
 
     hostEl.querySelectorAll('[data-set-default-model]').forEach((btn) => {
       btn.addEventListener('click', () => {

@@ -6006,10 +6006,103 @@ select.ac-input option {
   border-bottom: 1px solid color-mix(in srgb, var(--ios-divider) 68%, transparent);
 }
 
-.ac-mg-col-model { width: 42%; }
-.ac-mg-col-roles { width: 30%; }
-.ac-mg-col-switch { width: 10%; text-align: center; }
+.ac-mg-col-model { width: 68%; }
+.ac-mg-col-switch { width: 14%; text-align: center; }
 .ac-mg-col-actions { width: 18%; text-align: right; }
+
+.ac-mg-table.is-two-col .ac-mg-col-model { width: 84%; }
+.ac-mg-table.is-two-col .ac-mg-col-switch { width: 16%; text-align: right; padding-right: 18px; }
+.ac-mg-table.is-two-col thead th.ac-mg-col-switch { text-align: right; padding-right: 26px; }
+
+.ac-mg-th-hint {
+  font-weight: 450;
+  opacity: 0.72;
+  font-size: 10.5px;
+}
+
+/* Single-choice Default Model Selector in Card Header */
+.ac-mg-default-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 10px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(99, 102, 241, 0.1), rgba(59, 130, 246, 0.08));
+  border: 1px solid rgba(99, 102, 241, 0.22);
+  font-size: 11.5px;
+}
+
+.ac-mg-default-picker-lbl {
+  font-weight: 660;
+  color: #4f46e5;
+  white-space: nowrap;
+}
+
+[data-theme='dark'] .ac-mg-default-picker-lbl {
+  color: #a5b4fc;
+}
+
+.ac-mg-default-select {
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 650;
+  padding: 1px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  outline: none;
+  max-width: 210px;
+}
+
+.ac-mg-default-select:hover {
+  background: rgba(99, 102, 241, 0.08);
+}
+
+/* Single-choice Radio Star Button per Row */
+.ac-mg-star-radio {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.28;
+  transition: opacity 150ms ease, color 150ms ease, background 150ms ease, transform 150ms ease;
+}
+
+.ac-mg-row:hover .ac-mg-star-radio {
+  opacity: 0.85;
+}
+
+.ac-mg-star-radio:hover:not(:disabled) {
+  opacity: 1;
+  color: #6366f1;
+  background: rgba(99, 102, 241, 0.1);
+  transform: scale(1.08);
+}
+
+.ac-mg-star-radio.is-active {
+  opacity: 1;
+  color: #6366f1;
+  cursor: default;
+}
+
+[data-theme='dark'] .ac-mg-star-radio.is-active {
+  color: #a5b4fc;
+}
+
+.ac-mg-star-placeholder {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+}
 
 .ac-mg-table thead th.ac-mg-col-switch { text-align: center; }
 .ac-mg-table thead th.ac-mg-col-actions { text-align: right; }
